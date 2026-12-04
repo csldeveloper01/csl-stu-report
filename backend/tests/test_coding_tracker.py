@@ -1,0 +1,246 @@
+from datetime import date, datetime, timedelta
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from apps.coding.models import BatchWorkingSchedule, CodingSubmission
+from apps.coding.services import get_student_day_detail, get_student_lifetime_coding_stats, get_student_month_calendar
+from apps.organisations.models import TutorBatchAssignment
+from tests.base import BasePlatformTestMixin
+
+
+class CodingTrackerTests(BasePlatformTestMixin, APITestCase):
+    def setUp(self):
+        self.create_org_tree()
+        # Ensure student1 started 60 days ago on a Monday-like timeline
+        self.fixed_today = date(2026, 12, 4)  # Friday
+        self.fixed_now = datetime(2026, 12, 4, 14, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+        self.student1.created_at = self.fixed_now - timedelta(days=60)
+        self.student1.save(update_fields=["created_at"])
+
+    def test_six_slot_submission_url_validation_and_resubmit(self):
+        s_client = self.auth_client("student1@csl.local")
+        t1_client = self.auth_client("tutor1@csl.local")
+
+        with patch("django.utils.timezone.now", return_value=self.fixed_now):
+            # Reject mismatched platform URL
+            bad = s_client.post(
+                "/api/student/coding/submit/",
+                {
+                    "date": "2026-12-04",
+                    "platform": "LEETCODE",
+                    "slot_number": 1,
+                    "submission_url": "https://www.hackerrank.com/challenges/solve-me-first",
+                },
+                format="json",
+            )
+            self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Reject future date
+            fut = s_client.post(
+                "/api/student/coding/submit/",
+                {
+                    "date": "2026-12-07",
+                    "platform": "LEETCODE",
+                    "slot_number": 1,
+                    "submission_url": "https://leetcode.com/problems/two-sum/",
+                },
+                format="json",
+            )
+            self.assertEqual(fut.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Valid submit
+            ok = s_client.post(
+                "/api/student/coding/submit/",
+                {
+                    "date": "2026-12-04",
+                    "platform": "LEETCODE",
+                    "slot_number": 1,
+                    "submission_url": "https://leetcode.com/problems/two-sum/",
+                },
+                format="json",
+            )
+            self.assertEqual(ok.status_code, status.HTTP_201_CREATED)
+            sub_id = ok.data["id"]
+
+            # Pending submission cannot be overwritten by student
+            dup = s_client.post(
+                "/api/student/coding/submit/",
+                {
+                    "date": "2026-12-04",
+                    "platform": "LEETCODE",
+                    "slot_number": 1,
+                    "submission_url": "https://leetcode.com/problems/add-two-numbers/",
+                },
+                format="json",
+            )
+            self.assertEqual(dup.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Tutor requests changes
+            chg = t1_client.post(
+                f"/api/tutor/coding/submissions/{sub_id}/review/",
+                {"decision": "CHANGES_REQUESTED", "feedback": "Provide direct submission link"},
+                format="json",
+            )
+            self.assertEqual(chg.status_code, status.HTTP_200_OK)
+
+            # Student resubmits and history preserves both events
+            resub = s_client.post(
+                "/api/student/coding/submit/",
+                {
+                    "date": "2026-12-04",
+                    "platform": "LEETCODE",
+                    "slot_number": 1,
+                    "submission_url": "https://leetcode.com/submissions/detail/999/",
+                },
+                format="json",
+            )
+            self.assertEqual(resub.status_code, status.HTTP_200_OK)
+            self.assertEqual(resub.data["status"], "PENDING_REVIEW")
+            self.assertEqual(len(resub.data["review_history"]), 3)
+
+    def test_concurrent_review_lock_and_double_approval_prevention(self):
+        s_client = self.auth_client("student1@csl.local")
+        t1_client = self.auth_client("tutor1@csl.local")
+        t2_client = self.auth_client("tutor2@csl.local")
+
+        with patch("django.utils.timezone.now", return_value=self.fixed_now):
+            sub_resp = s_client.post(
+                "/api/student/coding/submit/",
+                {
+                    "date": "2026-12-04",
+                    "platform": "HACKERRANK",
+                    "slot_number": 1,
+                    "submission_url": "https://www.hackerrank.com/challenges/simple-array-sum",
+                },
+                format="json",
+            )
+            sub_id = sub_resp.data["id"]
+
+            # Tutor 1 acquires lock
+            l1 = t1_client.post(f"/api/tutor/coding/submissions/{sub_id}/acquire-lock/")
+            self.assertEqual(l1.status_code, status.HTTP_200_OK)
+
+            # Tutor 2 sees conflict on lock and review
+            l2 = t2_client.post(f"/api/tutor/coding/submissions/{sub_id}/acquire-lock/")
+            self.assertEqual(l2.status_code, status.HTTP_409_CONFLICT)
+            r2 = t2_client.post(
+                f"/api/tutor/coding/submissions/{sub_id}/review/",
+                {"decision": "VERIFIED", "feedback": "Looks good"},
+                format="json",
+            )
+            self.assertEqual(r2.status_code, status.HTTP_409_CONFLICT)
+
+            # Tutor 1 approves
+            r1 = t1_client.post(
+                f"/api/tutor/coding/submissions/{sub_id}/review/",
+                {"decision": "VERIFIED", "feedback": "Verified"},
+                format="json",
+            )
+            self.assertEqual(r1.status_code, status.HTTP_200_OK)
+
+            # Tutor 2 cannot approve again or overwrite
+            r2_after = t2_client.post(
+                f"/api/tutor/coding/submissions/{sub_id}/review/",
+                {"decision": "CHANGES_REQUESTED", "feedback": "Overwrite attempt"},
+                format="json",
+            )
+            self.assertEqual(r2_after.status_code, status.HTTP_409_CONFLICT)
+
+    def test_45_day_decay_from_verified_at_and_missed_vs_future_days(self):
+        # Verified 46 days ago -> DECAYED, but lifetime_verified still counts it
+        sub_old = CodingSubmission.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            date=date(2026, 10, 15),
+            platform="LEETCODE",
+            slot_number=1,
+            submission_url="https://leetcode.com/problems/two-sum/",
+            submitted_at=self.fixed_now - timedelta(days=50),
+            status=CodingSubmission.Status.VERIFIED,
+            verified_by=self.tutor1,
+            verified_at=self.fixed_now - timedelta(days=46),
+        )
+        # Submitted 50 days ago, verified 10 days ago -> STILL ACTIVE (not decayed!)
+        sub_recent_verify = CodingSubmission.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            date=date(2026, 10, 15),
+            platform="LEETCODE",
+            slot_number=2,
+            submission_url="https://leetcode.com/problems/3sum/",
+            submitted_at=self.fixed_now - timedelta(days=50),
+            status=CodingSubmission.Status.VERIFIED,
+            verified_by=self.tutor1,
+            verified_at=self.fixed_now - timedelta(days=10),
+        )
+        # Pending review from 50 days ago -> NEVER becomes MISSED
+        CodingSubmission.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            date=date(2026, 10, 15),
+            platform="LEETCODE",
+            slot_number=3,
+            submission_url="https://leetcode.com/problems/4sum/",
+            submitted_at=self.fixed_now - timedelta(days=50),
+            status=CodingSubmission.Status.PENDING_REVIEW,
+        )
+
+        detail = get_student_day_detail(self.student1, date(2026, 10, 15), now_utc=self.fixed_now)
+        slot_statuses = {(s["platform"], s["slot_number"]): s["effective_status"] for s in detail["slots"]}
+        self.assertEqual(slot_statuses[("LEETCODE", 1)], "DECAYED")
+        self.assertEqual(slot_statuses[("LEETCODE", 2)], "VERIFIED")
+        self.assertEqual(slot_statuses[("LEETCODE", 3)], "PENDING_REVIEW")
+        self.assertEqual(slot_statuses[("HACKERRANK", 1)], "MISSED")
+
+        stats = get_student_lifetime_coding_stats(self.student1, now_utc=self.fixed_now)
+        self.assertEqual(stats["lifetime_verified"], 2)
+        self.assertEqual(stats["active_verified"], 1)
+        self.assertEqual(stats["decayed_verified"], 1)
+
+        # Future working day is never MISSED
+        future_detail = get_student_day_detail(self.student1, date(2026, 12, 8), now_utc=self.fixed_now)
+        for s in future_detail["slots"]:
+            self.assertEqual(s["effective_status"], "NOT_SUBMITTED")
+
+    def test_weekend_configuration_non_retroactive_and_tutor_removal(self):
+        t1_client = self.auth_client("tutor1@csl.local")
+        with patch("django.utils.timezone.now", return_value=self.fixed_now):
+            # Retroactive schedule change rejected
+            bad = t1_client.post(
+                "/api/tutor/coding/schedules/",
+                {
+                    "batch": str(self.batch1.id),
+                    "effective_from": "2026-11-01",
+                    "saturday_working": True,
+                    "sunday_working": False,
+                },
+                format="json",
+            )
+            self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Future Saturday (2026-12-05) enabled
+            good = t1_client.post(
+                "/api/tutor/coding/schedules/",
+                {
+                    "batch": str(self.batch1.id),
+                    "effective_from": "2026-12-05",
+                    "saturday_working": True,
+                    "sunday_working": False,
+                },
+                format="json",
+            )
+            self.assertEqual(good.status_code, status.HTTP_201_CREATED)
+
+        cal = get_student_month_calendar(self.student1, 2026, 12, now_utc=self.fixed_now)
+        days_map = {d["date"]: d for d in cal["days"]}
+        self.assertTrue(days_map["2026-12-05"]["is_working_day"])
+        self.assertFalse(days_map["2026-12-06"]["is_working_day"])  # Sunday non-working
+
+        # Removing tutor2 revokes future access without deleting review history
+        TutorBatchAssignment.objects.filter(tutor=self.tutor2, batch=self.batch1).update(is_active=False)
+        t2_client = self.auth_client("tutor2@csl.local")
+        self.assertEqual(t2_client.get(f"/api/tutor/students/{self.student1.id}/").status_code, status.HTTP_404_NOT_FOUND)

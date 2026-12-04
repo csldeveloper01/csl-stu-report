@@ -1,0 +1,99 @@
+from rest_framework import serializers
+
+from apps.coding.models import (
+    BatchHolidayOverride,
+    BatchWorkingSchedule,
+    CodingReviewHistory,
+    CodingSubmission,
+)
+from apps.coding.services import validate_platform_url
+
+
+class CodingReviewHistorySerializer(serializers.ModelSerializer):
+    actor_name = serializers.CharField(source="actor.full_name", read_only=True)
+    actor_role = serializers.CharField(source="actor.role", read_only=True)
+
+    class Meta:
+        model = CodingReviewHistory
+        fields = ["id", "event_type", "actor_name", "actor_role", "submission_url", "feedback", "created_at"]
+
+
+class CodingSubmissionCreateSerializer(serializers.Serializer):
+    date = serializers.DateField(required=False)
+    platform = serializers.ChoiceField(choices=CodingSubmission.Platform.choices)
+    slot_number = serializers.IntegerField(min_value=1, max_value=3)
+    submission_url = serializers.URLField(max_length=500)
+
+    def validate(self, attrs):
+        attrs["submission_url"] = validate_platform_url(attrs["platform"], attrs["submission_url"])
+        return attrs
+
+
+class CodingSubmissionSerializer(serializers.ModelSerializer):
+    student_id = serializers.UUIDField(source="student.id", read_only=True)
+    student_name = serializers.CharField(source="student.user.full_name", read_only=True)
+    registration_number = serializers.CharField(source="student.registration_number", read_only=True)
+    batch_name = serializers.CharField(source="batch.name", read_only=True)
+    batch_code = serializers.CharField(source="batch.code", read_only=True)
+    verified_by_name = serializers.CharField(source="verified_by.full_name", read_only=True, default=None)
+    locked_by_name = serializers.CharField(source="locked_by.full_name", read_only=True, default=None)
+    review_history = CodingReviewHistorySerializer(many=True, read_only=True)
+
+    class Meta:
+        model = CodingSubmission
+        fields = [
+            "id",
+            "student_id",
+            "student_name",
+            "registration_number",
+            "batch",
+            "batch_name",
+            "batch_code",
+            "date",
+            "platform",
+            "slot_number",
+            "submission_url",
+            "submitted_at",
+            "status",
+            "verified_by",
+            "verified_by_name",
+            "verified_at",
+            "reviewed_by",
+            "reviewed_at",
+            "tutor_feedback",
+            "locked_by",
+            "locked_by_name",
+            "locked_at",
+            "lock_expires_at",
+            "review_history",
+        ]
+
+
+class CodingReviewDecisionSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(
+        choices=[CodingSubmission.Status.VERIFIED, CodingSubmission.Status.CHANGES_REQUESTED]
+    )
+    feedback = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if attrs["decision"] == CodingSubmission.Status.CHANGES_REQUESTED and not attrs["feedback"].strip():
+            raise serializers.ValidationError({"feedback": "Feedback is required when requesting changes."})
+        return attrs
+
+
+class BatchWorkingScheduleSerializer(serializers.ModelSerializer):
+    created_by_name = serializers.CharField(source="created_by.full_name", read_only=True)
+
+    class Meta:
+        model = BatchWorkingSchedule
+        fields = ["id", "batch", "effective_from", "saturday_working", "sunday_working", "created_by_name", "created_at"]
+        read_only_fields = ["id", "created_by_name", "created_at"]
+
+
+class BatchHolidayOverrideSerializer(serializers.ModelSerializer):
+    created_by_name = serializers.CharField(source="created_by.full_name", read_only=True)
+
+    class Meta:
+        model = BatchHolidayOverride
+        fields = ["id", "batch", "date", "is_working", "reason", "created_by_name", "created_at"]
+        read_only_fields = ["id", "created_by_name", "created_at"]

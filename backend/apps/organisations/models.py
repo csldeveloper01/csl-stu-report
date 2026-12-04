@@ -1,0 +1,152 @@
+import secrets
+import uuid
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+
+class College(models.Model):
+    """Top-level educational institution."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=200)
+    code = models.CharField(max_length=32, unique=True, db_index=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def save(self, *args, **kwargs):
+        self.code = self.code.strip().upper()
+        self.name = self.name.strip()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} ({self.code})"
+
+
+class Department(models.Model):
+    """Academic department belonging to exactly one college."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    college = models.ForeignKey(College, on_delete=models.PROTECT, related_name="departments")
+    name = models.CharField(max_length=200)
+    code = models.CharField(max_length=32)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["college__name", "name"]
+        constraints = [
+            models.UniqueConstraint(fields=["college", "code"], name="uniq_department_code_per_college"),
+        ]
+        indexes = [
+            models.Index(fields=["college", "is_active"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.code = self.code.strip().upper()
+        self.name = self.name.strip()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} ({self.college.code}-{self.code})"
+
+
+def generate_unique_batch_code(department: Department) -> str:
+    """Generate a stable, unique, non-credential backend batch code."""
+    year = timezone.now().year
+    college_part = "".join(c for c in department.college.code if c.isalnum())[:4] or "CSL"
+    dept_part = "".join(c for c in department.code if c.isalnum())[:4] or "DEP"
+    while True:
+        suffix = secrets.token_hex(3).upper()
+        candidate = f"CSL-{college_part}-{dept_part}-{year}-{suffix}"
+        if not Batch.objects.filter(code=candidate).exists():
+            return candidate
+
+
+class Batch(models.Model):
+    """Student cohort belonging to exactly one department."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="batches")
+    name = models.CharField(max_length=200)
+    code = models.CharField(max_length=40, unique=True, editable=False, db_index=True)
+    timezone = models.CharField(max_length=64, default=settings.DEFAULT_ORG_TIMEZONE)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "name"]
+        indexes = [
+            models.Index(fields=["department", "is_active"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.name = self.name.strip()
+        if not self.code:
+            self.code = generate_unique_batch_code(self.department)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} [{self.code}]"
+
+
+class CollegeAdminProfile(models.Model):
+    """Links a College Admin user strictly to one College."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="college_admin_profile",
+    )
+    college = models.ForeignKey(College, on_delete=models.PROTECT, related_name="college_admins")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["college"]),
+        ]
+
+    def __str__(self):
+        return f"{self.user.full_name} -> {self.college.code}"
+
+
+class TutorBatchAssignment(models.Model):
+    """Many-to-many assignment between Tutors and Batches with revocation history."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tutor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="tutor_batch_assignments",
+    )
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="tutor_assignments")
+    is_active = models.BooleanField(default=True, db_index=True)
+    assigned_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="assigned_tutor_batches",
+    )
+    assigned_at = models.DateTimeField(default=timezone.now)
+    removed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tutor", "batch"], name="uniq_tutor_batch_assignment"),
+        ]
+        indexes = [
+            models.Index(fields=["tutor", "is_active"]),
+            models.Index(fields=["batch", "is_active"]),
+        ]
+
+    def __str__(self):
+        state = "ACTIVE" if self.is_active else "REVOKED"
+        return f"{self.tutor.email} -> {self.batch.code} ({state})"

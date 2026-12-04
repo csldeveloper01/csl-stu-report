@@ -1,0 +1,549 @@
+from datetime import date, timedelta
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters, generics, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.permissions import IsStudentRole, IsTutorRole
+from apps.audit.services import log_audit
+from apps.coding.models import (
+    BatchHolidayOverride,
+    BatchWorkingSchedule,
+    CodingReviewHistory,
+    CodingSubmission,
+    DailyCodingProgress,
+)
+from apps.coding.serializers import (
+    BatchHolidayOverrideSerializer,
+    BatchWorkingScheduleSerializer,
+    CodingReviewDecisionSerializer,
+    CodingSubmissionCreateSerializer,
+    CodingSubmissionSerializer,
+)
+from apps.coding.services import (
+    build_working_day_checker,
+    get_batch_local_today,
+    get_student_day_detail,
+    get_student_lifetime_coding_stats,
+    get_student_month_calendar,
+)
+from apps.organisations.models import Batch
+from apps.tutors.utils import get_tutor_active_batch_ids
+
+
+def _enrich_submission_decay(item_data: dict, sub: CodingSubmission, now_utc) -> dict:
+    if sub.status == CodingSubmission.Status.VERIFIED and sub.verified_at:
+        expires_at = sub.verified_at + timedelta(days=settings.CODING_DECAY_DAYS)
+        is_decayed = now_utc >= expires_at
+        item_data["effective_status"] = "DECAYED" if is_decayed else CodingSubmission.Status.VERIFIED
+        item_data["is_decayed"] = is_decayed
+        item_data["expires_at"] = expires_at
+    else:
+        item_data["effective_status"] = sub.status
+        item_data["is_decayed"] = False
+        item_data["expires_at"] = None
+    return item_data
+
+
+class StudentCodingDayView(APIView):
+    permission_classes = [IsStudentRole]
+
+    def get(self, request):
+        student = request.user.student_profile
+        now_utc = timezone.now()
+        today_local = get_batch_local_today(student.batch, now_utc)
+        date_str = request.query_params.get("date")
+        if date_str:
+            try:
+                target_date = date.fromisoformat(date_str)
+            except ValueError:
+                return Response(
+                    {"error": {"code": "invalid_date", "message": "Invalid date format. Use YYYY-MM-DD.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            target_date = today_local
+
+        detail = get_student_day_detail(student, target_date, now_utc=now_utc)
+        detail["lifetime_stats"] = get_student_lifetime_coding_stats(student, now_utc=now_utc)
+        return Response(detail)
+
+
+class StudentCodingSubmitView(APIView):
+    permission_classes = [IsStudentRole]
+
+    @transaction.atomic
+    def post(self, request):
+        student = request.user.student_profile
+        batch = student.batch
+        serializer = CodingSubmissionCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        now_utc = timezone.now()
+        today_local = get_batch_local_today(batch, now_utc)
+        target_date = serializer.validated_data.get("date") or today_local
+        platform = serializer.validated_data["platform"]
+        slot_number = serializer.validated_data["slot_number"]
+        submission_url = serializer.validated_data["submission_url"]
+
+        if target_date > today_local:
+            return Response(
+                {"error": {"code": "future_date", "message": "Cannot submit coding solutions for a future date.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        is_working = build_working_day_checker(batch)(target_date)
+        existing = CodingSubmission.objects.select_for_update().filter(
+            student=student, date=target_date, platform=platform, slot_number=slot_number
+        ).first()
+
+        if existing is not None:
+            if existing.status == CodingSubmission.Status.VERIFIED:
+                return Response(
+                    {"error": {"code": "already_verified", "message": "Verified submissions cannot be overwritten.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if existing.status == CodingSubmission.Status.PENDING_REVIEW:
+                return Response(
+                    {"error": {"code": "pending_review", "message": "This slot is already pending tutor review.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            # CHANGES_REQUESTED -> allowed to resubmit even on past dates
+            existing.submission_url = submission_url
+            existing.submitted_at = now_utc
+            existing.status = CodingSubmission.Status.PENDING_REVIEW
+            existing.locked_by = None
+            existing.locked_at = None
+            existing.lock_expires_at = None
+            existing.version += 1
+            existing.save()
+
+            CodingReviewHistory.objects.create(
+                submission=existing,
+                event_type=CodingReviewHistory.EventType.RESUBMITTED,
+                actor=request.user,
+                submission_url=submission_url,
+            )
+            log_audit(
+                action="CODING_SUBMISSION_RESUBMITTED",
+                target_type="CodingSubmission",
+                target_id=existing.id,
+                college_id=batch.department.college_id,
+                batch_id=batch.id,
+                after_data={"date": target_date.isoformat(), "platform": platform, "slot_number": slot_number},
+                request=request,
+            )
+            submission = existing
+        else:
+            if not is_working:
+                return Response(
+                    {"error": {"code": "non_working_day", "message": "Non-working days do not accept new coding obligations.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if target_date < today_local:
+                return Response(
+                    {"error": {"code": "deadline_passed", "message": "The 11:59 PM deadline for this working day has passed.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            DailyCodingProgress.objects.get_or_create(
+                student=student,
+                date=target_date,
+                defaults={
+                    "batch": batch,
+                    "required_leetcode": settings.CODING_DAILY_LEETCODE_TARGET,
+                    "required_hackerrank": settings.CODING_DAILY_HACKERRANK_TARGET,
+                },
+            )
+            submission = CodingSubmission.objects.create(
+                student=student,
+                batch=batch,
+                date=target_date,
+                platform=platform,
+                slot_number=slot_number,
+                submission_url=submission_url,
+                submitted_at=now_utc,
+                status=CodingSubmission.Status.PENDING_REVIEW,
+            )
+            CodingReviewHistory.objects.create(
+                submission=submission,
+                event_type=CodingReviewHistory.EventType.SUBMITTED,
+                actor=request.user,
+                submission_url=submission_url,
+            )
+            log_audit(
+                action="CODING_SUBMISSION_CREATED",
+                target_type="CodingSubmission",
+                target_id=submission.id,
+                college_id=batch.department.college_id,
+                batch_id=batch.id,
+                after_data={"date": target_date.isoformat(), "platform": platform, "slot_number": slot_number},
+                request=request,
+            )
+
+        data = CodingSubmissionSerializer(submission).data
+        _enrich_submission_decay(data, submission, now_utc)
+        return Response(data, status=status.HTTP_201_CREATED if existing is None else status.HTTP_200_OK)
+
+
+class StudentCodingHistoryView(generics.ListAPIView):
+    permission_classes = [IsStudentRole]
+    serializer_class = CodingSubmissionSerializer
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
+    filterset_fields = ["platform", "status", "date"]
+    ordering_fields = ["date", "submitted_at", "verified_at"]
+
+    def get_queryset(self):
+        qs = (
+            CodingSubmission.objects.filter(student=self.request.user.student_profile)
+            .select_related("student__user", "batch", "verified_by", "locked_by")
+            .prefetch_related("review_history__actor")
+        )
+        date_from = self.request.query_params.get("date_from")
+        date_to = self.request.query_params.get("date_to")
+        if date_from:
+            qs = qs.filter(date__gte=date_from)
+        if date_to:
+            qs = qs.filter(date__lte=date_to)
+        return qs
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        now_utc = timezone.now()
+        results = response.data.get("results", response.data) if isinstance(response.data, dict) else response.data
+        sub_ids = [item["id"] for item in results]
+        subs_map = {str(s.id): s for s in CodingSubmission.objects.filter(id__in=sub_ids)}
+        for item in results:
+            sub = subs_map.get(str(item["id"]))
+            if sub:
+                _enrich_submission_decay(item, sub, now_utc)
+        return response
+
+
+class StudentCodingCalendarView(APIView):
+    permission_classes = [IsStudentRole]
+
+    def get(self, request):
+        student = request.user.student_profile
+        now_utc = timezone.now()
+        today_local = get_batch_local_today(student.batch, now_utc)
+        try:
+            year = int(request.query_params.get("year", today_local.year))
+            month = int(request.query_params.get("month", today_local.month))
+            if not (1 <= month <= 12) or not (2000 <= year <= 2100):
+                raise ValueError
+        except ValueError:
+            return Response(
+                {"error": {"code": "invalid_month", "message": "Provide valid year and month (1-12).", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(get_student_month_calendar(student, year, month, now_utc=now_utc))
+
+
+class TutorCodingSubmissionListView(generics.ListAPIView):
+    permission_classes = [IsTutorRole]
+    serializer_class = CodingSubmissionSerializer
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ["batch", "platform", "status", "date", "student"]
+    search_fields = ["student__user__full_name", "student__registration_number", "submission_url"]
+    ordering_fields = ["submitted_at", "date", "status"]
+
+    def get_queryset(self):
+        batch_ids = get_tutor_active_batch_ids(self.request.user)
+        return (
+            CodingSubmission.objects.filter(batch_id__in=batch_ids)
+            .select_related("student__user", "batch", "verified_by", "locked_by")
+            .prefetch_related("review_history__actor")
+        )
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        now_utc = timezone.now()
+        results = response.data.get("results", response.data) if isinstance(response.data, dict) else response.data
+        sub_ids = [item["id"] for item in results]
+        subs_map = {str(s.id): s for s in CodingSubmission.objects.filter(id__in=sub_ids)}
+        for item in results:
+            sub = subs_map.get(str(item["id"]))
+            if sub:
+                _enrich_submission_decay(item, sub, now_utc)
+        return response
+
+
+class TutorCodingSubmissionDetailView(generics.RetrieveAPIView):
+    permission_classes = [IsTutorRole]
+    serializer_class = CodingSubmissionSerializer
+
+    def get_queryset(self):
+        batch_ids = get_tutor_active_batch_ids(self.request.user)
+        return (
+            CodingSubmission.objects.filter(batch_id__in=batch_ids)
+            .select_related("student__user", "batch", "verified_by", "locked_by")
+            .prefetch_related("review_history__actor")
+        )
+
+
+class TutorCodingAcquireLockView(APIView):
+    permission_classes = [IsTutorRole]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        submission = get_object_or_404(
+            CodingSubmission.objects.select_for_update().select_related("locked_by"),
+            id=pk,
+            batch_id__in=batch_ids,
+        )
+        if submission.status != CodingSubmission.Status.PENDING_REVIEW:
+            return Response(
+                {"error": {"code": "not_pending", "message": f"Submission is already in {submission.status} state.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        now_utc = timezone.now()
+        if (
+            submission.locked_by_id
+            and submission.locked_by_id != request.user.id
+            and submission.lock_expires_at
+            and submission.lock_expires_at > now_utc
+        ):
+            return Response(
+                {
+                    "error": {
+                        "code": "review_locked",
+                        "message": f"Currently being reviewed by {submission.locked_by.full_name} until {submission.lock_expires_at.isoformat()}.",
+                        "details": {"locked_by": submission.locked_by.full_name, "lock_expires_at": submission.lock_expires_at},
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        submission.locked_by = request.user
+        submission.locked_at = now_utc
+        submission.lock_expires_at = now_utc + timedelta(minutes=settings.REVIEW_LOCK_MINUTES)
+        submission.save(update_fields=["locked_by", "locked_at", "lock_expires_at", "updated_at"])
+        return Response(CodingSubmissionSerializer(submission).data)
+
+
+class TutorCodingReleaseLockView(APIView):
+    permission_classes = [IsTutorRole]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        submission = get_object_or_404(
+            CodingSubmission.objects.select_for_update(),
+            id=pk,
+            batch_id__in=batch_ids,
+        )
+        if submission.locked_by_id == request.user.id:
+            submission.locked_by = None
+            submission.locked_at = None
+            submission.lock_expires_at = None
+            submission.save(update_fields=["locked_by", "locked_at", "lock_expires_at", "updated_at"])
+        return Response(CodingSubmissionSerializer(submission).data)
+
+
+class TutorCodingReviewView(APIView):
+    permission_classes = [IsTutorRole]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        submission = get_object_or_404(
+            CodingSubmission.objects.select_for_update().select_related("batch__department", "locked_by"),
+            id=pk,
+            batch_id__in=batch_ids,
+        )
+
+        serializer = CodingReviewDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        decision = serializer.validated_data["decision"]
+        feedback = serializer.validated_data.get("feedback", "").strip()
+
+        if submission.status != CodingSubmission.Status.PENDING_REVIEW:
+            return Response(
+                {
+                    "error": {
+                        "code": "already_reviewed",
+                        "message": f"Cannot review submission because its current status is {submission.status}.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        now_utc = timezone.now()
+        if (
+            submission.locked_by_id
+            and submission.locked_by_id != request.user.id
+            and submission.lock_expires_at
+            and submission.lock_expires_at > now_utc
+        ):
+            return Response(
+                {
+                    "error": {
+                        "code": "review_locked",
+                        "message": f"Submission is currently locked for review by {submission.locked_by.full_name}.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        submission.status = decision
+        submission.reviewed_by = request.user
+        submission.reviewed_at = now_utc
+        submission.tutor_feedback = feedback
+        if decision == CodingSubmission.Status.VERIFIED:
+            submission.verified_by = request.user
+            submission.verified_at = now_utc
+        submission.locked_by = None
+        submission.locked_at = None
+        submission.lock_expires_at = None
+        submission.version += 1
+        submission.save()
+
+        CodingReviewHistory.objects.create(
+            submission=submission,
+            event_type=(
+                CodingReviewHistory.EventType.VERIFIED
+                if decision == CodingSubmission.Status.VERIFIED
+                else CodingReviewHistory.EventType.CHANGES_REQUESTED
+            ),
+            actor=request.user,
+            submission_url=submission.submission_url,
+            feedback=feedback,
+        )
+
+        log_audit(
+            action=f"CODING_SUBMISSION_{decision}",
+            target_type="CodingSubmission",
+            target_id=submission.id,
+            college_id=submission.batch.department.college_id,
+            batch_id=submission.batch_id,
+            before_data={"status": CodingSubmission.Status.PENDING_REVIEW},
+            after_data={"status": decision, "feedback": feedback},
+            request=request,
+        )
+
+        data = CodingSubmissionSerializer(submission).data
+        _enrich_submission_decay(data, submission, now_utc)
+        return Response(data)
+
+
+class TutorBatchScheduleView(APIView):
+    permission_classes = [IsTutorRole]
+
+    def get(self, request):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        batch_id = request.query_params.get("batch")
+        qs = BatchWorkingSchedule.objects.filter(batch_id__in=batch_ids).select_related("created_by", "batch")
+        ov_qs = BatchHolidayOverride.objects.filter(batch_id__in=batch_ids).select_related("created_by", "batch")
+        if batch_id:
+            qs = qs.filter(batch_id=batch_id)
+            ov_qs = ov_qs.filter(batch_id=batch_id)
+        return Response(
+            {
+                "schedules": BatchWorkingScheduleSerializer(qs, many=True).data,
+                "overrides": BatchHolidayOverrideSerializer(ov_qs, many=True).data,
+            }
+        )
+
+    @transaction.atomic
+    def post(self, request):
+        batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
+        serializer = BatchWorkingScheduleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        batch = serializer.validated_data["batch"]
+        if str(batch.id) not in batch_ids:
+            return Response(
+                {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        today_local = get_batch_local_today(batch)
+        effective_from = serializer.validated_data["effective_from"]
+        if effective_from < today_local:
+            return Response(
+                {
+                    "error": {
+                        "code": "retroactive_schedule_forbidden",
+                        "message": "Schedule changes cannot be applied retroactively to past dates.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        sched, created = BatchWorkingSchedule.objects.update_or_create(
+            batch=batch,
+            effective_from=effective_from,
+            defaults={
+                "saturday_working": serializer.validated_data["saturday_working"],
+                "sunday_working": serializer.validated_data["sunday_working"],
+                "created_by": request.user,
+            },
+        )
+        log_audit(
+            action="BATCH_SCHEDULE_CONFIGURED",
+            target_type="BatchWorkingSchedule",
+            target_id=sched.id,
+            college_id=batch.department.college_id,
+            batch_id=batch.id,
+            after_data={
+                "effective_from": effective_from.isoformat(),
+                "saturday_working": sched.saturday_working,
+                "sunday_working": sched.sunday_working,
+            },
+            request=request,
+        )
+        return Response(BatchWorkingScheduleSerializer(sched).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+class TutorBatchHolidayOverrideView(APIView):
+    permission_classes = [IsTutorRole]
+
+    @transaction.atomic
+    def post(self, request):
+        batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
+        serializer = BatchHolidayOverrideSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        batch = serializer.validated_data["batch"]
+        if str(batch.id) not in batch_ids:
+            return Response(
+                {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        today_local = get_batch_local_today(batch)
+        target_date = serializer.validated_data["date"]
+        if target_date < today_local:
+            return Response(
+                {"error": {"code": "retroactive_override_forbidden", "message": "Cannot override past dates retroactively.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        ov, created = BatchHolidayOverride.objects.update_or_create(
+            batch=batch,
+            date=target_date,
+            defaults={
+                "is_working": serializer.validated_data["is_working"],
+                "reason": serializer.validated_data.get("reason", ""),
+                "created_by": request.user,
+            },
+        )
+        log_audit(
+            action="BATCH_HOLIDAY_OVERRIDE_SET",
+            target_type="BatchHolidayOverride",
+            target_id=ov.id,
+            college_id=batch.department.college_id,
+            batch_id=batch.id,
+            after_data={"date": target_date.isoformat(), "is_working": ov.is_working, "reason": ov.reason},
+            request=request,
+        )
+        return Response(BatchHolidayOverrideSerializer(ov).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)

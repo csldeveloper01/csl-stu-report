@@ -1,0 +1,125 @@
+import hashlib
+import secrets
+import uuid
+from datetime import timedelta
+
+from django.conf import settings
+from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
+from django.db import models
+from django.utils import timezone
+
+
+class UserManager(BaseUserManager):
+    """Custom manager using email as the unique login identifier."""
+
+    def create_user(self, email, full_name, role, password=None, **extra_fields):
+        if not email:
+            raise ValueError("An email address is required.")
+        if not full_name:
+            raise ValueError("Full name is required.")
+        normalized_email = self.normalize_email(email).strip().lower()
+        user = self.model(
+            email=normalized_email,
+            full_name=full_name.strip(),
+            role=role,
+            **extra_fields,
+        )
+        if password:
+            user.set_password(password)
+        else:
+            user.set_unusable_password()
+        user.save(using=self._db)
+        return user
+
+    def create_superuser(self, email, full_name="Platform Superuser", password=None, **extra_fields):
+        extra_fields.setdefault("is_staff", True)
+        extra_fields.setdefault("is_superuser", True)
+        extra_fields.setdefault("is_active", True)
+        extra_fields.setdefault("must_change_password", False)
+
+        if extra_fields.get("is_staff") is not True:
+            raise ValueError("Superuser must have is_staff=True.")
+        if extra_fields.get("is_superuser") is not True:
+            raise ValueError("Superuser must have is_superuser=True.")
+
+        return self.create_user(
+            email=email,
+            full_name=full_name,
+            role=User.Role.SUPERUSER,
+            password=password,
+            **extra_fields,
+        )
+
+
+class User(AbstractBaseUser, PermissionsMixin):
+    """Unified custom user model for all four CSL platform roles."""
+
+    class Role(models.TextChoices):
+        SUPERUSER = "SUPERUSER", "Superuser"
+        TUTOR = "TUTOR", "Tutor"
+        COLLEGE_ADMIN = "COLLEGE_ADMIN", "College Admin"
+        STUDENT = "STUDENT", "Student"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    email = models.EmailField(unique=True, max_length=255, db_index=True)
+    full_name = models.CharField(max_length=150)
+    role = models.CharField(max_length=20, choices=Role.choices, db_index=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    is_staff = models.BooleanField(default=False)
+    must_change_password = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = UserManager()
+
+    USERNAME_FIELD = "email"
+    REQUIRED_FIELDS = ["full_name"]
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["role", "is_active"]),
+        ]
+
+    def __str__(self):
+        return f"{self.full_name} ({self.email} - {self.role})"
+
+
+class PasswordSetupToken(models.Model):
+    """Hashed one-time token for account password setup invitations and resets."""
+
+    class Purpose(models.TextChoices):
+        SETUP = "SETUP", "Account Setup"
+        RESET = "RESET", "Password Reset"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="setup_tokens")
+    token_hash = models.CharField(max_length=64, unique=True, db_index=True)
+    purpose = models.CharField(max_length=10, choices=Purpose.choices, default=Purpose.SETUP)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["user", "purpose", "used_at"]),
+        ]
+
+    @staticmethod
+    def hash_token(raw_token: str) -> str:
+        return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def issue_for_user(cls, user: User, purpose: str = Purpose.SETUP, valid_hours: int = 48):
+        """Invalidate prior unused tokens for the user and issue a fresh hashed token."""
+        now = timezone.now()
+        cls.objects.filter(user=user, used_at__isnull=True).update(used_at=now)
+        raw_token = secrets.token_urlsafe(32)
+        obj = cls.objects.create(
+            user=user,
+            token_hash=cls.hash_token(raw_token),
+            purpose=purpose,
+            expires_at=now + timedelta(hours=valid_hours),
+        )
+        setup_url = f"{settings.FRONTEND_BASE_URL}/setup-password?uid={user.id}&token={raw_token}"
+        return obj, raw_token, setup_url

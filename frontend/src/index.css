@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --csl-ink: #0f172a;
+    --csl-muted: #475569;
+    --csl-surface: #ffffff;
+    --csl-canvas: #f8fafc;
+    --csl-border: #e2e8f0;
+    --csl-brand-blue: #114b9a;
+    --csl-brand-amber: #e5a124;
+    --csl-radius-card: 0.875rem;
+    --csl-radius-control: 0.625rem;
+  }
+
+  body {
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--csl-canvas);
+    color: var(--csl-ink);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

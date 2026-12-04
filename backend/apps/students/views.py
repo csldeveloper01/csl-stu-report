@@ -1,0 +1,219 @@
+from django.db import transaction
+from django.utils import timezone
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.permissions import IsStudentRole, IsSuperuserRole
+from apps.accounts.serializers import UserContextSerializer
+from apps.accounts.utils import issue_password_reset_invitation
+from apps.audit.services import log_audit
+from apps.coding.models import CodingSubmission
+from apps.coding.services import get_batch_local_today, get_student_day_detail, get_student_lifetime_coding_stats
+from apps.courses.models import BatchCourseAssignment, StudentTopicProgress
+from apps.courses.views import _calculate_student_course_stats
+from apps.projects.models import ProjectAssignment
+from apps.students.models import StudentProfile
+from apps.students.serializers import ControlledBatchCorrectionSerializer, StudentAdminSerializer
+
+
+class StudentManagementViewSet(viewsets.ModelViewSet):
+    """Superuser CRUD and controlled administrative actions for Student accounts."""
+
+    permission_classes = [IsSuperuserRole]
+    serializer_class = StudentAdminSerializer
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ["batch", "batch__department", "batch__department__college", "user__is_active"]
+    search_fields = ["user__full_name", "user__email", "registration_number", "batch__code", "batch__name"]
+    ordering_fields = ["registration_number", "created_at", "user__full_name"]
+
+    def get_queryset(self):
+        return StudentProfile.objects.select_related(
+            "user", "batch__department__college"
+        ).order_by("-created_at")
+
+    def perform_create(self, serializer):
+        student = serializer.save()
+        log_audit(
+            action="STUDENT_CREATED",
+            target_type="StudentProfile",
+            target_id=student.id,
+            college_id=student.batch.department.college_id,
+            batch_id=student.batch_id,
+            after_data={
+                "email": student.user.email,
+                "full_name": student.user.full_name,
+                "registration_number": student.registration_number,
+                "batch_code": student.batch.code,
+            },
+            request=self.request,
+        )
+
+    def perform_update(self, serializer):
+        before = {
+            "email": serializer.instance.user.email,
+            "full_name": serializer.instance.user.full_name,
+            "registration_number": serializer.instance.registration_number,
+            "is_active": serializer.instance.user.is_active,
+        }
+        student = serializer.save()
+        log_audit(
+            action="STUDENT_UPDATED",
+            target_type="StudentProfile",
+            target_id=student.id,
+            college_id=student.batch.department.college_id,
+            batch_id=student.batch_id,
+            before_data=before,
+            after_data={
+                "email": student.user.email,
+                "full_name": student.user.full_name,
+                "registration_number": student.registration_number,
+                "is_active": student.user.is_active,
+            },
+            request=self.request,
+        )
+
+    def destroy(self, request, *args, **kwargs):
+        return Response(
+            {"error": {"code": "delete_forbidden", "message": "Student accounts cannot be hard-deleted. Deactivate the account instead.", "details": None}},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    @action(detail=True, methods=["post"], url_path="toggle-active")
+    def toggle_active(self, request, pk=None):
+        student = self.get_object()
+        before = {"is_active": student.user.is_active}
+        student.user.is_active = not student.user.is_active
+        student.user.save(update_fields=["is_active", "updated_at"])
+        log_audit(
+            action="ACCOUNT_STATUS_TOGGLED",
+            target_type="User",
+            target_id=student.user_id,
+            college_id=student.batch.department.college_id,
+            batch_id=student.batch_id,
+            before_data=before,
+            after_data={"is_active": student.user.is_active},
+            request=request,
+        )
+        return Response(StudentAdminSerializer(student).data)
+
+    @action(detail=True, methods=["post"], url_path="reset-password")
+    def reset_password(self, request, pk=None):
+        student = self.get_object()
+        setup_url = issue_password_reset_invitation(
+            student.user,
+            request=request,
+            college_id=student.batch.department.college_id,
+            batch_id=student.batch_id,
+        )
+        return Response({"detail": "Password reset invitation issued.", "setup_url": setup_url})
+
+    @action(detail=True, methods=["post"], url_path="correct-batch")
+    @transaction.atomic
+    def correct_batch(self, request, pk=None):
+        """Controlled administrative correction of an erroneous initial batch allocation."""
+        student = self.get_object()
+        serializer = ControlledBatchCorrectionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        new_batch = serializer.validated_data["batch_id"]
+        reason = serializer.validated_data["reason"].strip()
+
+        if new_batch.id == student.batch_id:
+            return Response(
+                {"error": {"code": "same_batch", "message": "Student is already allocated to this batch.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        old_batch = student.batch
+        student.batch = new_batch
+        student.save(update_fields=["batch", "updated_at"])
+
+        log_audit(
+            action="STUDENT_BATCH_CORRECTED",
+            target_type="StudentProfile",
+            target_id=student.id,
+            college_id=new_batch.department.college_id,
+            batch_id=new_batch.id,
+            before_data={"batch_id": str(old_batch.id), "batch_code": old_batch.code, "batch_name": old_batch.name},
+            after_data={"batch_id": str(new_batch.id), "batch_code": new_batch.code, "batch_name": new_batch.name, "reason": reason},
+            request=request,
+        )
+        return Response(StudentAdminSerializer(student).data)
+
+
+class StudentDashboardView(APIView):
+    """Real database-backed student dashboard aggregating coding, courses, and projects."""
+
+    permission_classes = [IsStudentRole]
+
+    def get(self, request):
+        student = request.user.student_profile
+        now_utc = timezone.now()
+        today_local = get_batch_local_today(student.batch, now_utc)
+        today_detail = get_student_day_detail(student, today_local, now_utc=now_utc)
+        lifetime_coding = get_student_lifetime_coding_stats(student, now_utc=now_utc)
+
+        # Courses summary
+        assignments = (
+            BatchCourseAssignment.objects.filter(batch=student.batch, is_active=True)
+            .select_related("course")
+            .prefetch_related("course__topics")
+        )
+        courses_list = []
+        total_topics = 0
+        approved_topics = 0
+        pending_topics = 0
+        changes_topics = 0
+        for a in assignments:
+            st = _calculate_student_course_stats(student, a)
+            total_topics += st["total_topics"]
+            approved_topics += st["approved_topics"]
+            pending_topics += st["pending_approvals"]
+            changes_topics += st["changes_requested"]
+            courses_list.append(
+                {
+                    "assignment_id": str(a.id),
+                    "course_id": str(a.course_id),
+                    "title": a.course.title,
+                    **st,
+                }
+            )
+
+        # Projects summary
+        proj_assignments = ProjectAssignment.objects.filter(student=student).select_related("project")
+        project_summary = {
+            "total": proj_assignments.count(),
+            "assigned": proj_assignments.filter(status=ProjectAssignment.Status.ASSIGNED).count(),
+            "pending_review": proj_assignments.filter(
+                status__in=[ProjectAssignment.Status.SUBMITTED, ProjectAssignment.Status.UNDER_REVIEW, ProjectAssignment.Status.RESUBMITTED]
+            ).count(),
+            "changes_requested": proj_assignments.filter(status=ProjectAssignment.Status.CHANGES_REQUESTED).count(),
+            "approved": proj_assignments.filter(status=ProjectAssignment.Status.APPROVED).count(),
+        }
+
+        recent_coding = list(
+            CodingSubmission.objects.filter(student=student)
+            .order_by("-submitted_at")[:5]
+            .values("id", "date", "platform", "slot_number", "status", "tutor_feedback", "submitted_at")
+        )
+
+        return Response(
+            {
+                "student": UserContextSerializer(request.user).data,
+                "today_coding": today_detail,
+                "coding_stats": lifetime_coding,
+                "course_summary": {
+                    "assigned_courses": len(courses_list),
+                    "total_topics": total_topics,
+                    "approved_topics": approved_topics,
+                    "pending_approvals": pending_topics,
+                    "changes_requested": changes_topics,
+                    "overall_completion_percentage": round((approved_topics / total_topics) * 100, 1) if total_topics > 0 else 0.0,
+                    "courses": courses_list,
+                },
+                "project_summary": project_summary,
+                "recent_coding_submissions": recent_coding,
+            }
+        )

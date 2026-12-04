@@ -1,0 +1,22 @@
+# Environment files
+.env
+backend/.env
+frontend/.env
+
+# Python / Django
+__pycache__/
+*.py[cod]
+*.sqlite3
+db.sqlite3
+backend/media/
+backend/staticfiles/
+.venv/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+
+# Logs / OS
+*.log
+.DS_Store
+Thumbs.db

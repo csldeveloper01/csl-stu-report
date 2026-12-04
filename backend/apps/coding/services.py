@@ -1,0 +1,367 @@
+import calendar
+from datetime import date, timedelta
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+from django.conf import settings
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from apps.coding.models import (
+    BatchHolidayOverride,
+    BatchWorkingSchedule,
+    CodingSubmission,
+    DailyCodingProgress,
+)
+from apps.organisations.models import Batch
+from apps.students.models import StudentProfile
+
+PLATFORM_DOMAINS = {
+    CodingSubmission.Platform.LEETCODE: {"leetcode.com", "www.leetcode.com"},
+    CodingSubmission.Platform.HACKERRANK: {"hackerrank.com", "www.hackerrank.com"},
+}
+
+
+def validate_platform_url(platform: str, url: str) -> str:
+    """Validate that the submitted solution URL belongs to the selected platform."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https"):
+        raise ValidationError({"submission_url": "Submission URL must start with https:// or http://."})
+    host = (parsed.netloc or "").lower().split(":")[0]
+    allowed = PLATFORM_DOMAINS.get(platform)
+    if not allowed or host not in allowed:
+        platform_label = "leetcode.com" if platform == CodingSubmission.Platform.LEETCODE else "hackerrank.com"
+        raise ValidationError({"submission_url": f"URL must be a valid {platform_label} link."})
+    if not parsed.path or parsed.path == "/":
+        raise ValidationError({"submission_url": "Please provide the full link to your problem or submission."})
+    return url.strip()
+
+
+def get_batch_timezone(batch: Batch) -> ZoneInfo:
+    try:
+        return ZoneInfo(batch.timezone or settings.DEFAULT_ORG_TIMEZONE)
+    except Exception:
+        return ZoneInfo(settings.DEFAULT_ORG_TIMEZONE)
+
+
+def get_batch_local_today(batch: Batch, now_utc=None) -> date:
+    now_utc = now_utc or timezone.now()
+    return now_utc.astimezone(get_batch_timezone(batch)).date()
+
+
+def build_working_day_checker(batch: Batch):
+    """Preload schedules and holiday overrides for O(1) working-day checks over date ranges."""
+    schedules = list(BatchWorkingSchedule.objects.filter(batch=batch).order_by("-effective_from"))
+    overrides = {o.date: o.is_working for o in BatchHolidayOverride.objects.filter(batch=batch)}
+
+    def is_working(target_date: date) -> bool:
+        if target_date in overrides:
+            return overrides[target_date]
+        weekday = target_date.weekday()
+        if weekday < 5:
+            return True
+        active_schedule = None
+        for sched in schedules:
+            if sched.effective_from <= target_date:
+                active_schedule = sched
+                break
+        if active_schedule is None:
+            return False
+        return active_schedule.saturday_working if weekday == 5 else active_schedule.sunday_working
+
+    return is_working
+
+
+def compute_effective_slot_state(
+    *,
+    submission: CodingSubmission | None,
+    target_date: date,
+    today_local: date,
+    student_start_date: date,
+    is_working: bool,
+    now_utc,
+):
+    decay_days = settings.CODING_DECAY_DAYS
+    if submission is not None:
+        is_decayed = False
+        expires_at = None
+        if submission.status == CodingSubmission.Status.VERIFIED and submission.verified_at:
+            expires_at = submission.verified_at + timedelta(days=decay_days)
+            is_decayed = now_utc >= expires_at
+            effective_status = "DECAYED" if is_decayed else CodingSubmission.Status.VERIFIED
+        else:
+            effective_status = submission.status
+        return {
+            "id": str(submission.id),
+            "raw_status": submission.status,
+            "effective_status": effective_status,
+            "is_decayed": is_decayed,
+            "submission_url": submission.submission_url,
+            "submitted_at": submission.submitted_at,
+            "verified_at": submission.verified_at,
+            "expires_at": expires_at,
+            "verified_by_name": submission.verified_by.full_name if submission.verified_by else None,
+            "tutor_feedback": submission.tutor_feedback,
+            "locked_by_id": str(submission.locked_by_id) if submission.locked_by_id else None,
+            "locked_by_name": submission.locked_by.full_name if submission.locked_by else None,
+            "lock_expires_at": submission.lock_expires_at,
+        }
+
+    if not is_working:
+        eff = "NON_WORKING"
+    elif target_date < student_start_date:
+        eff = "NON_APPLICABLE"
+    elif target_date < today_local:
+        eff = "MISSED"
+    else:
+        eff = "NOT_SUBMITTED"
+
+    return {
+        "id": None,
+        "raw_status": None,
+        "effective_status": eff,
+        "is_decayed": False,
+        "submission_url": "",
+        "submitted_at": None,
+        "verified_at": None,
+        "expires_at": None,
+        "verified_by_name": None,
+        "tutor_feedback": "",
+        "locked_by_id": None,
+        "locked_by_name": None,
+        "lock_expires_at": None,
+    }
+
+
+def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=None) -> dict:
+    """Build complete six-slot daily coding breakdown and metrics for a student on target_date."""
+    now_utc = now_utc or timezone.now()
+    batch = student.batch
+    tz = get_batch_timezone(batch)
+    today_local = now_utc.astimezone(tz).date()
+    student_start_date = student.created_at.astimezone(tz).date()
+    is_working_fn = build_working_day_checker(batch)
+    is_working = is_working_fn(target_date)
+
+    progress = DailyCodingProgress.objects.filter(student=student, date=target_date).first()
+    req_lc = progress.required_leetcode if progress else settings.CODING_DAILY_LEETCODE_TARGET
+    req_hr = progress.required_hackerrank if progress else settings.CODING_DAILY_HACKERRANK_TARGET
+    if not is_working:
+        req_lc = 0
+        req_hr = 0
+
+    submissions = (
+        CodingSubmission.objects.filter(student=student, date=target_date)
+        .select_related("verified_by", "locked_by")
+    )
+    sub_map = {(s.platform, s.slot_number): s for s in submissions}
+
+    slots = []
+    counts = {
+        "LEETCODE": {"required": req_lc, "submitted": 0, "verified": 0, "active_verified": 0, "decayed": 0, "pending": 0, "changes_requested": 0, "missed": 0},
+        "HACKERRANK": {"required": req_hr, "submitted": 0, "verified": 0, "active_verified": 0, "decayed": 0, "pending": 0, "changes_requested": 0, "missed": 0},
+    }
+
+    for platform, max_slots in [
+        (CodingSubmission.Platform.LEETCODE, progress.required_leetcode if progress else settings.CODING_DAILY_LEETCODE_TARGET),
+        (CodingSubmission.Platform.HACKERRANK, progress.required_hackerrank if progress else settings.CODING_DAILY_HACKERRANK_TARGET),
+    ]:
+        for slot_num in range(1, max_slots + 1):
+            sub = sub_map.get((platform, slot_num))
+            slot_info = compute_effective_slot_state(
+                submission=sub,
+                target_date=target_date,
+                today_local=today_local,
+                student_start_date=student_start_date,
+                is_working=is_working,
+                now_utc=now_utc,
+            )
+            slot_info["platform"] = platform
+            slot_info["slot_number"] = slot_num
+            slots.append(slot_info)
+
+            c = counts[platform]
+            if sub is not None:
+                c["submitted"] += 1
+                if sub.status == CodingSubmission.Status.VERIFIED:
+                    c["verified"] += 1
+                    if slot_info["is_decayed"]:
+                        c["decayed"] += 1
+                    else:
+                        c["active_verified"] += 1
+                elif sub.status == CodingSubmission.Status.PENDING_REVIEW:
+                    c["pending"] += 1
+                elif sub.status == CodingSubmission.Status.CHANGES_REQUESTED:
+                    c["changes_requested"] += 1
+            elif slot_info["effective_status"] == "MISSED":
+                c["missed"] += 1
+
+    for platform in ("LEETCODE", "HACKERRANK"):
+        c = counts[platform]
+        c["remaining"] = max(0, c["required"] - c["verified"])
+
+    total_required = counts["LEETCODE"]["required"] + counts["HACKERRANK"]["required"]
+    total_submitted = counts["LEETCODE"]["submitted"] + counts["HACKERRANK"]["submitted"]
+    total_verified = counts["LEETCODE"]["verified"] + counts["HACKERRANK"]["verified"]
+    total_active_verified = counts["LEETCODE"]["active_verified"] + counts["HACKERRANK"]["active_verified"]
+    total_decayed = counts["LEETCODE"]["decayed"] + counts["HACKERRANK"]["decayed"]
+    total_pending = counts["LEETCODE"]["pending"] + counts["HACKERRANK"]["pending"]
+    total_changes = counts["LEETCODE"]["changes_requested"] + counts["HACKERRANK"]["changes_requested"]
+    total_missed = counts["LEETCODE"]["missed"] + counts["HACKERRANK"]["missed"]
+
+    return {
+        "date": target_date.isoformat(),
+        "timezone": str(tz),
+        "today_local": today_local.isoformat(),
+        "is_working_day": is_working,
+        "is_future": target_date > today_local,
+        "can_submit": target_date <= today_local and is_working,
+        "leetcode": counts["LEETCODE"],
+        "hackerrank": counts["HACKERRANK"],
+        "totals": {
+            "required": total_required,
+            "submitted": total_submitted,
+            "verified": total_verified,
+            "active_verified": total_active_verified,
+            "decayed": total_decayed,
+            "pending": total_pending,
+            "changes_requested": total_changes,
+            "missed": total_missed,
+            "remaining": max(0, total_required - total_verified),
+        },
+        "slots": slots,
+    }
+
+
+def get_student_lifetime_coding_stats(student: StudentProfile, now_utc=None) -> dict:
+    """Compute lifetime, currently active (within 45 days), decayed, pending, and missed metrics."""
+    now_utc = now_utc or timezone.now()
+    decay_cutoff = now_utc - timedelta(days=settings.CODING_DECAY_DAYS)
+    qs = CodingSubmission.objects.filter(student=student)
+
+    lifetime_verified = qs.filter(status=CodingSubmission.Status.VERIFIED).count()
+    active_verified = qs.filter(status=CodingSubmission.Status.VERIFIED, verified_at__gt=decay_cutoff).count()
+    decayed_verified = qs.filter(status=CodingSubmission.Status.VERIFIED, verified_at__lte=decay_cutoff).count()
+    pending_review = qs.filter(status=CodingSubmission.Status.PENDING_REVIEW).count()
+    changes_requested = qs.filter(status=CodingSubmission.Status.CHANGES_REQUESTED).count()
+
+    # Calculate missed working days since student enrollment up to yesterday
+    tz = get_batch_timezone(student.batch)
+    today_local = now_utc.astimezone(tz).date()
+    start_date = student.created_at.astimezone(tz).date()
+    is_working_fn = build_working_day_checker(student.batch)
+
+    sub_counts_by_date = {}
+    for row in qs.filter(date__gte=start_date, date__lt=today_local).values_list("date", flat=True):
+        sub_counts_by_date[row] = sub_counts_by_date.get(row, 0) + 1
+
+    missed_slots = 0
+    missed_days = 0
+    cur = start_date
+    daily_target = settings.CODING_DAILY_LEETCODE_TARGET + settings.CODING_DAILY_HACKERRANK_TARGET
+    while cur < today_local:
+        if is_working_fn(cur):
+            submitted_count = sub_counts_by_date.get(cur, 0)
+            if submitted_count < daily_target:
+                missed_slots += daily_target - submitted_count
+                if submitted_count == 0:
+                    missed_days += 1
+        cur += timedelta(days=1)
+
+    return {
+        "lifetime_verified": lifetime_verified,
+        "active_verified": active_verified,
+        "decayed_verified": decayed_verified,
+        "pending_review": pending_review,
+        "changes_requested": changes_requested,
+        "missed_slots": missed_slots,
+        "missed_days": missed_days,
+        "decay_window_days": settings.CODING_DECAY_DAYS,
+    }
+
+
+def get_student_month_calendar(student: StudentProfile, year: int, month: int, now_utc=None) -> dict:
+    """Generate day-by-day calendar representation derived from actual records and schedules."""
+    now_utc = now_utc or timezone.now()
+    tz = get_batch_timezone(student.batch)
+    today_local = now_utc.astimezone(tz).date()
+    student_start_date = student.created_at.astimezone(tz).date()
+    is_working_fn = build_working_day_checker(student.batch)
+
+    _, last_day = calendar.monthrange(year, month)
+    start_d = date(year, month, 1)
+    end_d = date(year, month, last_day)
+
+    subs = CodingSubmission.objects.filter(student=student, date__gte=start_d, date__lte=end_d)
+    subs_by_date = {}
+    decay_cutoff = now_utc - timedelta(days=settings.CODING_DECAY_DAYS)
+    for s in subs:
+        subs_by_date.setdefault(s.date, []).append(s)
+
+    daily_target = settings.CODING_DAILY_LEETCODE_TARGET + settings.CODING_DAILY_HACKERRANK_TARGET
+    days = []
+    for day_num in range(1, last_day + 1):
+        d = date(year, month, day_num)
+        is_working = is_working_fn(d)
+        day_subs = subs_by_date.get(d, [])
+        verified_count = sum(1 for s in day_subs if s.status == CodingSubmission.Status.VERIFIED)
+        active_verified_count = sum(
+            1
+            for s in day_subs
+            if s.status == CodingSubmission.Status.VERIFIED and s.verified_at and s.verified_at > decay_cutoff
+        )
+        decayed_count = verified_count - active_verified_count
+        pending_count = sum(1 for s in day_subs if s.status == CodingSubmission.Status.PENDING_REVIEW)
+        changes_count = sum(1 for s in day_subs if s.status == CodingSubmission.Status.CHANGES_REQUESTED)
+        submitted_count = len(day_subs)
+
+        if not is_working and submitted_count == 0:
+            summary_status = "NON_WORKING"
+            missed_count = 0
+        elif d > today_local:
+            summary_status = "FUTURE"
+            missed_count = 0
+        elif d < student_start_date and submitted_count == 0:
+            summary_status = "NON_APPLICABLE"
+            missed_count = 0
+        else:
+            is_past = d < today_local
+            missed_count = max(0, daily_target - submitted_count) if (is_past and is_working) else 0
+            if verified_count >= daily_target:
+                summary_status = "COMPLETED"
+            elif changes_count > 0:
+                summary_status = "CHANGES_REQUESTED"
+            elif is_past and missed_count == daily_target:
+                summary_status = "MISSED"
+            elif is_past and missed_count > 0:
+                summary_status = "PARTIAL_MISSED"
+            elif pending_count > 0 or verified_count > 0:
+                summary_status = "IN_PROGRESS"
+            else:
+                summary_status = "OPEN"
+
+        days.append(
+            {
+                "date": d.isoformat(),
+                "is_working_day": is_working,
+                "is_today": d == today_local,
+                "is_future": d > today_local,
+                "summary_status": summary_status,
+                "required": daily_target if is_working else 0,
+                "submitted": submitted_count,
+                "verified": verified_count,
+                "active_verified": active_verified_count,
+                "decayed": decayed_count,
+                "pending": pending_count,
+                "changes_requested": changes_count,
+                "missed": missed_count,
+            }
+        )
+
+    return {
+        "year": year,
+        "month": month,
+        "timezone": str(tz),
+        "today_local": today_local.isoformat(),
+        "days": days,
+    }

@@ -1,0 +1,161 @@
+import uuid
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+from apps.organisations.models import Batch
+from apps.students.models import StudentProfile
+
+
+class Course(models.Model):
+    """Topic-based curriculum created by a Tutor; locked once assigned to any batch."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=255)
+    description = models.TextField()
+    learning_objectives = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_courses")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    @property
+    def is_locked(self) -> bool:
+        return self.batch_assignments.exists()
+
+    def __str__(self):
+        return self.title
+
+
+class CourseTopic(models.Model):
+    """Ordered topic within a Course."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name="topics")
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    learning_content = models.TextField(blank=True, default="")
+    order_index = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["order_index", "created_at"]
+        indexes = [
+            models.Index(fields=["course", "order_index"]),
+        ]
+
+    def __str__(self):
+        return f"{self.course.title} — {self.title}"
+
+
+class CourseSubtopic(models.Model):
+    """Ordered subtopic belonging to a CourseTopic."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    topic = models.ForeignKey(CourseTopic, on_delete=models.CASCADE, related_name="subtopics")
+    title = models.CharField(max_length=255)
+    content = models.TextField(blank=True, default="")
+    order_index = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["order_index", "created_at"]
+        indexes = [
+            models.Index(fields=["topic", "order_index"]),
+        ]
+
+
+class BatchCourseAssignment(models.Model):
+    """Assigns a Course to a Batch and locks the Course structure."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    course = models.ForeignKey(Course, on_delete=models.PROTECT, related_name="batch_assignments")
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="course_assignments")
+    assigned_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="course_assignments_made"
+    )
+    assigned_at = models.DateTimeField(default=timezone.now)
+    is_active = models.BooleanField(default=True, db_index=True)
+
+    class Meta:
+        ordering = ["-assigned_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["course", "batch"], name="uniq_course_batch_assignment"),
+        ]
+        indexes = [
+            models.Index(fields=["batch", "is_active"]),
+        ]
+
+
+class StudentTopicProgress(models.Model):
+    """Tracks each student's completion and tutor approval status per assigned topic."""
+
+    class Status(models.TextChoices):
+        NOT_STARTED = "NOT_STARTED", "Not Started"
+        PENDING_APPROVAL = "PENDING_APPROVAL", "Pending Approval"
+        CHANGES_REQUESTED = "CHANGES_REQUESTED", "Changes Requested"
+        COMPLETED = "COMPLETED", "Completed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student = models.ForeignKey(StudentProfile, on_delete=models.PROTECT, related_name="topic_progress")
+    assignment = models.ForeignKey(BatchCourseAssignment, on_delete=models.PROTECT, related_name="student_progress")
+    topic = models.ForeignKey(CourseTopic, on_delete=models.PROTECT, related_name="student_progress")
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.NOT_STARTED, db_index=True)
+    student_notes = models.TextField(blank=True, default="")
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reviewed_topic_progress",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    tutor_feedback = models.TextField(blank=True, default="")
+
+    locked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="locked_topic_progress",
+    )
+    locked_at = models.DateTimeField(null=True, blank=True)
+    lock_expires_at = models.DateTimeField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["student", "assignment", "topic"], name="uniq_student_assignment_topic"),
+        ]
+        indexes = [
+            models.Index(fields=["assignment", "status"]),
+            models.Index(fields=["student", "status"]),
+        ]
+
+
+class TopicReviewHistory(models.Model):
+    """Immutable audit trail for topic completion requests and tutor decisions."""
+
+    class EventType(models.TextChoices):
+        REQUESTED = "REQUESTED", "Completion Requested"
+        RESUBMITTED = "RESUBMITTED", "Resubmitted"
+        APPROVED = "APPROVED", "Approved"
+        CHANGES_REQUESTED = "CHANGES_REQUESTED", "Changes Requested"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    progress = models.ForeignKey(StudentTopicProgress, on_delete=models.PROTECT, related_name="review_history")
+    event_type = models.CharField(max_length=24, choices=EventType.choices)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="topic_review_events")
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]

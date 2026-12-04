@@ -1,0 +1,184 @@
+import csv
+import io
+from pathlib import Path
+
+import openpyxl
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
+from rest_framework.exceptions import ValidationError
+
+from apps.accounts.models import User
+from apps.students.models import StudentProfile
+
+SUPPORTED_ENCODINGS = ["utf-8-sig", "utf-16", "utf-8", "cp1252", "iso-8859-1"]
+COMMON_DELIMITERS = [",", ";", "\t", "|"]
+
+
+def decode_csv_bytes(raw_bytes: bytes) -> tuple[str, str]:
+    """Decode CSV bytes trying UTF-8 BOM, UTF-16, UTF-8, Windows-1252, and ISO-8859-1."""
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw_bytes.decode("utf-16"), "utf-16"
+
+    for enc in ["utf-8-sig", "utf-8", "utf-16", "cp1252", "iso-8859-1"]:
+        try:
+            text = raw_bytes.decode(enc)
+            if "\x00" in text and enc != "utf-16":
+                continue
+            return text, enc
+        except UnicodeDecodeError:
+            continue
+    raise ValidationError("Unable to decode CSV file. Supported encodings: UTF-8, UTF-16, Windows-1252, ISO-8859-1.")
+
+
+def detect_delimiter(sample_text: str) -> str:
+    try:
+        dialect = csv.Sniffer().sniff(sample_text[:4096], delimiters="".join(COMMON_DELIMITERS))
+        if dialect.delimiter in COMMON_DELIMITERS:
+            return dialect.delimiter
+    except csv.Error:
+        pass
+    first_line = sample_text.splitlines()[0] if sample_text.splitlines() else ""
+    best = max(COMMON_DELIMITERS, key=lambda d: first_line.count(d))
+    return best if first_line.count(best) > 0 else ","
+
+
+def parse_uploaded_tabular_file(file_path: str, file_type: str, sheet_name: str | None = None) -> dict:
+    """Parse CSV or XLSX file into headers, rows (list of dicts), sheets, encoding, and delimiter."""
+    if file_type == "CSV":
+        raw_bytes = Path(file_path).read_bytes()
+        text, encoding = decode_csv_bytes(raw_bytes)
+        delimiter = detect_delimiter(text)
+        reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+        raw_rows = [r for r in reader if any(str(cell or "").strip() for cell in r)]
+        if not raw_rows:
+            raise ValidationError("The uploaded CSV file is empty.")
+        headers = [str(h or "").strip() or f"Column_{idx + 1}" for idx, h in enumerate(raw_rows[0])]
+        rows = []
+        for row_vals in raw_rows[1:]:
+            row_dict = {headers[i]: (str(row_vals[i]).strip() if i < len(row_vals) and row_vals[i] is not None else "") for i in range(len(headers))}
+            rows.append(row_dict)
+        return {
+            "encoding": encoding,
+            "delimiter": delimiter,
+            "available_sheets": [],
+            "selected_sheet": "",
+            "headers": headers,
+            "rows": rows,
+        }
+
+    # XLSX
+    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        sheets = list(wb.sheetnames)
+        if not sheets:
+            raise ValidationError("The uploaded XLSX workbook contains no sheets.")
+        target_sheet = sheet_name if (sheet_name and sheet_name in sheets) else sheets[0]
+        ws = wb[target_sheet]
+        raw_rows = []
+        for row in ws.iter_rows(values_only=True):
+            if any(cell is not None and str(cell).strip() for cell in row):
+                raw_rows.append(["" if cell is None else str(cell).strip() for cell in row])
+        if not raw_rows:
+            raise ValidationError(f"Worksheet '{target_sheet}' is empty.")
+        headers = [h or f"Column_{idx + 1}" for idx, h in enumerate(raw_rows[0])]
+        rows = []
+        for row_vals in raw_rows[1:]:
+            row_dict = {headers[i]: (row_vals[i] if i < len(row_vals) else "") for i in range(len(headers))}
+            rows.append(row_dict)
+        return {
+            "encoding": "xlsx",
+            "delimiter": "",
+            "available_sheets": sheets,
+            "selected_sheet": target_sheet,
+            "headers": headers,
+            "rows": rows,
+        }
+    finally:
+        wb.close()
+
+
+def guess_column_mapping(headers: list[str]) -> dict:
+    """Suggest initial mapping for full_name, registration_number, and email."""
+    mapping = {"full_name": "", "registration_number": "", "email": ""}
+    for h in headers:
+        norm = h.lower().replace("_", " ").replace("-", " ").strip()
+        if not mapping["email"] and ("email" in norm or "mail" in norm):
+            mapping["email"] = h
+        elif not mapping["registration_number"] and any(
+            k in norm for k in ("reg", "registration", "roll", "usn", "student id", "id no")
+        ):
+            mapping["registration_number"] = h
+        elif not mapping["full_name"] and ("name" in norm or "student" in norm):
+            mapping["full_name"] = h
+    return mapping
+
+
+def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
+    """Validate mapped rows for required fields, formats, in-file duplicates, and existing DB records."""
+    name_col = column_mapping.get("full_name", "")
+    reg_col = column_mapping.get("registration_number", "")
+    email_col = column_mapping.get("email", "")
+
+    if not name_col or not reg_col or not email_col:
+        raise ValidationError("Column mapping must specify full_name, registration_number, and email.")
+
+    existing_emails = set(User.objects.values_list("email", flat=True))
+    existing_regs = set(StudentProfile.objects.values_list("registration_number", flat=True))
+    seen_emails = set()
+    seen_regs = set()
+
+    validated = []
+    for idx, raw in enumerate(rows, start=2):  # Row 1 is header
+        full_name = str(raw.get(name_col, "") or "").strip()
+        reg_no = str(raw.get(reg_col, "") or "").strip().upper()
+        email = str(raw.get(email_col, "") or "").strip().lower()
+
+        errors = []
+        status = "VALID"
+
+        if not full_name:
+            errors.append("Full name is required.")
+        if not reg_no:
+            errors.append("Registration number is required.")
+        if not email:
+            errors.append("Email is required.")
+        else:
+            try:
+                validate_email(email)
+            except DjangoValidationError:
+                errors.append("Invalid email address format.")
+
+        if errors:
+            status = "INVALID"
+        else:
+            if email in existing_emails:
+                errors.append("An account with this email already exists in the system.")
+                status = "DUPLICATE"
+            elif email in seen_emails:
+                errors.append("Duplicate email within the uploaded file.")
+                status = "DUPLICATE"
+
+            if reg_no in existing_regs:
+                errors.append("A student with this registration number already exists in the system.")
+                status = "DUPLICATE"
+            elif reg_no in seen_regs:
+                errors.append("Duplicate registration number within the uploaded file.")
+                status = "DUPLICATE"
+
+        if email:
+            seen_emails.add(email)
+        if reg_no:
+            seen_regs.add(reg_no)
+
+        validated.append(
+            {
+                "row_number": idx,
+                "raw_data": raw,
+                "full_name": full_name[:150],
+                "registration_number": reg_no[:64],
+                "email": email[:255],
+                "status": status,
+                "error_message": " ".join(errors),
+            }
+        )
+    return validated
