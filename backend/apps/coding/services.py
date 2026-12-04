@@ -165,17 +165,18 @@ def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=N
     is_working_fn = build_working_day_checker(batch)
     is_working = is_working_fn(target_date)
 
-    progress = DailyCodingProgress.objects.filter(student=student, date=target_date).first()
-    progress_map = {target_date: progress} if progress else {}
-    base_lc, base_hr = resolve_daily_targets_for_date(target_date, progress_by_date=progress_map)
-    req_lc = base_lc if is_working else 0
-    req_hr = base_hr if is_working else 0
-
-    submissions = (
+    submissions = list(
         CodingSubmission.objects.filter(student=student, date=target_date)
         .select_related("verified_by", "locked_by")
     )
     sub_map = {(s.platform, s.slot_number): s for s in submissions}
+
+    progress = DailyCodingProgress.objects.filter(student=student, date=target_date).first()
+    progress_map = {target_date: progress} if progress else {}
+    base_lc, base_hr = resolve_daily_targets_for_date(target_date, progress_by_date=progress_map)
+    is_applicable = target_date >= student_start_date or bool(submissions)
+    req_lc = base_lc if (is_working and is_applicable) else 0
+    req_hr = base_hr if (is_working and is_applicable) else 0
 
     slots = []
     counts = {
@@ -364,7 +365,15 @@ def get_student_month_calendar(student: StudentProfile, year: int, month: int, n
             missed_count = 0
         else:
             is_past = d < today_local
-            missed_count = max(0, daily_target - submitted_count) if (is_past and is_working) else 0
+            lc_subs = min(
+                req_lc,
+                sum(1 for s in day_subs if s.platform == CodingSubmission.Platform.LEETCODE),
+            )
+            hr_subs = min(
+                req_hr,
+                sum(1 for s in day_subs if s.platform == CodingSubmission.Platform.HACKERRANK),
+            )
+            missed_count = ((req_lc - lc_subs) + (req_hr - hr_subs)) if (is_past and is_working) else 0
             if verified_count >= daily_target and daily_target > 0:
                 summary_status = "COMPLETED"
             elif changes_count > 0:
@@ -378,6 +387,7 @@ def get_student_month_calendar(student: StudentProfile, year: int, month: int, n
             else:
                 summary_status = "OPEN"
 
+        is_applicable_day = d >= student_start_date or submitted_count > 0
         days.append(
             {
                 "date": d.isoformat(),
@@ -385,7 +395,7 @@ def get_student_month_calendar(student: StudentProfile, year: int, month: int, n
                 "is_today": d == today_local,
                 "is_future": d > today_local,
                 "summary_status": summary_status,
-                "required": daily_target if is_working else 0,
+                "required": daily_target if (is_working and is_applicable_day) else 0,
                 "submitted": submitted_count,
                 "verified": verified_count,
                 "active_verified": active_verified_count,

@@ -148,8 +148,8 @@ class CodingSubmission(models.Model):
                 name="uniq_coding_submission_slot",
             ),
             models.CheckConstraint(
-                check=Q(slot_number__gte=1) & Q(slot_number__lte=3),
-                name="chk_coding_slot_range_1_3",
+                check=Q(slot_number__gte=1) & Q(slot_number__lte=10),
+                name="chk_coding_slot_range_1_10",
             ),
         ]
         indexes = [

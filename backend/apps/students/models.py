@@ -1,6 +1,7 @@
 import uuid
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 from apps.organisations.models import Batch
@@ -32,7 +33,19 @@ class StudentProfile(models.Model):
 
     def save(self, *args, **kwargs):
         self.registration_number = self.registration_number.strip().upper()
-        super().save(*args, **kwargs)
+        if not self._state.adding and self.pk:
+            current_batch_id = (
+                StudentProfile.objects.filter(pk=self.pk).values_list("batch_id", flat=True).first()
+            )
+            if current_batch_id is not None and current_batch_id != self.batch_id:
+                if not getattr(self, "_allow_controlled_batch_correction", False):
+                    raise ValidationError(
+                        "Student batch allocation is immutable and cannot be changed through normal updates."
+                    )
+        try:
+            super().save(*args, **kwargs)
+        finally:
+            self._allow_controlled_batch_correction = False
 
     def __str__(self):
         return f"{self.user.full_name} ({self.registration_number})"

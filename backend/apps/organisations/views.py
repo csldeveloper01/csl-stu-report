@@ -20,6 +20,7 @@ from apps.organisations.serializers import (
     DepartmentSerializer,
     TutorSummarySerializer,
 )
+from apps.tutors.utils import release_tutor_batch_review_locks
 
 
 class CollegeViewSet(viewsets.ModelViewSet):
@@ -307,6 +308,7 @@ class BatchViewSet(viewsets.ModelViewSet):
         assignment.is_active = False
         assignment.removed_at = timezone.now()
         assignment.save(update_fields=["is_active", "removed_at"])
+        release_tutor_batch_review_locks(assignment.tutor, batch.id)
         log_audit(
             action="TUTOR_REMOVED_FROM_BATCH",
             target_type="Batch",
@@ -348,6 +350,8 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         before = {"full_name": serializer.instance.user.full_name, "college_id": str(serializer.instance.college_id), "is_active": serializer.instance.user.is_active}
         profile = serializer.save()
+        if not profile.user.is_active:
+            blacklist_user_refresh_tokens(profile.user)
         log_audit(
             action="COLLEGE_ADMIN_UPDATED",
             target_type="CollegeAdminProfile",

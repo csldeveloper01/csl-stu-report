@@ -380,7 +380,7 @@ class TutorCodingReleaseLockView(APIView):
             submission.locked_at = None
             submission.lock_expires_at = None
             submission.save(update_fields=["locked_by", "locked_at", "lock_expires_at", "updated_at"])
-        return Response(CodingSubmissionSerializer(submission).data)
+        return Response(CodingSubmissionSerializer(submission, context={"now_utc": timezone.now()}).data)
 
 
 class TutorCodingReviewView(APIView):

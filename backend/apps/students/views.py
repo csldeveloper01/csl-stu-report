@@ -59,6 +59,8 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             "is_active": serializer.instance.user.is_active,
         }
         student = serializer.save()
+        if not student.user.is_active:
+            blacklist_user_refresh_tokens(student.user)
         log_audit(
             action="STUDENT_UPDATED",
             target_type="StudentProfile",
@@ -141,6 +143,7 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
 
         old_batch = student.batch
         student.batch = new_batch
+        student._allow_controlled_batch_correction = True
         student.save(update_fields=["batch", "updated_at"])
 
         log_audit(

@@ -180,7 +180,14 @@ export function StudentImportPage() {
       setEmailDelivery(res.data.email_delivery);
       setPreviewRows(res.data.rows);
       setStep('SUMMARY');
-      notify(`Import finished: ${res.data.job.created_count} students created.`, 'success');
+      if (res.data.email_delivery?.failed > 0) {
+        notify(
+          `Import finished (${res.data.job.created_count} created), but ${res.data.email_delivery.failed} setup email(s) failed to send.`,
+          'error'
+        );
+      } else {
+        notify(`Import finished: ${res.data.job.created_count} students created.`, 'success');
+      }
       qc.invalidateQueries({ queryKey: ['import-history'] });
       qc.invalidateQueries({ queryKey: ['admin-students'] });
       qc.invalidateQueries({ queryKey: ['batches'] });
@@ -526,7 +533,7 @@ export function StudentImportPage() {
                   className: 'text-right',
                   render: (r) => (
                     <div className="flex items-center justify-end gap-1.5">
-                      {r.failed_count > 0 && (
+                      {(r.failed_count > 0 || r.status === 'FAILED' || r.status === 'PROCESSING') && (
                         <Button size="sm" variant="outline" loading={busy} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => handleRetryJob(r.id)}>
                           Retry
                         </Button>

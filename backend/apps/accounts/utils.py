@@ -2,6 +2,7 @@ import logging
 
 from django.conf import settings
 from django.core.mail import send_mail
+from django.utils import timezone
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
 from apps.accounts.models import PasswordSetupToken, User
@@ -41,9 +42,13 @@ def issue_password_setup_invitation(
     valid_hours: int = 48,
 ) -> bool:
     """Issue a hashed one-time setup token and send it strictly via email (never returned in API)."""
-    _, _, setup_url = PasswordSetupToken.issue_for_user(user, purpose=purpose, valid_hours=valid_hours)
+    token_obj, _, setup_url = PasswordSetupToken.issue_for_user(user, purpose=purpose, valid_hours=valid_hours)
     body = f"{body_prefix}\n\nSet your password using this secure one-time link (valid for {valid_hours} hours):\n{setup_url}\n"
-    return send_invitation_email(user=user, subject=subject, body=body)
+    delivered = send_invitation_email(user=user, subject=subject, body=body)
+    if not delivered:
+        token_obj.used_at = timezone.now()
+        token_obj.save(update_fields=["used_at"])
+    return delivered
 
 
 def issue_password_reset_invitation(user: User, request=None, college_id=None, batch_id=None) -> bool:

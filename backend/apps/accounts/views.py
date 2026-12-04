@@ -229,12 +229,12 @@ class PasswordResetRequestView(APIView):
         email = serializer.validated_data["email"].strip().lower()
         user = User.objects.filter(email=email, is_active=True).first()
         if user:
-            _, _, setup_url = PasswordSetupToken.issue_for_user(
+            token_obj, _, setup_url = PasswordSetupToken.issue_for_user(
                 user, purpose=PasswordSetupToken.Purpose.RESET, valid_hours=2
             )
-            delivered = True
+            delivered = False
             try:
-                send_mail(
+                sent_count = send_mail(
                     subject="CSL Platform — Password Reset Request",
                     message=(
                         f"Hello {user.full_name},\n\n"
@@ -246,9 +246,13 @@ class PasswordResetRequestView(APIView):
                     recipient_list=[user.email],
                     fail_silently=False,
                 )
+                delivered = sent_count > 0
             except Exception:
                 delivered = False
                 logger.exception("Failed to deliver self-service password reset email to user_id=%s", user.id)
+            if not delivered:
+                token_obj.used_at = timezone.now()
+                token_obj.save(update_fields=["used_at"])
             log_audit(
                 actor=user,
                 action="USER_PASSWORD_RESET_REQUESTED",

@@ -23,7 +23,7 @@ from apps.projects.models import ProjectAssignment, ProjectSubmission
 from apps.projects.serializers import ProjectAssignmentSerializer
 from apps.students.models import StudentProfile
 from apps.tutors.serializers import TutorAdminSerializer
-from apps.tutors.utils import get_tutor_active_batch_ids
+from apps.tutors.utils import get_tutor_active_batch_ids, release_tutor_batch_review_locks
 
 
 class TutorManagementViewSet(viewsets.ModelViewSet):
@@ -56,6 +56,8 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         before = {"email": serializer.instance.email, "full_name": serializer.instance.full_name, "is_active": serializer.instance.is_active}
         tutor = serializer.save()
+        if not tutor.is_active:
+            blacklist_user_refresh_tokens(tutor)
         log_audit(
             action="TUTOR_UPDATED",
             target_type="User",
@@ -158,6 +160,7 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
         assignment.is_active = False
         assignment.removed_at = timezone.now()
         assignment.save(update_fields=["is_active", "removed_at"])
+        release_tutor_batch_review_locks(tutor, batch_id)
         log_audit(
             action="TUTOR_REMOVED_FROM_BATCH",
             target_type="User",
@@ -410,7 +413,9 @@ class TutorStudentDetailView(APIView):
                 },
                 "today_coding": today_coding,
                 "coding_stats": coding_stats,
-                "recent_coding_submissions": CodingSubmissionSerializer(recent_submissions, many=True).data,
+                "recent_coding_submissions": CodingSubmissionSerializer(
+                    recent_submissions, many=True, context={"now_utc": now_utc}
+                ).data,
                 "courses": courses,
                 "projects": ProjectAssignmentSerializer(projects, many=True).data,
             }
@@ -451,9 +456,10 @@ class TutorReviewsHubView(APIView):
             .prefetch_related("submissions__reviewed_by", "submissions__locked_by", "submissions__review_history__actor")
             .order_by("assigned_at")[:50]
         )
+        now_utc = timezone.now()
         return Response(
             {
-                "coding": CodingSubmissionSerializer(pending_coding, many=True).data,
+                "coding": CodingSubmissionSerializer(pending_coding, many=True, context={"now_utc": now_utc}).data,
                 "topics": StudentTopicProgressSerializer(pending_topics, many=True).data,
                 "projects": ProjectAssignmentSerializer(pending_projects, many=True).data,
             }

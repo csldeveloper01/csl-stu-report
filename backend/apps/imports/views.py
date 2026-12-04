@@ -220,7 +220,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
             ImportJob.objects.select_for_update().select_related("college", "department", "batch"),
             id=job_id,
         )
-        if job.status == ImportJob.Status.PROCESSING:
+        if job.status == ImportJob.Status.PROCESSING and not allow_retry:
             return Response(
                 {"error": {"code": "already_processing", "message": "Import job is already being processed.", "details": None}},
                 status=status.HTTP_409_CONFLICT,
@@ -231,7 +231,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                 status=status.HTTP_409_CONFLICT,
             )
         allowed_statuses = (
-            (ImportJob.Status.VALIDATED, ImportJob.Status.PARTIAL, ImportJob.Status.FAILED)
+            (ImportJob.Status.VALIDATED, ImportJob.Status.PARTIAL, ImportJob.Status.FAILED, ImportJob.Status.PROCESSING)
             if allow_retry
             else (ImportJob.Status.VALIDATED,)
         )
@@ -273,62 +273,70 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
     failed_count = 0
     skipped_count = 0
     newly_created_users: list[tuple[User, str]] = []
-
-    for row in job.rows.all().order_by("row_number"):
-        if row.status == ImportRow.Status.CREATED:
-            created_count += 1
-            continue
-        if row.status in (ImportRow.Status.INVALID, ImportRow.Status.DUPLICATE, ImportRow.Status.SKIPPED):
-            if row.status != ImportRow.Status.SKIPPED:
-                row.status = ImportRow.Status.SKIPPED
-                row.save(update_fields=["status"])
-            skipped_count += 1
-            continue
-
-        # Process VALID rows (or FAILED rows during explicit retry)
-        try:
-            with transaction.atomic():
-                user = User.objects.create_user(
-                    email=row.email,
-                    full_name=row.full_name,
-                    role=User.Role.STUDENT,
-                    is_active=True,
-                    must_change_password=True,
-                )
-                student = StudentProfile.objects.create(
-                    user=user,
-                    batch=target_batch,
-                    registration_number=row.registration_number,
-                )
-                row.status = ImportRow.Status.CREATED
-                row.created_student = student
-                row.error_message = ""
-                row.save(update_fields=["status", "created_student", "error_message"])
-                created_count += 1
-                newly_created_users.append((user, student.registration_number))
-        except IntegrityError:
-            row.status = ImportRow.Status.FAILED
-            row.error_message = "Duplicate email or registration number conflict at persistence."
-            row.save(update_fields=["status", "error_message"])
-            failed_count += 1
-        except Exception as exc:
-            row.status = ImportRow.Status.FAILED
-            row.error_message = str(exc)[:300]
-            row.save(update_fields=["status", "error_message"])
-            failed_count += 1
-
     email_sent = 0
     email_failed = 0
-    for user, reg_no in newly_created_users:
-        ok = issue_password_setup_invitation(
-            user,
-            subject="CSL Platform — Student Account Invitation",
-            body_prefix=f"Hello {user.full_name},\n\nYour CSL student account ({reg_no}) for batch {target_batch.name} is ready.",
-        )
-        if ok:
-            email_sent += 1
-        else:
-            email_failed += 1
+
+    try:
+        for row in job.rows.all().order_by("row_number"):
+            if row.status == ImportRow.Status.CREATED:
+                created_count += 1
+                continue
+            if row.status in (ImportRow.Status.INVALID, ImportRow.Status.DUPLICATE, ImportRow.Status.SKIPPED):
+                if row.status != ImportRow.Status.SKIPPED:
+                    row.status = ImportRow.Status.SKIPPED
+                    row.save(update_fields=["status"])
+                skipped_count += 1
+                continue
+
+            # Process VALID rows (or FAILED rows during explicit retry)
+            try:
+                with transaction.atomic():
+                    user = User.objects.create_user(
+                        email=row.email,
+                        full_name=row.full_name,
+                        role=User.Role.STUDENT,
+                        is_active=True,
+                        must_change_password=True,
+                    )
+                    student = StudentProfile.objects.create(
+                        user=user,
+                        batch=target_batch,
+                        registration_number=row.registration_number,
+                    )
+                    row.status = ImportRow.Status.CREATED
+                    row.created_student = student
+                    row.error_message = ""
+                    row.save(update_fields=["status", "created_student", "error_message"])
+                    created_count += 1
+                    newly_created_users.append((user, student.registration_number))
+            except IntegrityError:
+                row.status = ImportRow.Status.FAILED
+                row.error_message = "Duplicate email or registration number conflict at persistence."
+                row.save(update_fields=["status", "error_message"])
+                failed_count += 1
+            except Exception as exc:
+                row.status = ImportRow.Status.FAILED
+                row.error_message = str(exc)[:300]
+                row.save(update_fields=["status", "error_message"])
+                failed_count += 1
+
+        for user, reg_no in newly_created_users:
+            ok = issue_password_setup_invitation(
+                user,
+                subject="CSL Platform — Student Account Invitation",
+                body_prefix=f"Hello {user.full_name},\n\nYour CSL student account ({reg_no}) for batch {target_batch.name} is ready.",
+            )
+            if ok:
+                email_sent += 1
+            else:
+                email_failed += 1
+    except Exception:
+        job.created_count = job.rows.filter(status=ImportRow.Status.CREATED).count()
+        job.failed_count = job.rows.filter(status=ImportRow.Status.FAILED).count()
+        job.skipped_count = job.rows.filter(status=ImportRow.Status.SKIPPED).count()
+        job.status = ImportJob.Status.PARTIAL if job.created_count > 0 else ImportJob.Status.FAILED
+        job.save(update_fields=["created_count", "failed_count", "skipped_count", "status"])
+        raise
 
     job.created_count = created_count
     job.failed_count = failed_count
