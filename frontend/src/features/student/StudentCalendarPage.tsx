@@ -46,9 +46,8 @@ const DAY_CARD_STYLE: Record<string, string> = {
 };
 
 export function StudentCalendarPage() {
-  const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
-  const [month, setMonth] = useState(now.getMonth() + 1);
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  const [month, setMonth] = useState(() => new Date().getMonth() + 1);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
   const calQuery = useQuery({

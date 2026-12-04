@@ -11,6 +11,7 @@ from apps.coding.models import (
     BatchHolidayOverride,
     BatchWorkingSchedule,
     CodingSubmission,
+    CodingTargetPolicy,
     DailyCodingProgress,
 )
 from apps.organisations.models import Batch
@@ -70,6 +71,27 @@ def build_working_day_checker(batch: Batch):
         return active_schedule.saturday_working if weekday == 5 else active_schedule.sunday_working
 
     return is_working
+
+
+def resolve_daily_targets_for_date(
+    target_date: date,
+    *,
+    progress_by_date: dict[date, DailyCodingProgress] | None = None,
+    policies: list[CodingTargetPolicy] | None = None,
+) -> tuple[int, int]:
+    """Resolve (required_leetcode, required_hackerrank) preserving historical snapshots/policies."""
+    if progress_by_date and target_date in progress_by_date:
+        snap = progress_by_date[target_date]
+        return snap.required_leetcode, snap.required_hackerrank
+
+    if policies is None:
+        policies = list(CodingTargetPolicy.objects.order_by("-effective_from"))
+
+    for pol in policies:
+        if pol.effective_from <= target_date:
+            return pol.required_leetcode, pol.required_hackerrank
+
+    return settings.CODING_DAILY_LEETCODE_TARGET, settings.CODING_DAILY_HACKERRANK_TARGET
 
 
 def compute_effective_slot_state(
@@ -144,11 +166,10 @@ def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=N
     is_working = is_working_fn(target_date)
 
     progress = DailyCodingProgress.objects.filter(student=student, date=target_date).first()
-    req_lc = progress.required_leetcode if progress else settings.CODING_DAILY_LEETCODE_TARGET
-    req_hr = progress.required_hackerrank if progress else settings.CODING_DAILY_HACKERRANK_TARGET
-    if not is_working:
-        req_lc = 0
-        req_hr = 0
+    progress_map = {target_date: progress} if progress else {}
+    base_lc, base_hr = resolve_daily_targets_for_date(target_date, progress_by_date=progress_map)
+    req_lc = base_lc if is_working else 0
+    req_hr = base_hr if is_working else 0
 
     submissions = (
         CodingSubmission.objects.filter(student=student, date=target_date)
@@ -163,8 +184,8 @@ def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=N
     }
 
     for platform, max_slots in [
-        (CodingSubmission.Platform.LEETCODE, progress.required_leetcode if progress else settings.CODING_DAILY_LEETCODE_TARGET),
-        (CodingSubmission.Platform.HACKERRANK, progress.required_hackerrank if progress else settings.CODING_DAILY_HACKERRANK_TARGET),
+        (CodingSubmission.Platform.LEETCODE, base_lc),
+        (CodingSubmission.Platform.HACKERRANK, base_hr),
     ]:
         for slot_num in range(1, max_slots + 1):
             sub = sub_map.get((platform, slot_num))
@@ -245,26 +266,36 @@ def get_student_lifetime_coding_stats(student: StudentProfile, now_utc=None) -> 
     pending_review = qs.filter(status=CodingSubmission.Status.PENDING_REVIEW).count()
     changes_requested = qs.filter(status=CodingSubmission.Status.CHANGES_REQUESTED).count()
 
-    # Calculate missed working days since student enrollment up to yesterday
+    # Calculate missed working days since student enrollment up to yesterday using historical snapshots/policies
     tz = get_batch_timezone(student.batch)
     today_local = now_utc.astimezone(tz).date()
     start_date = student.created_at.astimezone(tz).date()
     is_working_fn = build_working_day_checker(student.batch)
+    policies = list(CodingTargetPolicy.objects.order_by("-effective_from"))
+    progress_by_date = {
+        p.date: p
+        for p in DailyCodingProgress.objects.filter(student=student, date__gte=start_date, date__lt=today_local)
+    }
 
-    sub_counts_by_date = {}
-    for row in qs.filter(date__gte=start_date, date__lt=today_local).values_list("date", flat=True):
-        sub_counts_by_date[row] = sub_counts_by_date.get(row, 0) + 1
+    subs_by_date_platform: dict[tuple[date, str], int] = {}
+    for sub_date, platform in qs.filter(date__gte=start_date, date__lt=today_local).values_list("date", "platform"):
+        key = (sub_date, platform)
+        subs_by_date_platform[key] = subs_by_date_platform.get(key, 0) + 1
 
     missed_slots = 0
     missed_days = 0
     cur = start_date
-    daily_target = settings.CODING_DAILY_LEETCODE_TARGET + settings.CODING_DAILY_HACKERRANK_TARGET
     while cur < today_local:
         if is_working_fn(cur):
-            submitted_count = sub_counts_by_date.get(cur, 0)
-            if submitted_count < daily_target:
-                missed_slots += daily_target - submitted_count
-                if submitted_count == 0:
+            req_lc, req_hr = resolve_daily_targets_for_date(
+                cur, progress_by_date=progress_by_date, policies=policies
+            )
+            sub_lc = min(req_lc, subs_by_date_platform.get((cur, CodingSubmission.Platform.LEETCODE), 0))
+            sub_hr = min(req_hr, subs_by_date_platform.get((cur, CodingSubmission.Platform.HACKERRANK), 0))
+            day_missed = (req_lc - sub_lc) + (req_hr - sub_hr)
+            if day_missed > 0:
+                missed_slots += day_missed
+                if (sub_lc + sub_hr) == 0:
                     missed_days += 1
         cur += timedelta(days=1)
 
@@ -281,7 +312,7 @@ def get_student_lifetime_coding_stats(student: StudentProfile, now_utc=None) -> 
 
 
 def get_student_month_calendar(student: StudentProfile, year: int, month: int, now_utc=None) -> dict:
-    """Generate day-by-day calendar representation derived from actual records and schedules."""
+    """Generate day-by-day calendar representation derived from actual records, snapshots, and schedules."""
     now_utc = now_utc or timezone.now()
     tz = get_batch_timezone(student.batch)
     today_local = now_utc.astimezone(tz).date()
@@ -292,17 +323,24 @@ def get_student_month_calendar(student: StudentProfile, year: int, month: int, n
     start_d = date(year, month, 1)
     end_d = date(year, month, last_day)
 
+    policies = list(CodingTargetPolicy.objects.order_by("-effective_from"))
+    progress_by_date = {
+        p.date: p for p in DailyCodingProgress.objects.filter(student=student, date__gte=start_d, date__lte=end_d)
+    }
+
     subs = CodingSubmission.objects.filter(student=student, date__gte=start_d, date__lte=end_d)
     subs_by_date = {}
     decay_cutoff = now_utc - timedelta(days=settings.CODING_DECAY_DAYS)
     for s in subs:
         subs_by_date.setdefault(s.date, []).append(s)
 
-    daily_target = settings.CODING_DAILY_LEETCODE_TARGET + settings.CODING_DAILY_HACKERRANK_TARGET
     days = []
     for day_num in range(1, last_day + 1):
         d = date(year, month, day_num)
         is_working = is_working_fn(d)
+        req_lc, req_hr = resolve_daily_targets_for_date(d, progress_by_date=progress_by_date, policies=policies)
+        daily_target = req_lc + req_hr
+
         day_subs = subs_by_date.get(d, [])
         verified_count = sum(1 for s in day_subs if s.status == CodingSubmission.Status.VERIFIED)
         active_verified_count = sum(
@@ -327,11 +365,11 @@ def get_student_month_calendar(student: StudentProfile, year: int, month: int, n
         else:
             is_past = d < today_local
             missed_count = max(0, daily_target - submitted_count) if (is_past and is_working) else 0
-            if verified_count >= daily_target:
+            if verified_count >= daily_target and daily_target > 0:
                 summary_status = "COMPLETED"
             elif changes_count > 0:
                 summary_status = "CHANGES_REQUESTED"
-            elif is_past and missed_count == daily_target:
+            elif is_past and missed_count == daily_target and daily_target > 0:
                 summary_status = "MISSED"
             elif is_past and missed_count > 0:
                 summary_status = "PARTIAL_MISSED"

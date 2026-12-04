@@ -10,14 +10,14 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import User
 from apps.accounts.permissions import IsSuperuserRole, IsTutorRole
-from apps.accounts.utils import issue_password_reset_invitation
+from apps.accounts.utils import blacklist_user_refresh_tokens, issue_password_reset_invitation
 from apps.audit.services import log_audit
-from apps.coding.models import BatchWorkingSchedule, CodingSubmission
+from apps.coding.models import CodingSubmission
 from apps.coding.serializers import CodingSubmissionSerializer
 from apps.coding.services import get_batch_local_today, get_student_day_detail, get_student_lifetime_coding_stats
-from apps.courses.models import BatchCourseAssignment, StudentTopicProgress
+from apps.courses.models import StudentTopicProgress
 from apps.courses.serializers import StudentTopicProgressSerializer
-from apps.courses.views import _calculate_student_course_stats
+from apps.courses.views import build_student_courses_summary
 from apps.organisations.models import Batch, TutorBatchAssignment
 from apps.projects.models import ProjectAssignment, ProjectSubmission
 from apps.projects.serializers import ProjectAssignmentSerializer
@@ -77,6 +77,8 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
         before = {"is_active": tutor.is_active}
         tutor.is_active = not tutor.is_active
         tutor.save(update_fields=["is_active", "updated_at"])
+        if not tutor.is_active:
+            blacklist_user_refresh_tokens(tutor)
         log_audit(
             action="ACCOUNT_STATUS_TOGGLED",
             target_type="User",
@@ -90,8 +92,19 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
         tutor = self.get_object()
-        setup_url = issue_password_reset_invitation(tutor, request=request)
-        return Response({"detail": "Password reset invitation issued.", "setup_url": setup_url})
+        delivered = issue_password_reset_invitation(tutor, request=request)
+        if not delivered:
+            return Response(
+                {
+                    "error": {
+                        "code": "email_delivery_failed",
+                        "message": "Password was reset, but the invitation email could not be delivered. Check email server configuration.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({"detail": "Password reset invitation email sent."})
 
     @action(detail=True, methods=["post"], url_path="assign-batches")
     @transaction.atomic
@@ -103,7 +116,12 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
                 {"error": {"code": "invalid_payload", "message": "Provide a non-empty list of batch_ids.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        batches = list(Batch.objects.filter(id__in=batch_ids))
+        batches = list(Batch.objects.filter(id__in=batch_ids, is_active=True))
+        if len(batches) != len(set(str(x) for x in batch_ids)):
+            return Response(
+                {"error": {"code": "invalid_batch", "message": "One or more batch IDs are invalid or inactive.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         now = timezone.now()
         for b in batches:
             obj, created = TutorBatchAssignment.objects.get_or_create(
@@ -279,7 +297,9 @@ class TutorBatchListView(APIView):
                 for a in b.tutor_assignments.all()
                 if a.is_active
             ]
-            latest_sched = b.working_schedules.order_by("-effective_from").first()
+            # Sort prefetched schedules in memory to avoid invalidating prefetch_related cache
+            schedules = sorted(b.working_schedules.all(), key=lambda s: s.effective_from, reverse=True)
+            latest_sched = schedules[0] if schedules else None
             result.append(
                 {
                     "id": str(b.id),
@@ -368,20 +388,7 @@ class TutorStudentDetailView(APIView):
             "student__user", "batch", "verified_by", "locked_by"
         ).prefetch_related("review_history__actor")[:15]
 
-        course_assignments = (
-            BatchCourseAssignment.objects.filter(batch=student.batch, is_active=True)
-            .select_related("course")
-            .prefetch_related("course__topics")
-        )
-        courses = [
-            {
-                "assignment_id": str(a.id),
-                "course_id": str(a.course_id),
-                "title": a.course.title,
-                **_calculate_student_course_stats(student, a),
-            }
-            for a in course_assignments
-        ]
+        courses = build_student_courses_summary(student)
 
         projects = ProjectAssignment.objects.filter(student=student).select_related(
             "project", "student__user", "batch", "assigned_by"

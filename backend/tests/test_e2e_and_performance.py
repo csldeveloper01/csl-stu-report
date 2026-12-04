@@ -1,9 +1,11 @@
+import re
 import time
 from datetime import datetime
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
@@ -13,9 +15,18 @@ from apps.audit.models import AuditLog
 from apps.students.models import StudentProfile
 
 
+def _extract_setup_query_from_outbox(recipient_email: str) -> dict:
+    for msg in reversed(mail.outbox):
+        if recipient_email in msg.to:
+            match = re.search(r"https?://[^\s]+/setup-password\?[^\s]+", msg.body)
+            if match:
+                return parse_qs(urlparse(match.group(0)).query)
+    raise AssertionError(f"No setup email found for {recipient_email}")
+
+
 class EndToEndAndPerformanceTests(APITestCase):
     def test_full_18_step_platform_workflow_and_audit_trail(self):
-        superuser = User.objects.create_superuser(
+        User.objects.create_superuser(
             email="root@csl.local", full_name="Root Superuser", password="RootPassword!123"
         )
         su_client = APIClient()
@@ -46,7 +57,7 @@ class EndToEndAndPerformanceTests(APITestCase):
         self.assertEqual(batch.status_code, 201)
         batch_id = batch.data["id"]
 
-        # 4. Superuser imports students
+        # 4. Superuser imports students (no tokens returned in API response; delivered via email)
         csv_data = b"Name,RegNo,Email\nPriya Nair,CSLI2601,priya@csl.local\nArjun Rao,CSLI2602,arjun@csl.local\n"
         upload = SimpleUploadedFile("batch1.csv", csv_data, content_type="text/csv")
         parsed = su_client.post("/api/admin/imports/parse/", {"file": upload}, format="multipart")
@@ -64,10 +75,10 @@ class EndToEndAndPerformanceTests(APITestCase):
         conf = su_client.post(f"/api/admin/imports/{job_id}/confirm/")
         self.assertEqual(conf.status_code, 200)
         self.assertEqual(conf.data["job"]["created_count"], 2)
+        self.assertNotIn("setup_invitations", conf.data)
 
-        # Complete password setup for Priya from invitation link
-        priya_inv = next(i for i in conf.data["setup_invitations"] if i["email"] == "priya@csl.local")
-        q = parse_qs(urlparse(priya_inv["setup_url"]).query)
+        # Complete password setup for Priya from emailed invitation link
+        q = _extract_setup_query_from_outbox("priya@csl.local")
         setup_resp = APIClient().post(
             "/api/auth/setup-password/",
             {
@@ -83,8 +94,9 @@ class EndToEndAndPerformanceTests(APITestCase):
         # 5 & 6. Superuser creates 2 tutors and assigns both to the batch
         t1 = su_client.post("/api/admin/tutors/", {"email": "t1@csl.local", "full_name": "Tutor A"}, format="json")
         t2 = su_client.post("/api/admin/tutors/", {"email": "t2@csl.local", "full_name": "Tutor B"}, format="json")
-        for t_resp, pw in [(t1, "TutorAPass!123"), (t2, "TutorBPass!123")]:
-            tq = parse_qs(urlparse(t_resp.data["setup_url"]).query)
+        self.assertNotIn("setup_url", t1.data)
+        for email, pw in [("t1@csl.local", "TutorAPass!123"), ("t2@csl.local", "TutorBPass!123")]:
+            tq = _extract_setup_query_from_outbox(email)
             APIClient().post(
                 "/api/auth/setup-password/",
                 {"uid": tq["uid"][0], "token": tq["token"][0], "new_password": pw, "confirm_password": pw},
@@ -103,7 +115,8 @@ class EndToEndAndPerformanceTests(APITestCase):
             {"email": "ca@csl.local", "full_name": "Dean Monitor", "college": college_id},
             format="json",
         )
-        caq = parse_qs(urlparse(ca.data["setup_url"]).query)
+        self.assertNotIn("setup_url", ca.data)
+        caq = _extract_setup_query_from_outbox("ca@csl.local")
         APIClient().post(
             "/api/auth/setup-password/",
             {"uid": caq["uid"][0], "token": caq["token"][0], "new_password": "AdminPassword!123", "confirm_password": "AdminPassword!123"},
@@ -148,7 +161,7 @@ class EndToEndAndPerformanceTests(APITestCase):
             400,
         )
 
-        # 10, 11, 12. Student submits coding links, Tutor 2 verifies
+        # 10, 11, 12. Student submits coding links, Tutor 2 locks & verifies
         fixed_now = datetime(2026, 12, 4, 15, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
         with patch("django.utils.timezone.now", return_value=fixed_now):
             sub_c = s_client.post(
@@ -162,6 +175,7 @@ class EndToEndAndPerformanceTests(APITestCase):
                 format="json",
             )
             self.assertEqual(sub_c.status_code, 201)
+            self.assertEqual(t2_client.post(f"/api/tutor/coding/submissions/{sub_c.data['id']}/acquire-lock/").status_code, 200)
             ver_c = t2_client.post(
                 f"/api/tutor/coding/submissions/{sub_c.data['id']}/review/",
                 {"decision": "VERIFIED", "feedback": "Clean O(n) solution"},
@@ -169,7 +183,7 @@ class EndToEndAndPerformanceTests(APITestCase):
             )
             self.assertEqual(ver_c.status_code, 200)
 
-        # 13, 14. Tutor creates project for Priya, Priya submits, Tutor approves
+        # 13, 14. Tutor creates project for Priya, Priya submits, Tutor locks & approves
         priya_profile = StudentProfile.objects.get(registration_number="CSLI2601")
         proj = t1_client.post(
             "/api/tutor/projects/",
@@ -190,6 +204,7 @@ class EndToEndAndPerformanceTests(APITestCase):
         )
         self.assertEqual(proj_sub.status_code, 201)
         proj_sub_id = proj_sub.data["submissions"][0]["id"]
+        self.assertEqual(t1_client.post(f"/api/tutor/projects/submissions/{proj_sub_id}/acquire-lock/").status_code, 200)
         self.assertEqual(
             t1_client.post(
                 f"/api/tutor/projects/submissions/{proj_sub_id}/review/",
@@ -199,13 +214,14 @@ class EndToEndAndPerformanceTests(APITestCase):
             200,
         )
 
-        # 15, 16. Priya marks course topic complete, Tutor 1 approves
+        # 15, 16. Priya marks course topic complete, Tutor 1 locks & approves
         t_req = s_client.post(
             f"/api/student/courses/{assignment_id}/topics/{topic_id}/complete/",
             {"student_notes": "Completed exercises"},
             format="json",
         )
         self.assertEqual(t_req.status_code, 200)
+        self.assertEqual(t1_client.post(f"/api/tutor/courses/approvals/{t_req.data['id']}/acquire-lock/").status_code, 200)
         self.assertEqual(
             t1_client.post(
                 f"/api/tutor/courses/approvals/{t_req.data['id']}/review/",
@@ -229,8 +245,8 @@ class EndToEndAndPerformanceTests(APITestCase):
         self.assertGreaterEqual(AuditLog.objects.count(), 10)
 
     def test_realistic_load_import_and_dashboard_performance(self):
-        """Measure bulk 100-student CSV import and analytics/dashboard query performance."""
-        superuser = User.objects.create_superuser(
+        """Measure bulk 100-student CSV import and multi-student coding/dashboard queries."""
+        User.objects.create_superuser(
             email="perf@csl.local", full_name="Perf Admin", password="RootPassword!123"
         )
         su_client = APIClient()

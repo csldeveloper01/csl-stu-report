@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Copy, KeyRound, Pencil, Plus, Power } from 'lucide-react';
+import { KeyRound, Pencil, Plus, Power } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { College, CollegeAdminRecord, PaginatedResponse } from '../../types';
@@ -29,7 +29,6 @@ export function CollegeAdminsPage() {
   const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CollegeAdminRecord | null>(null);
-  const [setupUrl, setSetupUrl] = useState<string | null>(null);
 
   const collegesQuery = useQuery({
     queryKey: ['colleges-all'],
@@ -59,8 +58,11 @@ export function CollegeAdminsPage() {
         notify('College Admin updated.', 'success');
       } else {
         const res = await api.post<CollegeAdminRecord>('/admin/college-admins/', values);
-        notify('College Admin created.', 'success');
-        if (res.data.setup_url) setSetupUrl(res.data.setup_url);
+        if (res.data.invitation_email_sent === false) {
+          notify('College Admin created, but invitation email failed to send. Check SMTP settings.', 'error');
+        } else {
+          notify('College Admin created and setup invitation emailed.', 'success');
+        }
       }
       setModalOpen(false);
       qc.invalidateQueries({ queryKey: ['admin-college-admins'] });
@@ -79,10 +81,9 @@ export function CollegeAdminsPage() {
   });
 
   const resetPwdMutation = useMutation({
-    mutationFn: async (id: string) => (await api.post<{ setup_url: string }>(`/admin/college-admins/${id}/reset-password/`)).data,
+    mutationFn: async (id: string) => (await api.post<{ detail: string }>(`/admin/college-admins/${id}/reset-password/`)).data,
     onSuccess: (res) => {
-      notify('Password reset link issued.', 'success');
-      setSetupUrl(res.setup_url);
+      notify(res.detail || 'Password reset invitation email sent.', 'success');
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -200,29 +201,6 @@ export function CollegeAdminsPage() {
             <Button type="submit" loading={isSubmitting}>{editing ? 'Save Changes' : 'Create Account'}</Button>
           </div>
         </form>
-      </Modal>
-
-      <Modal open={Boolean(setupUrl)} onClose={() => setSetupUrl(null)} title="One-Time Password Setup Invitation">
-        <div className="space-y-3">
-          <p className="text-xs text-slate-600">Share this secure setup link if SMTP email delivery is not configured locally:</p>
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs break-all">{setupUrl}</div>
-          <div className="flex justify-end gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              icon={<Copy className="h-3.5 w-3.5" />}
-              onClick={() => {
-                if (setupUrl) {
-                  navigator.clipboard.writeText(setupUrl);
-                  notify('Setup link copied.', 'success');
-                }
-              }}
-            >
-              Copy Link
-            </Button>
-            <Button size="sm" onClick={() => setSetupUrl(null)}>Done</Button>
-          </div>
-        </div>
       </Modal>
     </div>
   );

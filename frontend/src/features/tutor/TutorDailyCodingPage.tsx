@@ -41,6 +41,7 @@ export function TutorDailyCodingPage() {
   const [platformFilter, setPlatformFilter] = useState('');
   const [page, setPage] = useState(1);
 
+  const [lockingId, setLockingId] = useState<string | null>(null);
   const [reviewItem, setReviewItem] = useState<{ row: TutorCodingRow; decision: 'VERIFIED' | 'CHANGES_REQUESTED' } | null>(null);
   const [feedback, setFeedback] = useState('');
 
@@ -61,14 +62,32 @@ export function TutorDailyCodingPage() {
     },
   });
 
-  const lockMutation = useMutation({
-    mutationFn: async (id: string) => (await api.post(`/tutor/coding/submissions/${id}/acquire-lock/`)).data,
-    onSuccess: () => {
-      notify('Review lock acquired.', 'success');
+  const startReview = async (row: TutorCodingRow, decision: 'VERIFIED' | 'CHANGES_REQUESTED') => {
+    setLockingId(row.id);
+    try {
+      await api.post(`/tutor/coding/submissions/${row.id}/acquire-lock/`);
+      setFeedback('');
+      setReviewItem({ row, decision });
       qc.invalidateQueries({ queryKey: ['tutor-coding-submissions'] });
-    },
-    onError: (err) => notify(extractApiError(err), 'error'),
-  });
+    } catch (err) {
+      notify(extractApiError(err), 'error');
+    } finally {
+      setLockingId(null);
+    }
+  };
+
+  const cancelReview = async () => {
+    const id = reviewItem?.row.id;
+    setReviewItem(null);
+    if (id) {
+      try {
+        await api.post(`/tutor/coding/submissions/${id}/release-lock/`);
+        qc.invalidateQueries({ queryKey: ['tutor-coding-submissions'] });
+      } catch {
+        // Ignore release errors on close
+      }
+    }
+  };
 
   const reviewMutation = useMutation({
     mutationFn: async () => {
@@ -210,32 +229,13 @@ export function TutorDailyCodingPage() {
                       return <span className="text-xs text-slate-400">Reviewed</span>;
                     }
                     const lockedOther = Boolean(r.locked_by && r.locked_by !== user?.id);
+                    const busyRow = lockingId === r.id;
                     return (
                       <div className="flex items-center justify-end gap-1.5">
-                        {!r.locked_by && (
-                          <Button size="sm" variant="ghost" onClick={() => lockMutation.mutate(r.id)} icon={<Lock className="h-3.5 w-3.5" />}>
-                            Lock
-                          </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          disabled={lockedOther}
-                          onClick={() => {
-                            setFeedback('');
-                            setReviewItem({ row: r, decision: 'VERIFIED' });
-                          }}
-                        >
+                        <Button size="sm" disabled={lockedOther} loading={busyRow} onClick={() => startReview(r, 'VERIFIED')}>
                           Verify
                         </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={lockedOther}
-                          onClick={() => {
-                            setFeedback('');
-                            setReviewItem({ row: r, decision: 'CHANGES_REQUESTED' });
-                          }}
-                        >
+                        <Button size="sm" variant="outline" disabled={lockedOther} loading={busyRow} onClick={() => startReview(r, 'CHANGES_REQUESTED')}>
                           Changes
                         </Button>
                       </div>
@@ -251,9 +251,9 @@ export function TutorDailyCodingPage() {
 
       <Modal
         open={Boolean(reviewItem)}
-        onClose={() => setReviewItem(null)}
+        onClose={cancelReview}
         title={reviewItem?.decision === 'VERIFIED' ? 'Verify Coding Submission' : 'Request Changes'}
-        description={reviewItem ? `${reviewItem.row.student_name} · ${reviewItem.row.platform} #${reviewItem.row.slot_number}` : undefined}
+        description={reviewItem ? `${reviewItem.row.student_name} · ${reviewItem.row.platform} #${reviewItem.row.slot_number} (Lock held)` : undefined}
       >
         <form
           onSubmit={(e) => {
@@ -270,7 +270,7 @@ export function TutorDailyCodingPage() {
             onChange={(e) => setFeedback(e.target.value)}
           />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" type="button" onClick={() => setReviewItem(null)}>Cancel</Button>
+            <Button variant="outline" type="button" onClick={cancelReview}>Cancel</Button>
             <Button type="submit" loading={reviewMutation.isPending}>Confirm</Button>
           </div>
         </form>

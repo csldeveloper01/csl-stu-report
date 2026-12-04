@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Count, Q
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
@@ -8,12 +9,11 @@ from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsStudentRole, IsSuperuserRole
 from apps.accounts.serializers import UserContextSerializer
-from apps.accounts.utils import issue_password_reset_invitation
+from apps.accounts.utils import blacklist_user_refresh_tokens, issue_password_reset_invitation
 from apps.audit.services import log_audit
 from apps.coding.models import CodingSubmission
 from apps.coding.services import get_batch_local_today, get_student_day_detail, get_student_lifetime_coding_stats
-from apps.courses.models import BatchCourseAssignment, StudentTopicProgress
-from apps.courses.views import _calculate_student_course_stats
+from apps.courses.views import build_student_courses_summary
 from apps.projects.models import ProjectAssignment
 from apps.students.models import StudentProfile
 from apps.students.serializers import ControlledBatchCorrectionSerializer, StudentAdminSerializer
@@ -87,6 +87,8 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
         before = {"is_active": student.user.is_active}
         student.user.is_active = not student.user.is_active
         student.user.save(update_fields=["is_active", "updated_at"])
+        if not student.user.is_active:
+            blacklist_user_refresh_tokens(student.user)
         log_audit(
             action="ACCOUNT_STATUS_TOGGLED",
             target_type="User",
@@ -102,13 +104,24 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
         student = self.get_object()
-        setup_url = issue_password_reset_invitation(
+        delivered = issue_password_reset_invitation(
             student.user,
             request=request,
             college_id=student.batch.department.college_id,
             batch_id=student.batch_id,
         )
-        return Response({"detail": "Password reset invitation issued.", "setup_url": setup_url})
+        if not delivered:
+            return Response(
+                {
+                    "error": {
+                        "code": "email_delivery_failed",
+                        "message": "Password was reset, but the invitation email could not be delivered. Check email server configuration.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({"detail": "Password reset invitation email sent."})
 
     @action(detail=True, methods=["post"], url_path="correct-batch")
     @transaction.atomic
@@ -149,49 +162,37 @@ class StudentDashboardView(APIView):
     permission_classes = [IsStudentRole]
 
     def get(self, request):
-        student = request.user.student_profile
+        student = StudentProfile.objects.select_related("user", "batch__department__college").get(user=request.user)
+        request.user.student_profile = student
         now_utc = timezone.now()
         today_local = get_batch_local_today(student.batch, now_utc)
         today_detail = get_student_day_detail(student, today_local, now_utc=now_utc)
         lifetime_coding = get_student_lifetime_coding_stats(student, now_utc=now_utc)
 
-        # Courses summary
-        assignments = (
-            BatchCourseAssignment.objects.filter(batch=student.batch, is_active=True)
-            .select_related("course")
-            .prefetch_related("course__topics")
-        )
-        courses_list = []
-        total_topics = 0
-        approved_topics = 0
-        pending_topics = 0
-        changes_topics = 0
-        for a in assignments:
-            st = _calculate_student_course_stats(student, a)
-            total_topics += st["total_topics"]
-            approved_topics += st["approved_topics"]
-            pending_topics += st["pending_approvals"]
-            changes_topics += st["changes_requested"]
-            courses_list.append(
-                {
-                    "assignment_id": str(a.id),
-                    "course_id": str(a.course_id),
-                    "title": a.course.title,
-                    **st,
-                }
-            )
+        # Courses summary (batch-loaded, zero N+1)
+        courses_list = build_student_courses_summary(student)
+        total_topics = sum(c["total_topics"] for c in courses_list)
+        approved_topics = sum(c["approved_topics"] for c in courses_list)
+        pending_topics = sum(c["pending_approvals"] for c in courses_list)
+        changes_topics = sum(c["changes_requested"] for c in courses_list)
 
-        # Projects summary
-        proj_assignments = ProjectAssignment.objects.filter(student=student).select_related("project")
-        project_summary = {
-            "total": proj_assignments.count(),
-            "assigned": proj_assignments.filter(status=ProjectAssignment.Status.ASSIGNED).count(),
-            "pending_review": proj_assignments.filter(
-                status__in=[ProjectAssignment.Status.SUBMITTED, ProjectAssignment.Status.UNDER_REVIEW, ProjectAssignment.Status.RESUBMITTED]
-            ).count(),
-            "changes_requested": proj_assignments.filter(status=ProjectAssignment.Status.CHANGES_REQUESTED).count(),
-            "approved": proj_assignments.filter(status=ProjectAssignment.Status.APPROVED).count(),
-        }
+        # Projects summary (single aggregated query)
+        project_summary = ProjectAssignment.objects.filter(student=student).aggregate(
+            total=Count("id"),
+            assigned=Count("id", filter=Q(status=ProjectAssignment.Status.ASSIGNED)),
+            pending_review=Count(
+                "id",
+                filter=Q(
+                    status__in=[
+                        ProjectAssignment.Status.SUBMITTED,
+                        ProjectAssignment.Status.UNDER_REVIEW,
+                        ProjectAssignment.Status.RESUBMITTED,
+                    ]
+                ),
+            ),
+            changes_requested=Count("id", filter=Q(status=ProjectAssignment.Status.CHANGES_REQUESTED)),
+            approved=Count("id", filter=Q(status=ProjectAssignment.Status.APPROVED)),
+        )
 
         recent_coding = list(
             CodingSubmission.objects.filter(student=student)

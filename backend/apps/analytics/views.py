@@ -20,7 +20,7 @@ from apps.audit.serializers import AuditLogSerializer
 from apps.coding.models import CodingSubmission
 from apps.coding.services import get_batch_local_today, get_student_day_detail, get_student_lifetime_coding_stats
 from apps.courses.models import BatchCourseAssignment, StudentTopicProgress
-from apps.courses.views import _calculate_student_course_stats
+from apps.courses.views import build_student_courses_summary
 from apps.imports.models import ImportJob
 from apps.imports.serializers import ImportJobSerializer
 from apps.organisations.models import Batch, College, CollegeAdminProfile, Department
@@ -362,15 +362,7 @@ class CollegeAdminStudentDetailView(APIView):
         today_coding = get_student_day_detail(student, today_local, now_utc=now_utc)
         coding_stats = get_student_lifetime_coding_stats(student, now_utc=now_utc)
 
-        course_assignments = (
-            BatchCourseAssignment.objects.filter(batch=student.batch, is_active=True)
-            .select_related("course")
-            .prefetch_related("course__topics")
-        )
-        courses = [
-            {"assignment_id": str(a.id), "title": a.course.title, **_calculate_student_course_stats(student, a)}
-            for a in course_assignments
-        ]
+        courses = build_student_courses_summary(student)
 
         projects = [
             {
@@ -379,9 +371,11 @@ class CollegeAdminStudentDetailView(APIView):
                 "status": p.status,
                 "assigned_at": p.assigned_at,
                 "due_date": p.project.due_date,
-                "attempts": p.submissions.count(),
+                "attempts": p.attempts_count,
             }
-            for p in ProjectAssignment.objects.filter(student=student).select_related("project")
+            for p in ProjectAssignment.objects.filter(student=student)
+            .select_related("project")
+            .annotate(attempts_count=Count("submissions", distinct=True))
         ]
 
         return Response(

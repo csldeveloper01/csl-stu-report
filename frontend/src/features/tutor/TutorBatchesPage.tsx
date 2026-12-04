@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarCog } from 'lucide-react';
+import { CalendarCog, CalendarPlus } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import { Button } from '../../components/ui/Button';
@@ -36,6 +36,11 @@ export function TutorBatchesPage() {
   const [satWorking, setSatWorking] = useState(false);
   const [sunWorking, setSunWorking] = useState(false);
 
+  const [overrideBatch, setOverrideBatch] = useState<TutorBatch | null>(null);
+  const [overrideDate, setOverrideDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [overrideWorking, setOverrideWorking] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['tutor-batches'],
     queryFn: async () => (await api.get<TutorBatch[]>('/tutor/batches/')).data,
@@ -61,6 +66,27 @@ export function TutorBatchesPage() {
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
+  const saveOverrideMutation = useMutation({
+    mutationFn: async () => {
+      if (!overrideBatch) return;
+      return (
+        await api.post('/tutor/coding/overrides/', {
+          batch: overrideBatch.id,
+          date: overrideDate,
+          is_working: overrideWorking,
+          reason: overrideReason,
+        })
+      ).data;
+    },
+    onSuccess: () => {
+      notify('Date schedule override saved.', 'success');
+      setOverrideBatch(null);
+      setOverrideReason('');
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
   if (isLoading) return <LoadingState message="Loading your assigned batches..." />;
   if (isError) return <ErrorState message={extractApiError(error)} onRetry={refetch} />;
 
@@ -70,7 +96,7 @@ export function TutorBatchesPage() {
     <div className="space-y-6">
       <PageHeader
         title="My Batches"
-        description="View your assigned batches, co-tutors, and configure non-retroactive weekend coding schedules."
+        description="View your assigned batches, co-tutors, and configure non-retroactive weekend & holiday coding schedules."
       />
 
       {batches.length === 0 ? (
@@ -114,7 +140,7 @@ export function TutorBatchesPage() {
                     ))}
                   </div>
                 </div>
-                <div className="pt-2">
+                <div className="pt-2 flex flex-wrap gap-2">
                   <Button
                     size="sm"
                     variant="outline"
@@ -126,6 +152,18 @@ export function TutorBatchesPage() {
                     }}
                   >
                     Configure Weekends
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={<CalendarPlus className="h-3.5 w-3.5" />}
+                    onClick={() => {
+                      setOverrideBatch(b);
+                      setOverrideWorking(false);
+                      setOverrideReason('');
+                    }}
+                  >
+                    Date Override
                   </Button>
                 </div>
               </CardContent>
@@ -165,6 +203,32 @@ export function TutorBatchesPage() {
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" type="button" onClick={() => setSchedBatch(null)}>Cancel</Button>
             <Button type="submit" loading={saveScheduleMutation.isPending}>Save Schedule</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(overrideBatch)}
+        onClose={() => setOverrideBatch(null)}
+        title={`Holiday / Working-Day Override — ${overrideBatch?.name || ''}`}
+        description="Override a specific current or upcoming date as a holiday or working day."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveOverrideMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <Input label="Date" type="date" required value={overrideDate} onChange={(e) => setOverrideDate(e.target.value)} />
+          <label className="flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer">
+            <input type="checkbox" checked={overrideWorking} onChange={(e) => setOverrideWorking(e.target.checked)} />
+            <span>Mark this date as a working coding day (unchecked = non-working holiday)</span>
+          </label>
+          <Input label="Reason" placeholder="e.g. Institutional holiday" value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" type="button" onClick={() => setOverrideBatch(null)}>Cancel</Button>
+            <Button type="submit" loading={saveOverrideMutation.isPending}>Save Override</Button>
           </div>
         </form>
       </Modal>

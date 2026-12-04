@@ -1,3 +1,7 @@
+from datetime import timedelta
+
+from django.conf import settings
+from django.utils import timezone
 from rest_framework import serializers
 
 from apps.coding.models import (
@@ -21,7 +25,7 @@ class CodingReviewHistorySerializer(serializers.ModelSerializer):
 class CodingSubmissionCreateSerializer(serializers.Serializer):
     date = serializers.DateField(required=False)
     platform = serializers.ChoiceField(choices=CodingSubmission.Platform.choices)
-    slot_number = serializers.IntegerField(min_value=1, max_value=3)
+    slot_number = serializers.IntegerField(min_value=1, max_value=10)
     submission_url = serializers.URLField(max_length=500)
 
     def validate(self, attrs):
@@ -38,6 +42,9 @@ class CodingSubmissionSerializer(serializers.ModelSerializer):
     verified_by_name = serializers.CharField(source="verified_by.full_name", read_only=True, default=None)
     locked_by_name = serializers.CharField(source="locked_by.full_name", read_only=True, default=None)
     review_history = CodingReviewHistorySerializer(many=True, read_only=True)
+    effective_status = serializers.SerializerMethodField()
+    is_decayed = serializers.SerializerMethodField()
+    expires_at = serializers.SerializerMethodField()
 
     class Meta:
         model = CodingSubmission
@@ -55,6 +62,9 @@ class CodingSubmissionSerializer(serializers.ModelSerializer):
             "submission_url",
             "submitted_at",
             "status",
+            "effective_status",
+            "is_decayed",
+            "expires_at",
             "verified_by",
             "verified_by_name",
             "verified_at",
@@ -67,6 +77,24 @@ class CodingSubmissionSerializer(serializers.ModelSerializer):
             "lock_expires_at",
             "review_history",
         ]
+
+    def _get_now(self):
+        now = self.context.get("now_utc")
+        return now if now is not None else timezone.now()
+
+    def get_expires_at(self, obj: CodingSubmission):
+        if obj.status == CodingSubmission.Status.VERIFIED and obj.verified_at:
+            return obj.verified_at + timedelta(days=settings.CODING_DECAY_DAYS)
+        return None
+
+    def get_is_decayed(self, obj: CodingSubmission) -> bool:
+        exp = self.get_expires_at(obj)
+        return bool(exp and self._get_now() >= exp)
+
+    def get_effective_status(self, obj: CodingSubmission) -> str:
+        if obj.status == CodingSubmission.Status.VERIFIED and self.get_is_decayed(obj):
+            return "DECAYED"
+        return obj.status
 
 
 class CodingReviewDecisionSerializer(serializers.Serializer):

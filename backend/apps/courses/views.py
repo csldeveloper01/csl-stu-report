@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsStudentRole, IsTutorRole
 from apps.audit.services import log_audit
+from apps.coding.views import validate_active_review_lock
 from apps.courses.models import (
     BatchCourseAssignment,
     Course,
@@ -36,15 +37,18 @@ from apps.organisations.models import Batch
 from apps.tutors.utils import get_tutor_active_batch_ids
 
 
-def _assert_course_editable(course: Course, user) -> None:
+def _lock_and_assert_course_editable(course_id, user) -> Course:
+    """Acquire row lock on Course inside transaction and verify creator + unlocked state."""
+    course = get_object_or_404(Course.objects.select_for_update(), id=course_id)
     if course.created_by_id != user.id:
         raise PermissionDenied("Only the course creator can modify an unassigned course.")
-    if course.is_locked:
+    if BatchCourseAssignment.objects.filter(course=course).exists():
         raise ValidationError(
             {
                 "detail": "This course is locked because it has already been assigned to one or more batches. Duplicate the course to make edits."
             }
         )
+    return course
 
 
 class TutorCourseViewSet(viewsets.ModelViewSet):
@@ -59,16 +63,9 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
         tutor_batches = get_tutor_active_batch_ids(self.request.user)
         return (
             Course.objects.filter(
-                # Tutors can view courses they created or courses assigned to their batches
-                id__in=Course.objects.filter(created_by=self.request.user).values("id")
+                Q(created_by=self.request.user) | Q(batch_assignments__batch_id__in=tutor_batches)
             )
-            .union(
-                Course.objects.filter(batch_assignments__batch_id__in=tutor_batches)
-            )
-            if False
-            else Course.objects.filter(
-                created_by=self.request.user
-            )
+            .distinct()
             .annotate(
                 topics_count=Count("topics", distinct=True),
                 assignments_count=Count("batch_assignments", distinct=True),
@@ -92,22 +89,27 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
             request=self.request,
         )
 
-    def perform_update(self, serializer):
-        _assert_course_editable(serializer.instance, self.request.user)
-        before = {"title": serializer.instance.title, "description": serializer.instance.description}
-        course = serializer.save()
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop("partial", False)
+        course = _lock_and_assert_course_editable(kwargs.get("pk") or self.get_object().id, request.user)
+        before = {"title": course.title, "description": course.description, "learning_objectives": course.learning_objectives}
+        serializer = self.get_serializer(course, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
         log_audit(
             action="COURSE_UPDATED",
             target_type="Course",
-            target_id=course.id,
+            target_id=updated.id,
             before_data=before,
-            after_data={"title": course.title, "description": course.description},
-            request=self.request,
+            after_data={"title": updated.title, "description": updated.description},
+            request=request,
         )
+        return Response(serializer.data)
 
+    @transaction.atomic
     def destroy(self, request, *args, **kwargs):
-        course = self.get_object()
-        _assert_course_editable(course, request.user)
+        course = _lock_and_assert_course_editable(kwargs.get("pk") or self.get_object().id, request.user)
         course_id = course.id
         course.delete()
         log_audit(
@@ -122,11 +124,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def duplicate(self, request, pk=None):
         """Clone an existing (possibly locked) course into a new editable course."""
-        source = get_object_or_404(
-            Course.objects.prefetch_related("topics__subtopics"),
-            id=pk,
-        )
-        # Allow duplicating if creator or assigned to one of tutor's batches
+        source = get_object_or_404(Course.objects.prefetch_related("topics__subtopics"), id=pk)
         tutor_batches = set(get_tutor_active_batch_ids(request.user))
         assigned_batches = set(source.batch_assignments.values_list("batch_id", flat=True))
         if source.created_by_id != request.user.id and not (tutor_batches & assigned_batches):
@@ -166,8 +164,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="topics")
     @transaction.atomic
     def add_topic(self, request, pk=None):
-        course = self.get_object()
-        _assert_course_editable(course, request.user)
+        course = _lock_and_assert_course_editable(pk, request.user)
         serializer = CourseTopicSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         order_index = serializer.validated_data.get("order_index")
@@ -179,8 +176,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["patch", "delete"], url_path="topics/(?P<topic_id>[^/.]+)")
     @transaction.atomic
     def manage_topic(self, request, pk=None, topic_id=None):
-        course = self.get_object()
-        _assert_course_editable(course, request.user)
+        course = _lock_and_assert_course_editable(pk, request.user)
         topic = get_object_or_404(CourseTopic, id=topic_id, course=course)
         if request.method == "DELETE":
             topic.delete()
@@ -193,8 +189,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="reorder-topics")
     @transaction.atomic
     def reorder_topics(self, request, pk=None):
-        course = self.get_object()
-        _assert_course_editable(course, request.user)
+        course = _lock_and_assert_course_editable(pk, request.user)
         topic_ids = request.data.get("topic_ids")
         if not isinstance(topic_ids, list):
             return Response(
@@ -214,8 +209,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="topics/(?P<topic_id>[^/.]+)/subtopics")
     @transaction.atomic
     def add_subtopic(self, request, pk=None, topic_id=None):
-        course = self.get_object()
-        _assert_course_editable(course, request.user)
+        course = _lock_and_assert_course_editable(pk, request.user)
         topic = get_object_or_404(CourseTopic, id=topic_id, course=course)
         serializer = CourseSubtopicSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -228,8 +222,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["patch", "delete"], url_path="topics/(?P<topic_id>[^/.]+)/subtopics/(?P<subtopic_id>[^/.]+)")
     @transaction.atomic
     def manage_subtopic(self, request, pk=None, topic_id=None, subtopic_id=None):
-        course = self.get_object()
-        _assert_course_editable(course, request.user)
+        course = _lock_and_assert_course_editable(pk, request.user)
         topic = get_object_or_404(CourseTopic, id=topic_id, course=course)
         sub = get_object_or_404(CourseSubtopic, id=subtopic_id, topic=topic)
         if request.method == "DELETE":
@@ -243,8 +236,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="topics/(?P<topic_id>[^/.]+)/reorder-subtopics")
     @transaction.atomic
     def reorder_subtopics(self, request, pk=None, topic_id=None):
-        course = self.get_object()
-        _assert_course_editable(course, request.user)
+        course = _lock_and_assert_course_editable(pk, request.user)
         topic = get_object_or_404(CourseTopic, id=topic_id, course=course)
         subtopic_ids = request.data.get("subtopic_ids")
         if not isinstance(subtopic_ids, list):
@@ -265,14 +257,20 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="assign-batch")
     @transaction.atomic
     def assign_batch(self, request, pk=None):
-        course = self.get_object()
+        course = get_object_or_404(Course.objects.select_for_update(), id=pk)
+        tutor_batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
+        # Must be creator or assigned to an already-linked batch of this course
+        if course.created_by_id != request.user.id and not BatchCourseAssignment.objects.filter(
+            course=course, batch_id__in=tutor_batch_ids
+        ).exists():
+            raise PermissionDenied("You do not have permission to assign this course.")
+
         batch_id = request.data.get("batch_id")
         if not batch_id:
             return Response(
                 {"error": {"code": "missing_batch", "message": "batch_id is required.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        tutor_batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
         if str(batch_id) not in tutor_batch_ids:
             return Response(
                 {"error": {"code": "forbidden_batch", "message": "You can only assign courses to batches assigned to you.", "details": None}},
@@ -411,16 +409,9 @@ class TutorTopicApprovalReviewView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
         now_utc = timezone.now()
-        if (
-            progress.locked_by_id
-            and progress.locked_by_id != request.user.id
-            and progress.lock_expires_at
-            and progress.lock_expires_at > now_utc
-        ):
-            return Response(
-                {"error": {"code": "review_locked", "message": f"Topic is locked by {progress.locked_by.full_name}.", "details": None}},
-                status=status.HTTP_409_CONFLICT,
-            )
+        lock_err = validate_active_review_lock(progress, request.user, now_utc)
+        if lock_err is not None:
+            return lock_err
 
         progress.status = decision
         progress.reviewed_by = request.user
@@ -454,10 +445,15 @@ class TutorTopicApprovalReviewView(APIView):
         return Response(StudentTopicProgressSerializer(progress).data)
 
 
-def _calculate_student_course_stats(student, assignment: BatchCourseAssignment) -> dict:
+def _calculate_student_course_stats(
+    student,
+    assignment: BatchCourseAssignment,
+    progress_rows: list[StudentTopicProgress] | None = None,
+) -> dict:
     topics = list(assignment.course.topics.all())
     total_topics = len(topics)
-    progress_rows = StudentTopicProgress.objects.filter(student=student, assignment=assignment)
+    if progress_rows is None:
+        progress_rows = list(StudentTopicProgress.objects.filter(student=student, assignment=assignment))
     status_map = {p.topic_id: p for p in progress_rows}
 
     approved = sum(1 for t in topics if t.id in status_map and status_map[t.id].status == StudentTopicProgress.Status.COMPLETED)
@@ -476,32 +472,42 @@ def _calculate_student_course_stats(student, assignment: BatchCourseAssignment) 
     }
 
 
+def build_student_courses_summary(student) -> list[dict]:
+    """Batch-load student course assignments and topic progress without N+1 queries."""
+    assignments = list(
+        BatchCourseAssignment.objects.filter(batch=student.batch, is_active=True)
+        .select_related("course__created_by", "assigned_by")
+        .prefetch_related("course__topics")
+    )
+    progress_by_assign: dict = {}
+    for p in StudentTopicProgress.objects.filter(student=student, assignment__in=assignments):
+        progress_by_assign.setdefault(p.assignment_id, []).append(p)
+
+    data = []
+    for assignment in assignments:
+        stats = _calculate_student_course_stats(
+            student, assignment, progress_rows=progress_by_assign.get(assignment.id, [])
+        )
+        data.append(
+            {
+                "assignment_id": str(assignment.id),
+                "course_id": str(assignment.course_id),
+                "title": assignment.course.title,
+                "description": assignment.course.description,
+                "learning_objectives": assignment.course.learning_objectives,
+                "created_by_name": assignment.course.created_by.full_name,
+                "assigned_at": assignment.assigned_at,
+                **stats,
+            }
+        )
+    return data
+
+
 class StudentCourseListView(APIView):
     permission_classes = [IsStudentRole]
 
     def get(self, request):
-        student = request.user.student_profile
-        assignments = (
-            BatchCourseAssignment.objects.filter(batch=student.batch, is_active=True)
-            .select_related("course__created_by", "assigned_by")
-            .prefetch_related("course__topics")
-        )
-        data = []
-        for assignment in assignments:
-            stats = _calculate_student_course_stats(student, assignment)
-            data.append(
-                {
-                    "assignment_id": str(assignment.id),
-                    "course_id": str(assignment.course_id),
-                    "title": assignment.course.title,
-                    "description": assignment.course.description,
-                    "learning_objectives": assignment.course.learning_objectives,
-                    "created_by_name": assignment.course.created_by.full_name,
-                    "assigned_at": assignment.assigned_at,
-                    **stats,
-                }
-            )
-        return Response(data)
+        return Response(build_student_courses_summary(request.user.student_profile))
 
 
 class StudentCourseDetailView(APIView):
@@ -517,7 +523,7 @@ class StudentCourseDetailView(APIView):
             batch=student.batch,
             is_active=True,
         )
-        progress_qs = (
+        progress_qs = list(
             StudentTopicProgress.objects.filter(student=student, assignment=assignment)
             .select_related("reviewed_by")
             .prefetch_related("review_history__actor")
@@ -559,7 +565,7 @@ class StudentCourseDetailView(APIView):
                 "learning_objectives": assignment.course.learning_objectives,
                 "created_by_name": assignment.course.created_by.full_name,
                 "assigned_at": assignment.assigned_at,
-                "stats": _calculate_student_course_stats(student, assignment),
+                "stats": _calculate_student_course_stats(student, assignment, progress_rows=progress_qs),
                 "topics": topics_payload,
             }
         )
@@ -580,7 +586,7 @@ class StudentTopicCompleteRequestView(APIView):
         topic = get_object_or_404(CourseTopic, id=topic_id, course=assignment.course)
         notes = (request.data.get("student_notes") or "").strip()
 
-        progress, created = StudentTopicProgress.objects.select_for_update().get_or_create(
+        progress, _ = StudentTopicProgress.objects.select_for_update().get_or_create(
             student=student,
             assignment=assignment,
             topic=topic,

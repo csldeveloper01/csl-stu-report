@@ -8,8 +8,9 @@ from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from apps.accounts.models import PasswordSetupToken, User
+from apps.accounts.models import User
 from apps.accounts.permissions import IsSuperuserRole
+from apps.accounts.utils import blacklist_user_refresh_tokens, issue_password_reset_invitation
 from apps.audit.services import log_audit
 from apps.organisations.models import Batch, College, CollegeAdminProfile, Department, TutorBatchAssignment
 from apps.organisations.serializers import (
@@ -369,6 +370,8 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
         before = {"is_active": profile.user.is_active}
         profile.user.is_active = not profile.user.is_active
         profile.user.save(update_fields=["is_active", "updated_at"])
+        if not profile.user.is_active:
+            blacklist_user_refresh_tokens(profile.user)
         log_audit(
             action="ACCOUNT_STATUS_TOGGLED",
             target_type="User",
@@ -383,23 +386,18 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
         profile = self.get_object()
-        user = profile.user
-        user.set_unusable_password()
-        user.must_change_password = True
-        user.save(update_fields=["password", "must_change_password", "updated_at"])
-        _, _, setup_url = PasswordSetupToken.issue_for_user(user, purpose=PasswordSetupToken.Purpose.RESET, valid_hours=48)
-        send_mail(
-            subject="CSL Platform — Password Reset Invitation",
-            message=f"Hello {user.full_name},\n\nAn administrator triggered a password reset. Set your new password: {setup_url}\n",
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[user.email],
-            fail_silently=True,
+        delivered = issue_password_reset_invitation(
+            profile.user, request=request, college_id=profile.college_id
         )
-        log_audit(
-            action="ADMIN_TRIGGERED_PASSWORD_RESET",
-            target_type="User",
-            target_id=user.id,
-            college_id=profile.college_id,
-            request=request,
-        )
-        return Response({"detail": "Password reset invitation issued.", "setup_url": setup_url})
+        if not delivered:
+            return Response(
+                {
+                    "error": {
+                        "code": "email_delivery_failed",
+                        "message": "Password was reset, but the invitation email could not be delivered. Check email server configuration.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({"detail": "Password reset invitation email sent."})

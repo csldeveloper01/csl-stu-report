@@ -1,9 +1,8 @@
-from django.conf import settings
-from django.core.mail import send_mail
 from django.db import transaction
 from rest_framework import serializers
 
-from apps.accounts.models import PasswordSetupToken, User
+from apps.accounts.models import User
+from apps.accounts.utils import issue_password_setup_invitation
 from apps.organisations.models import Batch, College, CollegeAdminProfile, Department, TutorBatchAssignment
 
 
@@ -134,7 +133,7 @@ class CollegeAdminAccountSerializer(serializers.ModelSerializer):
     must_change_password = serializers.BooleanField(source="user.must_change_password", read_only=True)
     college_name = serializers.CharField(source="college.name", read_only=True)
     college_code = serializers.CharField(source="college.code", read_only=True)
-    setup_url = serializers.SerializerMethodField()
+    invitation_email_sent = serializers.SerializerMethodField()
 
     class Meta:
         model = CollegeAdminProfile
@@ -148,14 +147,14 @@ class CollegeAdminAccountSerializer(serializers.ModelSerializer):
             "college",
             "college_name",
             "college_code",
-            "setup_url",
+            "invitation_email_sent",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "user_id", "must_change_password", "created_at", "updated_at"]
 
-    def get_setup_url(self, obj):
-        return getattr(obj, "_setup_url", None)
+    def get_invitation_email_sent(self, obj):
+        return getattr(obj, "_invitation_email_sent", None)
 
     def validate_email(self, value):
         normalized = value.strip().lower()
@@ -178,18 +177,10 @@ class CollegeAdminAccountSerializer(serializers.ModelSerializer):
             must_change_password=True,
         )
         profile = CollegeAdminProfile.objects.create(user=user, college=college)
-        _, _, setup_url = PasswordSetupToken.issue_for_user(user, purpose=PasswordSetupToken.Purpose.SETUP)
-        profile._setup_url = setup_url
-        send_mail(
+        profile._invitation_email_sent = issue_password_setup_invitation(
+            user,
             subject="CSL Platform — College Admin Account Invitation",
-            message=(
-                f"Hello {user.full_name},\n\n"
-                f"Your College Admin account for {college.name} has been created.\n"
-                f"Set up your password here: {setup_url}\n"
-            ),
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[user.email],
-            fail_silently=True,
+            body_prefix=f"Hello {user.full_name},\n\nYour College Admin account for {college.name} has been created.",
         )
         return profile
 

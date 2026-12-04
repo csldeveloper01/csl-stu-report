@@ -2,7 +2,6 @@ from datetime import date, timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
@@ -32,23 +31,58 @@ from apps.coding.services import (
     get_student_day_detail,
     get_student_lifetime_coding_stats,
     get_student_month_calendar,
+    resolve_daily_targets_for_date,
 )
-from apps.organisations.models import Batch
 from apps.tutors.utils import get_tutor_active_batch_ids
 
 
-def _enrich_submission_decay(item_data: dict, sub: CodingSubmission, now_utc) -> dict:
-    if sub.status == CodingSubmission.Status.VERIFIED and sub.verified_at:
-        expires_at = sub.verified_at + timedelta(days=settings.CODING_DECAY_DAYS)
-        is_decayed = now_utc >= expires_at
-        item_data["effective_status"] = "DECAYED" if is_decayed else CodingSubmission.Status.VERIFIED
-        item_data["is_decayed"] = is_decayed
-        item_data["expires_at"] = expires_at
-    else:
-        item_data["effective_status"] = sub.status
-        item_data["is_decayed"] = False
-        item_data["expires_at"] = None
-    return item_data
+def validate_active_review_lock(record, user, now_utc) -> Response | None:
+    """Enforce that the reviewing tutor holds a valid, unexpired review lock."""
+    if not record.locked_by_id:
+        return Response(
+            {
+                "error": {
+                    "code": "lock_required",
+                    "message": "You must acquire a review lock before submitting a review decision.",
+                    "details": None,
+                }
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+    if record.locked_by_id != user.id:
+        if record.lock_expires_at and record.lock_expires_at > now_utc:
+            return Response(
+                {
+                    "error": {
+                        "code": "review_locked",
+                        "message": f"Submission is currently locked for review by {record.locked_by.full_name}.",
+                        "details": {"locked_by": record.locked_by.full_name, "lock_expires_at": record.lock_expires_at},
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(
+            {
+                "error": {
+                    "code": "lock_required",
+                    "message": "The previous lock expired. Acquire your own review lock before reviewing.",
+                    "details": None,
+                }
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+    if not record.lock_expires_at or record.lock_expires_at <= now_utc:
+        return Response(
+            {
+                "error": {
+                    "code": "lock_expired",
+                    "message": "Your review lock has expired. Reacquire the lock before submitting your decision.",
+                    "details": None,
+                }
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+    return None
 
 
 class StudentCodingDayView(APIView):
@@ -98,6 +132,17 @@ class StudentCodingSubmitView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        existing_prog = DailyCodingProgress.objects.filter(student=student, date=target_date).first()
+        req_lc, req_hr = resolve_daily_targets_for_date(
+            target_date, progress_by_date={target_date: existing_prog} if existing_prog else None
+        )
+        max_for_platform = req_lc if platform == CodingSubmission.Platform.LEETCODE else req_hr
+        if slot_number > max_for_platform:
+            return Response(
+                {"error": {"code": "invalid_slot", "message": f"Slot #{slot_number} exceeds the daily target of {max_for_platform} for {platform}.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         is_working = build_working_day_checker(batch)(target_date)
         existing = CodingSubmission.objects.select_for_update().filter(
             student=student, date=target_date, platform=platform, slot_number=slot_number
@@ -114,7 +159,6 @@ class StudentCodingSubmitView(APIView):
                     {"error": {"code": "pending_review", "message": "This slot is already pending tutor review.", "details": None}},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            # CHANGES_REQUESTED -> allowed to resubmit even on past dates
             existing.submission_url = submission_url
             existing.submitted_at = now_utc
             existing.status = CodingSubmission.Status.PENDING_REVIEW
@@ -157,8 +201,8 @@ class StudentCodingSubmitView(APIView):
                 date=target_date,
                 defaults={
                     "batch": batch,
-                    "required_leetcode": settings.CODING_DAILY_LEETCODE_TARGET,
-                    "required_hackerrank": settings.CODING_DAILY_HACKERRANK_TARGET,
+                    "required_leetcode": req_lc,
+                    "required_hackerrank": req_hr,
                 },
             )
             submission = CodingSubmission.objects.create(
@@ -187,8 +231,7 @@ class StudentCodingSubmitView(APIView):
                 request=request,
             )
 
-        data = CodingSubmissionSerializer(submission).data
-        _enrich_submission_decay(data, submission, now_utc)
+        data = CodingSubmissionSerializer(submission, context={"now_utc": now_utc}).data
         return Response(data, status=status.HTTP_201_CREATED if existing is None else status.HTTP_200_OK)
 
 
@@ -213,17 +256,10 @@ class StudentCodingHistoryView(generics.ListAPIView):
             qs = qs.filter(date__lte=date_to)
         return qs
 
-    def list(self, request, *args, **kwargs):
-        response = super().list(request, *args, **kwargs)
-        now_utc = timezone.now()
-        results = response.data.get("results", response.data) if isinstance(response.data, dict) else response.data
-        sub_ids = [item["id"] for item in results]
-        subs_map = {str(s.id): s for s in CodingSubmission.objects.filter(id__in=sub_ids)}
-        for item in results:
-            sub = subs_map.get(str(item["id"]))
-            if sub:
-                _enrich_submission_decay(item, sub, now_utc)
-        return response
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["now_utc"] = timezone.now()
+        return ctx
 
 
 class StudentCodingCalendarView(APIView):
@@ -262,17 +298,10 @@ class TutorCodingSubmissionListView(generics.ListAPIView):
             .prefetch_related("review_history__actor")
         )
 
-    def list(self, request, *args, **kwargs):
-        response = super().list(request, *args, **kwargs)
-        now_utc = timezone.now()
-        results = response.data.get("results", response.data) if isinstance(response.data, dict) else response.data
-        sub_ids = [item["id"] for item in results]
-        subs_map = {str(s.id): s for s in CodingSubmission.objects.filter(id__in=sub_ids)}
-        for item in results:
-            sub = subs_map.get(str(item["id"]))
-            if sub:
-                _enrich_submission_decay(item, sub, now_utc)
-        return response
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["now_utc"] = timezone.now()
+        return ctx
 
 
 class TutorCodingSubmissionDetailView(generics.RetrieveAPIView):
@@ -286,6 +315,11 @@ class TutorCodingSubmissionDetailView(generics.RetrieveAPIView):
             .select_related("student__user", "batch", "verified_by", "locked_by")
             .prefetch_related("review_history__actor")
         )
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["now_utc"] = timezone.now()
+        return ctx
 
 
 class TutorCodingAcquireLockView(APIView):
@@ -327,7 +361,7 @@ class TutorCodingAcquireLockView(APIView):
         submission.locked_at = now_utc
         submission.lock_expires_at = now_utc + timedelta(minutes=settings.REVIEW_LOCK_MINUTES)
         submission.save(update_fields=["locked_by", "locked_at", "lock_expires_at", "updated_at"])
-        return Response(CodingSubmissionSerializer(submission).data)
+        return Response(CodingSubmissionSerializer(submission, context={"now_utc": now_utc}).data)
 
 
 class TutorCodingReleaseLockView(APIView):
@@ -379,22 +413,9 @@ class TutorCodingReviewView(APIView):
             )
 
         now_utc = timezone.now()
-        if (
-            submission.locked_by_id
-            and submission.locked_by_id != request.user.id
-            and submission.lock_expires_at
-            and submission.lock_expires_at > now_utc
-        ):
-            return Response(
-                {
-                    "error": {
-                        "code": "review_locked",
-                        "message": f"Submission is currently locked for review by {submission.locked_by.full_name}.",
-                        "details": None,
-                    }
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
+        lock_err = validate_active_review_lock(submission, request.user, now_utc)
+        if lock_err is not None:
+            return lock_err
 
         submission.status = decision
         submission.reviewed_by = request.user
@@ -432,9 +453,7 @@ class TutorCodingReviewView(APIView):
             request=request,
         )
 
-        data = CodingSubmissionSerializer(submission).data
-        _enrich_submission_decay(data, submission, now_utc)
-        return Response(data)
+        return Response(CodingSubmissionSerializer(submission, context={"now_utc": now_utc}).data)
 
 
 class TutorBatchScheduleView(APIView):
@@ -508,6 +527,14 @@ class TutorBatchScheduleView(APIView):
 
 class TutorBatchHolidayOverrideView(APIView):
     permission_classes = [IsTutorRole]
+
+    def get(self, request):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        qs = BatchHolidayOverride.objects.filter(batch_id__in=batch_ids).select_related("created_by", "batch")
+        batch_id = request.query_params.get("batch")
+        if batch_id:
+            qs = qs.filter(batch_id=batch_id)
+        return Response(BatchHolidayOverrideSerializer(qs, many=True).data)
 
     @transaction.atomic
     def post(self, request):

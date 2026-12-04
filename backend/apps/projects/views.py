@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
@@ -15,6 +15,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsStudentRole, IsTutorRole
 from apps.audit.services import log_audit
+from apps.coding.views import validate_active_review_lock
 from apps.projects.models import Project, ProjectAssignment, ProjectReviewHistory, ProjectSubmission
 from apps.projects.serializers import (
     ProjectAssignmentSerializer,
@@ -28,7 +29,7 @@ from apps.tutors.utils import get_tutor_active_batch_ids
 
 
 class TutorProjectViewSet(viewsets.ModelViewSet):
-    """Tutor CRUD and individual student assignment for projects."""
+    """Tutor CRUD and shared batch-scoped access for individual projects."""
 
     permission_classes = [IsTutorRole]
     serializer_class = ProjectSerializer
@@ -37,7 +38,16 @@ class TutorProjectViewSet(viewsets.ModelViewSet):
     ordering_fields = ["created_at", "due_date", "title"]
 
     def get_queryset(self):
-        return Project.objects.filter(created_by=self.request.user).select_related("created_by").order_by("-created_at")
+        tutor_batches = get_tutor_active_batch_ids(self.request.user)
+        return (
+            Project.objects.filter(
+                Q(assignments__batch_id__in=tutor_batches)
+                | (Q(created_by=self.request.user) & Q(assignments__isnull=True))
+            )
+            .distinct()
+            .select_related("created_by")
+            .order_by("-created_at")
+        )
 
     @transaction.atomic
     def create(self, request, *args, **kwargs):
@@ -78,6 +88,8 @@ class TutorProjectViewSet(viewsets.ModelViewSet):
                 {"error": {"code": "delete_forbidden", "message": "Projects with existing student assignments cannot be deleted.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if project.created_by_id != request.user.id:
+            raise PermissionDenied("Only the project creator can delete an unassigned project.")
         project.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -235,16 +247,9 @@ class TutorProjectReviewView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
         now_utc = timezone.now()
-        if (
-            submission.locked_by_id
-            and submission.locked_by_id != request.user.id
-            and submission.lock_expires_at
-            and submission.lock_expires_at > now_utc
-        ):
-            return Response(
-                {"error": {"code": "review_locked", "message": f"Submission is locked for review by {submission.locked_by.full_name}.", "details": None}},
-                status=status.HTTP_409_CONFLICT,
-            )
+        lock_err = validate_active_review_lock(submission, request.user, now_utc)
+        if lock_err is not None:
+            return lock_err
 
         before_status = submission.status
         submission.status = decision

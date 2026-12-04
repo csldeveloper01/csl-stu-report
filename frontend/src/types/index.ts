@@ -106,7 +106,7 @@ export interface StudentRecord {
   college_name: string;
   is_active: boolean;
   must_change_password: boolean;
-  setup_url?: string | null;
+  invitation_email_sent?: boolean | null;
   created_at: string;
 }
 
@@ -124,7 +124,7 @@ export interface TutorRecord {
     college_name: string;
     assigned_at: string;
   }>;
-  setup_url?: string | null;
+  invitation_email_sent?: boolean | null;
   created_at: string;
 }
 
@@ -138,6 +138,6 @@ export interface CollegeAdminRecord {
   college: string;
   college_name: string;
   college_code: string;
-  setup_url?: string | null;
+  invitation_email_sent?: boolean | null;
   created_at: string;
 }

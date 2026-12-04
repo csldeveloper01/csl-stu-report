@@ -6,6 +6,7 @@ from apps.imports.views import (
     ImportErrorReportCsvView,
     ImportHistoryListView,
     ImportParseView,
+    ImportRetryView,
     ImportSelectSheetView,
     ImportValidateView,
 )
@@ -17,5 +18,6 @@ urlpatterns = [
     path("imports/<uuid:pk>/select-sheet/", ImportSelectSheetView.as_view(), name="admin-import-select-sheet"),
     path("imports/<uuid:pk>/validate/", ImportValidateView.as_view(), name="admin-import-validate"),
     path("imports/<uuid:pk>/confirm/", ImportConfirmView.as_view(), name="admin-import-confirm"),
+    path("imports/<uuid:pk>/retry/", ImportRetryView.as_view(), name="admin-import-retry"),
     path("imports/<uuid:pk>/errors-csv/", ImportErrorReportCsvView.as_view(), name="admin-import-errors-csv"),
 ]

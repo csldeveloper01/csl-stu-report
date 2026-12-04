@@ -17,6 +17,7 @@ class ImportJob(models.Model):
     class Status(models.TextChoices):
         PARSED = "PARSED", "Parsed"
         VALIDATED = "VALIDATED", "Validated"
+        PROCESSING = "PROCESSING", "Processing"
         COMPLETED = "COMPLETED", "Completed"
         PARTIAL = "PARTIAL", "Completed with Errors"
         FAILED = "FAILED", "Failed"

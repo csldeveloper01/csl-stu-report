@@ -3,7 +3,6 @@ import io
 from pathlib import Path
 
 from django.conf import settings
-from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -13,8 +12,9 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.models import PasswordSetupToken, User
+from apps.accounts.models import User
 from apps.accounts.permissions import IsSuperuserRole
+from apps.accounts.utils import issue_password_setup_invitation
 from apps.audit.services import log_audit
 from apps.imports.models import ImportJob, ImportRow
 from apps.imports.serializers import ImportJobSerializer, ImportRowSerializer, ImportValidateRequestSerializer
@@ -146,11 +146,11 @@ class ImportValidateView(APIView):
 
     @transaction.atomic
     def post(self, request, pk):
-        job = get_object_or_404(ImportJob, id=pk)
-        if job.status in (ImportJob.Status.COMPLETED, ImportJob.Status.PARTIAL):
+        job = get_object_or_404(ImportJob.objects.select_for_update(), id=pk)
+        if job.status in (ImportJob.Status.PROCESSING, ImportJob.Status.COMPLETED, ImportJob.Status.PARTIAL):
             return Response(
-                {"error": {"code": "already_completed", "message": "This import job has already been executed.", "details": None}},
-                status=status.HTTP_400_BAD_REQUEST,
+                {"error": {"code": "already_executed", "message": "This import job has already been executed or is currently processing.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
             )
 
         serializer = ImportValidateRequestSerializer(data=request.data)
@@ -213,15 +213,38 @@ class ImportValidateView(APIView):
         )
 
 
-class ImportConfirmView(APIView):
-    permission_classes = [IsSuperuserRole]
-
-    def post(self, request, pk):
-        job = get_object_or_404(ImportJob.objects.select_related("college", "department", "batch"), id=pk)
-        if job.status != ImportJob.Status.VALIDATED:
+def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Response:
+    """Atomically claim ImportJob and execute row persistence idempotently without leaking tokens."""
+    with transaction.atomic():
+        job = get_object_or_404(
+            ImportJob.objects.select_for_update().select_related("college", "department", "batch"),
+            id=job_id,
+        )
+        if job.status == ImportJob.Status.PROCESSING:
             return Response(
-                {"error": {"code": "not_validated", "message": "Import job must be validated before confirming.", "details": None}},
-                status=status.HTTP_400_BAD_REQUEST,
+                {"error": {"code": "already_processing", "message": "Import job is already being processed.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if job.status == ImportJob.Status.COMPLETED:
+            return Response(
+                {"error": {"code": "already_completed", "message": "Import job has already completed.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
+            )
+        allowed_statuses = (
+            (ImportJob.Status.VALIDATED, ImportJob.Status.PARTIAL, ImportJob.Status.FAILED)
+            if allow_retry
+            else (ImportJob.Status.VALIDATED,)
+        )
+        if job.status not in allowed_statuses:
+            return Response(
+                {
+                    "error": {
+                        "code": "invalid_job_status",
+                        "message": f"Import job cannot be executed from status {job.status}.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
             )
 
         target_batch = job.batch
@@ -231,118 +254,132 @@ class ImportConfirmView(APIView):
                     {"error": {"code": "missing_batch", "message": "Department and batch configuration missing.", "details": None}},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            with transaction.atomic():
-                target_batch = Batch.objects.create(department=job.department, name=job.new_batch_name)
-                job.batch = target_batch
-                job.save(update_fields=["batch"])
-                log_audit(
-                    action="BATCH_CREATED_VIA_IMPORT",
-                    target_type="Batch",
-                    target_id=target_batch.id,
-                    college_id=job.college_id,
-                    batch_id=target_batch.id,
-                    after_data={"name": target_batch.name, "code": target_batch.code},
-                    request=request,
-                )
-
-        created_count = 0
-        failed_count = 0
-        skipped_count = 0
-        setup_invitations = []
-
-        for row in job.rows.all().order_by("row_number"):
-            if row.status != ImportRow.Status.VALID:
-                row.status = ImportRow.Status.SKIPPED
-                row.save(update_fields=["status"])
-                skipped_count += 1
-                continue
-
-            try:
-                with transaction.atomic():
-                    user = User.objects.create_user(
-                        email=row.email,
-                        full_name=row.full_name,
-                        role=User.Role.STUDENT,
-                        is_active=True,
-                        must_change_password=True,
-                    )
-                    student = StudentProfile.objects.create(
-                        user=user,
-                        batch=target_batch,
-                        registration_number=row.registration_number,
-                    )
-                    _, _, setup_url = PasswordSetupToken.issue_for_user(user, purpose=PasswordSetupToken.Purpose.SETUP)
-                    row.status = ImportRow.Status.CREATED
-                    row.created_student = student
-                    row.save(update_fields=["status", "created_student"])
-                    created_count += 1
-                    setup_invitations.append(
-                        {
-                            "full_name": user.full_name,
-                            "registration_number": student.registration_number,
-                            "email": user.email,
-                            "setup_url": setup_url,
-                        }
-                    )
-            except IntegrityError:
-                row.status = ImportRow.Status.FAILED
-                row.error_message = "Duplicate email or registration number conflict at persistence."
-                row.save(update_fields=["status", "error_message"])
-                failed_count += 1
-            except Exception as exc:
-                row.status = ImportRow.Status.FAILED
-                row.error_message = str(exc)[:300]
-                row.save(update_fields=["status", "error_message"])
-                failed_count += 1
-
-        # Send invitation emails outside row savepoints
-        for inv in setup_invitations:
-            send_mail(
-                subject="CSL Platform — Student Account Invitation",
-                message=(
-                    f"Hello {inv['full_name']},\n\n"
-                    f"Your CSL student account ({inv['registration_number']}) for batch {target_batch.name} is ready.\n"
-                    f"Set your password here: {inv['setup_url']}\n"
-                ),
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[inv["email"]],
-                fail_silently=True,
+            target_batch = Batch.objects.create(department=job.department, name=job.new_batch_name)
+            job.batch = target_batch
+            log_audit(
+                action="BATCH_CREATED_VIA_IMPORT",
+                target_type="Batch",
+                target_id=target_batch.id,
+                college_id=job.college_id,
+                batch_id=target_batch.id,
+                after_data={"name": target_batch.name, "code": target_batch.code},
+                request=request,
             )
 
-        job.created_count = created_count
-        job.failed_count = failed_count
-        job.skipped_count = skipped_count
-        job.completed_at = timezone.now()
-        if created_count == 0 and (failed_count > 0 or skipped_count > 0):
-            job.status = ImportJob.Status.FAILED
-        elif failed_count > 0 or skipped_count > 0:
-            job.status = ImportJob.Status.PARTIAL
+        job.status = ImportJob.Status.PROCESSING
+        job.save(update_fields=["batch", "status"])
+
+    created_count = 0
+    failed_count = 0
+    skipped_count = 0
+    newly_created_users: list[tuple[User, str]] = []
+
+    for row in job.rows.all().order_by("row_number"):
+        if row.status == ImportRow.Status.CREATED:
+            created_count += 1
+            continue
+        if row.status in (ImportRow.Status.INVALID, ImportRow.Status.DUPLICATE, ImportRow.Status.SKIPPED):
+            if row.status != ImportRow.Status.SKIPPED:
+                row.status = ImportRow.Status.SKIPPED
+                row.save(update_fields=["status"])
+            skipped_count += 1
+            continue
+
+        # Process VALID rows (or FAILED rows during explicit retry)
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    email=row.email,
+                    full_name=row.full_name,
+                    role=User.Role.STUDENT,
+                    is_active=True,
+                    must_change_password=True,
+                )
+                student = StudentProfile.objects.create(
+                    user=user,
+                    batch=target_batch,
+                    registration_number=row.registration_number,
+                )
+                row.status = ImportRow.Status.CREATED
+                row.created_student = student
+                row.error_message = ""
+                row.save(update_fields=["status", "created_student", "error_message"])
+                created_count += 1
+                newly_created_users.append((user, student.registration_number))
+        except IntegrityError:
+            row.status = ImportRow.Status.FAILED
+            row.error_message = "Duplicate email or registration number conflict at persistence."
+            row.save(update_fields=["status", "error_message"])
+            failed_count += 1
+        except Exception as exc:
+            row.status = ImportRow.Status.FAILED
+            row.error_message = str(exc)[:300]
+            row.save(update_fields=["status", "error_message"])
+            failed_count += 1
+
+    email_sent = 0
+    email_failed = 0
+    for user, reg_no in newly_created_users:
+        ok = issue_password_setup_invitation(
+            user,
+            subject="CSL Platform — Student Account Invitation",
+            body_prefix=f"Hello {user.full_name},\n\nYour CSL student account ({reg_no}) for batch {target_batch.name} is ready.",
+        )
+        if ok:
+            email_sent += 1
         else:
-            job.status = ImportJob.Status.COMPLETED
-        job.save()
+            email_failed += 1
 
-        log_audit(
-            action="STUDENTS_IMPORTED",
-            target_type="ImportJob",
-            target_id=job.id,
-            college_id=job.college_id,
-            batch_id=target_batch.id,
-            after_data={
-                "filename": job.original_filename,
-                "created_count": created_count,
-                "failed_count": failed_count,
-                "skipped_count": skipped_count,
-            },
-            request=request,
-        )
+    job.created_count = created_count
+    job.failed_count = failed_count
+    job.skipped_count = skipped_count
+    job.completed_at = timezone.now()
+    if created_count == 0 and (failed_count > 0 or skipped_count > 0):
+        job.status = ImportJob.Status.FAILED
+    elif failed_count > 0 or skipped_count > 0:
+        job.status = ImportJob.Status.PARTIAL
+    else:
+        job.status = ImportJob.Status.COMPLETED
+    job.save()
 
-        return Response(
-            {
-                "job": ImportJobSerializer(job).data,
-                "setup_invitations": setup_invitations,
-                "rows": ImportRowSerializer(job.rows.all()[:500], many=True).data,
-            }
-        )
+    log_audit(
+        action="STUDENTS_IMPORTED" if not allow_retry else "STUDENTS_IMPORT_RETRIED",
+        target_type="ImportJob",
+        target_id=job.id,
+        college_id=job.college_id,
+        batch_id=target_batch.id,
+        after_data={
+            "filename": job.original_filename,
+            "created_count": created_count,
+            "failed_count": failed_count,
+            "skipped_count": skipped_count,
+            "email_sent": email_sent,
+            "email_failed": email_failed,
+        },
+        request=request,
+    )
+
+    return Response(
+        {
+            "job": ImportJobSerializer(job).data,
+            "email_delivery": {"sent": email_sent, "failed": email_failed},
+            "rows": ImportRowSerializer(job.rows.all()[:500], many=True).data,
+        }
+    )
+
+
+class ImportConfirmView(APIView):
+    permission_classes = [IsSuperuserRole]
+
+    def post(self, request, pk):
+        return _execute_import_job(pk, request, allow_retry=False)
+
+
+class ImportRetryView(APIView):
+    permission_classes = [IsSuperuserRole]
+
+    def post(self, request, pk):
+        return _execute_import_job(pk, request, allow_retry=True)
 
 
 class ImportErrorReportCsvView(APIView):

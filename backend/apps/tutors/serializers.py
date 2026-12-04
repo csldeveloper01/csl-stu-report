@@ -1,10 +1,9 @@
-from django.conf import settings
-from django.core.mail import send_mail
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 
-from apps.accounts.models import PasswordSetupToken, User
+from apps.accounts.models import User
+from apps.accounts.utils import issue_password_setup_invitation
 from apps.organisations.models import Batch, TutorBatchAssignment
 
 
@@ -25,7 +24,7 @@ class TutorAdminSerializer(serializers.ModelSerializer):
     batch_ids = serializers.ListField(
         child=serializers.UUIDField(), write_only=True, required=False, default=list
     )
-    setup_url = serializers.SerializerMethodField()
+    invitation_email_sent = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -37,14 +36,14 @@ class TutorAdminSerializer(serializers.ModelSerializer):
             "must_change_password",
             "assigned_batches",
             "batch_ids",
-            "setup_url",
+            "invitation_email_sent",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "must_change_password", "created_at", "updated_at"]
 
-    def get_setup_url(self, obj):
-        return getattr(obj, "_setup_url", None)
+    def get_invitation_email_sent(self, obj):
+        return getattr(obj, "_invitation_email_sent", None)
 
     def get_assigned_batches(self, obj):
         active = [a for a in obj.tutor_batch_assignments.all() if a.is_active]
@@ -72,6 +71,8 @@ class TutorAdminSerializer(serializers.ModelSerializer):
         )
         if batch_ids:
             batches = list(Batch.objects.filter(id__in=batch_ids, is_active=True))
+            if len(batches) != len(set(str(x) for x in batch_ids)):
+                raise serializers.ValidationError({"batch_ids": "One or more selected batches are invalid or inactive."})
             now = timezone.now()
             for b in batches:
                 TutorBatchAssignment.objects.create(
@@ -82,18 +83,10 @@ class TutorAdminSerializer(serializers.ModelSerializer):
                     assigned_at=now,
                 )
 
-        _, _, setup_url = PasswordSetupToken.issue_for_user(tutor, purpose=PasswordSetupToken.Purpose.SETUP)
-        tutor._setup_url = setup_url
-        send_mail(
+        tutor._invitation_email_sent = issue_password_setup_invitation(
+            tutor,
             subject="CSL Platform — Tutor Account Invitation",
-            message=(
-                f"Hello {tutor.full_name},\n\n"
-                f"Your CSL Tutor account has been created.\n"
-                f"Set your password here: {setup_url}\n"
-            ),
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[tutor.email],
-            fail_silently=True,
+            body_prefix=f"Hello {tutor.full_name},\n\nYour CSL Tutor account has been created.",
         )
         return tutor
 

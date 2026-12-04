@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, FileSpreadsheet, Upload } from 'lucide-react';
+import { Download, FileSpreadsheet, RotateCcw, Upload } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { Batch, College, Department, PaginatedResponse } from '../../types';
@@ -57,6 +57,7 @@ export function StudentImportPage() {
   const [step, setStep] = useState<'UPLOAD' | 'MAP_AND_ORG' | 'PREVIEW' | 'SUMMARY'>('UPLOAD');
   const [busy, setBusy] = useState(false);
   const [activeJob, setActiveJob] = useState<ImportJob | null>(null);
+  const [sampleRows, setSampleRows] = useState<Array<Record<string, string>>>([]);
   const [mapping, setMapping] = useState<{ full_name: string; registration_number: string; email: string }>({
     full_name: '',
     registration_number: '',
@@ -74,7 +75,7 @@ export function StudentImportPage() {
     invalid_rows: number;
     duplicate_rows: number;
   } | null>(null);
-  const [invitations, setInvitations] = useState<Array<{ full_name: string; registration_number: string; email: string; setup_url: string }>>([]);
+  const [emailDelivery, setEmailDelivery] = useState<{ sent: number; failed: number } | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
 
   const collegesQuery = useQuery({
@@ -105,9 +106,11 @@ export function StudentImportPage() {
       const res = await api.post<{
         job: ImportJob;
         suggested_mapping: { full_name: string; registration_number: string; email: string };
+        sample_rows: Array<Record<string, string>>;
       }>('/admin/imports/parse/', formData);
       setActiveJob(res.data.job);
       setMapping(res.data.suggested_mapping);
+      setSampleRows(res.data.sample_rows || []);
       setStep('MAP_AND_ORG');
       notify('File parsed. Map columns and choose target batch.', 'success');
     } catch (err) {
@@ -124,9 +127,11 @@ export function StudentImportPage() {
       const res = await api.post<{
         job: ImportJob;
         suggested_mapping: { full_name: string; registration_number: string; email: string };
+        sample_rows: Array<Record<string, string>>;
       }>(`/admin/imports/${activeJob.id}/select-sheet/`, { sheet_name: sheetName });
       setActiveJob(res.data.job);
       setMapping(res.data.suggested_mapping);
+      setSampleRows(res.data.sample_rows || []);
     } catch (err) {
       notify(extractApiError(err), 'error');
     } finally {
@@ -168,17 +173,35 @@ export function StudentImportPage() {
     try {
       const res = await api.post<{
         job: ImportJob;
-        setup_invitations: Array<{ full_name: string; registration_number: string; email: string; setup_url: string }>;
+        email_delivery: { sent: number; failed: number };
         rows: ImportRow[];
       }>(`/admin/imports/${activeJob.id}/confirm/`);
       setActiveJob(res.data.job);
-      setInvitations(res.data.setup_invitations);
+      setEmailDelivery(res.data.email_delivery);
       setPreviewRows(res.data.rows);
       setStep('SUMMARY');
       notify(`Import finished: ${res.data.job.created_count} students created.`, 'success');
       qc.invalidateQueries({ queryKey: ['import-history'] });
       qc.invalidateQueries({ queryKey: ['admin-students'] });
       qc.invalidateQueries({ queryKey: ['batches'] });
+    } catch (err) {
+      notify(extractApiError(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetryJob = async (jobId: string) => {
+    setBusy(true);
+    try {
+      const res = await api.post<{
+        job: ImportJob;
+        email_delivery: { sent: number; failed: number };
+        rows: ImportRow[];
+      }>(`/admin/imports/${jobId}/retry/`);
+      notify(`Retry complete: ${res.data.job.created_count} total created.`, 'success');
+      qc.invalidateQueries({ queryKey: ['import-history'] });
+      qc.invalidateQueries({ queryKey: ['admin-students'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
     } finally {
@@ -203,9 +226,10 @@ export function StudentImportPage() {
   const resetWizard = () => {
     setStep('UPLOAD');
     setActiveJob(null);
+    setSampleRows([]);
     setPreviewRows([]);
     setValidationSummary(null);
-    setInvitations([]);
+    setEmailDelivery(null);
   };
 
   const headerOptions = (activeJob?.headers || []).map((h) => ({ value: h, label: h }));
@@ -294,6 +318,29 @@ export function StudentImportPage() {
                   options={headerOptions}
                 />
               </div>
+
+              {sampleRows.length > 0 && (
+                <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200">
+                        {activeJob.headers.map((h) => (
+                          <th key={h} className="px-3 py-2 font-semibold text-slate-600">{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {sampleRows.slice(0, 5).map((r, i) => (
+                        <tr key={i}>
+                          {activeJob.headers.map((h) => (
+                            <td key={h} className="px-3 py-2 text-slate-700">{r[h] || '—'}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
                 <Select
@@ -419,6 +466,12 @@ export function StudentImportPage() {
                   <p className="text-xs text-slate-600">
                     Created: <strong>{activeJob.created_count}</strong> · Skipped: <strong>{activeJob.skipped_count}</strong> · Failed: <strong>{activeJob.failed_count}</strong>
                   </p>
+                  {emailDelivery && (
+                    <p className="text-xs text-slate-600">
+                      Setup Invitation Emails: <strong>{emailDelivery.sent} sent</strong>
+                      {emailDelivery.failed > 0 && <span className="text-rose-700"> · {emailDelivery.failed} failed</span>}
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <StatusBadge status={activeJob.status} />
@@ -429,22 +482,6 @@ export function StudentImportPage() {
                   )}
                 </div>
               </div>
-
-              {invitations.length > 0 && (
-                <div className="p-4 rounded-xl border border-slate-200 space-y-2">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Password Setup Invitations Dispatched ({invitations.length})
-                  </p>
-                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 text-xs">
-                    {invitations.map((inv) => (
-                      <div key={inv.email} className="py-2 flex items-center justify-between gap-3">
-                        <span><strong>{inv.full_name}</strong> ({inv.registration_number}) · {inv.email}</span>
-                        <span className="font-mono text-slate-500 truncate max-w-xs">{inv.setup_url}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               <Button onClick={resetWizard}>Finish</Button>
             </div>
@@ -485,16 +522,22 @@ export function StudentImportPage() {
                 { key: 'date', header: 'Date', render: (r) => <span className="text-xs text-slate-500">{new Date(r.created_at).toLocaleString()}</span> },
                 {
                   key: 'dl',
-                  header: 'Errors',
+                  header: 'Actions',
                   className: 'text-right',
-                  render: (r) =>
-                    r.skipped_count > 0 || r.failed_count > 0 ? (
-                      <Button size="sm" variant="outline" icon={<Download className="h-3.5 w-3.5" />} onClick={() => downloadErrorsCsv(r.id)}>
-                        CSV
-                      </Button>
-                    ) : (
-                      <span className="text-xs text-slate-400">None</span>
-                    ),
+                  render: (r) => (
+                    <div className="flex items-center justify-end gap-1.5">
+                      {r.failed_count > 0 && (
+                        <Button size="sm" variant="outline" loading={busy} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => handleRetryJob(r.id)}>
+                          Retry
+                        </Button>
+                      )}
+                      {(r.skipped_count > 0 || r.failed_count > 0) && (
+                        <Button size="sm" variant="outline" icon={<Download className="h-3.5 w-3.5" />} onClick={() => downloadErrorsCsv(r.id)}>
+                          CSV
+                        </Button>
+                      )}
+                    </div>
+                  ),
                 },
               ]}
             />

@@ -1,9 +1,8 @@
-from django.conf import settings
-from django.core.mail import send_mail
 from django.db import transaction
 from rest_framework import serializers
 
-from apps.accounts.models import PasswordSetupToken, User
+from apps.accounts.models import User
+from apps.accounts.utils import issue_password_setup_invitation
 from apps.organisations.models import Batch
 from apps.students.models import StudentProfile
 
@@ -19,7 +18,7 @@ class StudentAdminSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(source="batch.department.name", read_only=True)
     college_id = serializers.UUIDField(source="batch.department.college_id", read_only=True)
     college_name = serializers.CharField(source="batch.department.college.name", read_only=True)
-    setup_url = serializers.SerializerMethodField()
+    invitation_email_sent = serializers.SerializerMethodField()
 
     class Meta:
         model = StudentProfile
@@ -38,14 +37,14 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "college_name",
             "is_active",
             "must_change_password",
-            "setup_url",
+            "invitation_email_sent",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "user_id", "must_change_password", "created_at", "updated_at"]
 
-    def get_setup_url(self, obj):
-        return getattr(obj, "_setup_url", None)
+    def get_invitation_email_sent(self, obj):
+        return getattr(obj, "_invitation_email_sent", None)
 
     def validate_email(self, value: str) -> str:
         normalized = value.strip().lower()
@@ -96,18 +95,10 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             batch=batch,
             registration_number=validated_data["registration_number"],
         )
-        _, _, setup_url = PasswordSetupToken.issue_for_user(user, purpose=PasswordSetupToken.Purpose.SETUP)
-        profile._setup_url = setup_url
-        send_mail(
+        profile._invitation_email_sent = issue_password_setup_invitation(
+            user,
             subject="CSL Platform — Student Account Setup",
-            message=(
-                f"Hello {user.full_name},\n\n"
-                f"Your CSL student account ({profile.registration_number}) for batch {batch.name} is ready.\n"
-                f"Set your password here: {setup_url}\n"
-            ),
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[user.email],
-            fail_silently=True,
+            body_prefix=f"Hello {user.full_name},\n\nYour CSL student account ({profile.registration_number}) for batch {batch.name} is ready.",
         )
         return profile
 

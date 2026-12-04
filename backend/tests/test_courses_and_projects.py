@@ -90,7 +90,8 @@ class CoursesAndProjectsTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(course_detail.data["stats"]["official_completion_percentage"], 0.0)
         self.assertEqual(course_detail.data["stats"]["pending_approvals"], 1)
 
-        # Co-tutor (Tutor 2) requests changes -> student resubmits -> Tutor 2 approves -> 50%
+        # Co-tutor (Tutor 2) acquires lock, requests changes -> student resubmits -> Tutor 2 acquires lock & approves -> 50%
+        self.assertEqual(t2_client.post(f"/api/tutor/courses/approvals/{progress_id}/acquire-lock/").status_code, status.HTTP_200_OK)
         chg = t2_client.post(
             f"/api/tutor/courses/approvals/{progress_id}/review/",
             {"decision": "CHANGES_REQUESTED", "feedback": "Add notes on hash collisions"},
@@ -105,6 +106,7 @@ class CoursesAndProjectsTests(BasePlatformTestMixin, APITestCase):
         )
         self.assertEqual(resub.status_code, status.HTTP_200_OK)
 
+        self.assertEqual(t2_client.post(f"/api/tutor/courses/approvals/{progress_id}/acquire-lock/").status_code, status.HTTP_200_OK)
         app = t2_client.post(
             f"/api/tutor/courses/approvals/{progress_id}/review/",
             {"decision": "COMPLETED", "feedback": "Well done"},
@@ -182,7 +184,8 @@ class CoursesAndProjectsTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(len(sub2.data["submissions"]), 2)
         sub2_id = sub2.data["submissions"][0]["id"]  # ordered -attempt_number
 
-        # Tutor approves attempt 2
+        # Tutor locks and approves attempt 2
+        self.assertEqual(t1_client.post(f"/api/tutor/projects/submissions/{sub2_id}/acquire-lock/").status_code, status.HTTP_200_OK)
         app = t1_client.post(
             f"/api/tutor/projects/submissions/{sub2_id}/review/",
             {"decision": "APPROVED", "feedback": "Great work"},

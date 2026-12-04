@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowRightLeft, Copy, FileSpreadsheet, KeyRound, Pencil, Plus, Power } from 'lucide-react';
+import { ArrowRightLeft, FileSpreadsheet, KeyRound, Pencil, Plus, Power } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { Batch, PaginatedResponse, StudentRecord } from '../../types';
@@ -46,7 +46,6 @@ export function StudentsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<StudentRecord | null>(null);
   const [correcting, setCorrecting] = useState<StudentRecord | null>(null);
-  const [setupInviteUrl, setSetupInviteUrl] = useState<string | null>(null);
 
   const batchesQuery = useQuery({
     queryKey: ['batches-all'],
@@ -70,10 +69,13 @@ export function StudentsPage() {
   const onCreate = async (values: z.infer<typeof studentCreateSchema>) => {
     try {
       const res = await api.post<StudentRecord>('/admin/students/', values);
-      notify('Student account created and setup invitation issued.', 'success');
+      if (res.data.invitation_email_sent === false) {
+        notify('Student created, but the invitation email failed to send. Check SMTP settings.', 'error');
+      } else {
+        notify('Student account created and setup invitation emailed.', 'success');
+      }
       setCreateOpen(false);
       createForm.reset();
-      if (res.data.setup_url) setSetupInviteUrl(res.data.setup_url);
       qc.invalidateQueries({ queryKey: ['admin-students'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
@@ -115,10 +117,9 @@ export function StudentsPage() {
   });
 
   const resetPwdMutation = useMutation({
-    mutationFn: async (id: string) => (await api.post<{ setup_url: string }>(`/admin/students/${id}/reset-password/`)).data,
+    mutationFn: async (id: string) => (await api.post<{ detail: string }>(`/admin/students/${id}/reset-password/`)).data,
     onSuccess: (res) => {
-      notify('Secure password reset link generated.', 'success');
-      setSetupInviteUrl(res.setup_url);
+      notify(res.detail || 'Password reset invitation email sent.', 'success');
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -320,33 +321,6 @@ export function StudentsPage() {
             <Button type="submit" variant="danger" loading={corrForm.formState.isSubmitting}>Apply Batch Correction</Button>
           </div>
         </form>
-      </Modal>
-
-      <Modal open={Boolean(setupInviteUrl)} onClose={() => setSetupInviteUrl(null)} title="One-Time Password Setup Invitation">
-        <div className="space-y-3">
-          <p className="text-xs text-slate-600">
-            An invitation email has been dispatched. No plaintext password is stored or exposed. You can also copy this one-time setup link:
-          </p>
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs break-all text-slate-800">
-            {setupInviteUrl}
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              icon={<Copy className="h-3.5 w-3.5" />}
-              onClick={() => {
-                if (setupInviteUrl) {
-                  navigator.clipboard.writeText(setupInviteUrl);
-                  notify('Setup link copied.', 'success');
-                }
-              }}
-            >
-              Copy Link
-            </Button>
-            <Button size="sm" onClick={() => setSetupInviteUrl(null)}>Done</Button>
-          </div>
-        </div>
       </Modal>
     </div>
   );

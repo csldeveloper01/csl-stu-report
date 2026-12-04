@@ -216,12 +216,19 @@ export function TutorCourseBuilderPage() {
   const qc = useQueryClient();
 
   const [previewMode, setPreviewMode] = useState(false);
+
+  const [courseEditOpen, setCourseEditOpen] = useState(false);
+  const [courseTitle, setCourseTitle] = useState('');
+  const [courseDesc, setCourseDesc] = useState('');
+  const [courseObj, setCourseObj] = useState('');
+
   const [topicModalOpen, setTopicModalOpen] = useState(false);
+  const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
   const [topicTitle, setTopicTitle] = useState('');
   const [topicDesc, setTopicDesc] = useState('');
   const [topicContent, setTopicContent] = useState('');
 
-  const [subtopicModalTopicId, setSubtopicModalTopicId] = useState<string | null>(null);
+  const [subtopicModal, setSubtopicModal] = useState<{ topicId: string; subtopicId?: string } | null>(null);
   const [subTitle, setSubTitle] = useState('');
   const [subContent, setSubContent] = useState('');
 
@@ -230,12 +237,30 @@ export function TutorCourseBuilderPage() {
     queryFn: async () => (await api.get<CourseDetail>(`/tutor/courses/${courseId}/`)).data,
   });
 
-  const addTopicMutation = useMutation({
+  const updateCourseMutation = useMutation({
     mutationFn: async () =>
-      (await api.post(`/tutor/courses/${courseId}/topics/`, { title: topicTitle, description: topicDesc, learning_content: topicContent })).data,
+      (await api.patch(`/tutor/courses/${courseId}/`, { title: courseTitle, description: courseDesc, learning_objectives: courseObj })).data,
     onSuccess: () => {
-      notify('Topic added.', 'success');
+      notify('Course details updated.', 'success');
+      setCourseEditOpen(false);
+      qc.invalidateQueries({ queryKey: ['tutor-course-detail', courseId] });
+      qc.invalidateQueries({ queryKey: ['tutor-courses'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const saveTopicMutation = useMutation({
+    mutationFn: async () => {
+      const payload = { title: topicTitle, description: topicDesc, learning_content: topicContent };
+      if (editingTopicId) {
+        return (await api.patch(`/tutor/courses/${courseId}/topics/${editingTopicId}/`, payload)).data;
+      }
+      return (await api.post(`/tutor/courses/${courseId}/topics/`, payload)).data;
+    },
+    onSuccess: () => {
+      notify(editingTopicId ? 'Topic updated.' : 'Topic added.', 'success');
       setTopicModalOpen(false);
+      setEditingTopicId(null);
       setTopicTitle('');
       setTopicDesc('');
       setTopicContent('');
@@ -259,16 +284,39 @@ export function TutorCourseBuilderPage() {
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
-  const addSubtopicMutation = useMutation({
-    mutationFn: async () =>
-      (await api.post(`/tutor/courses/${courseId}/topics/${subtopicModalTopicId}/subtopics/`, { title: subTitle, content: subContent })).data,
+  const saveSubtopicMutation = useMutation({
+    mutationFn: async () => {
+      if (!subtopicModal) return;
+      const payload = { title: subTitle, content: subContent };
+      if (subtopicModal.subtopicId) {
+        return (await api.patch(`/tutor/courses/${courseId}/topics/${subtopicModal.topicId}/subtopics/${subtopicModal.subtopicId}/`, payload)).data;
+      }
+      return (await api.post(`/tutor/courses/${courseId}/topics/${subtopicModal.topicId}/subtopics/`, payload)).data;
+    },
     onSuccess: () => {
-      notify('Subtopic added.', 'success');
-      setSubtopicModalTopicId(null);
+      notify(subtopicModal?.subtopicId ? 'Subtopic updated.' : 'Subtopic added.', 'success');
+      setSubtopicModal(null);
       setSubTitle('');
       setSubContent('');
       qc.invalidateQueries({ queryKey: ['tutor-course-detail', courseId] });
     },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const deleteSubtopicMutation = useMutation({
+    mutationFn: async ({ topicId, subtopicId }: { topicId: string; subtopicId: string }) =>
+      (await api.delete(`/tutor/courses/${courseId}/topics/${topicId}/subtopics/${subtopicId}/`)).data,
+    onSuccess: () => {
+      notify('Subtopic deleted.', 'success');
+      qc.invalidateQueries({ queryKey: ['tutor-course-detail', courseId] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const reorderSubtopicsMutation = useMutation({
+    mutationFn: async ({ topicId, subtopicIds }: { topicId: string; subtopicIds: string[] }) =>
+      (await api.post(`/tutor/courses/${courseId}/topics/${topicId}/reorder-subtopics/`, { subtopic_ids: subtopicIds })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['tutor-course-detail', courseId] }),
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
@@ -279,6 +327,14 @@ export function TutorCourseBuilderPage() {
     if (swapIdx < 0 || swapIdx >= ids.length) return;
     [ids[idx], ids[swapIdx]] = [ids[swapIdx], ids[idx]];
     reorderTopicsMutation.mutate(ids);
+  };
+
+  const moveSubtopic = (topicId: string, subtopics: Array<{ id: string }>, idx: number, dir: -1 | 1) => {
+    const ids = subtopics.map((s) => s.id);
+    const swapIdx = idx + dir;
+    if (swapIdx < 0 || swapIdx >= ids.length) return;
+    [ids[idx], ids[swapIdx]] = [ids[swapIdx], ids[idx]];
+    reorderSubtopicsMutation.mutate({ topicId, subtopicIds: ids });
   };
 
   if (isLoading) return <LoadingState message="Loading course curriculum..." />;
@@ -300,9 +356,34 @@ export function TutorCourseBuilderPage() {
                 {previewMode ? 'Builder View' : 'Student Preview'}
               </Button>
               {!data.is_locked && (
-                <Button size="sm" onClick={() => setTopicModalOpen(true)} icon={<Plus className="h-4 w-4" />}>
-                  Add Topic
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={<Pencil className="h-4 w-4" />}
+                    onClick={() => {
+                      setCourseTitle(data.title);
+                      setCourseDesc(data.description);
+                      setCourseObj(data.learning_objectives || '');
+                      setCourseEditOpen(true);
+                    }}
+                  >
+                    Edit Course
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setEditingTopicId(null);
+                      setTopicTitle('');
+                      setTopicDesc('');
+                      setTopicContent('');
+                      setTopicModalOpen(true);
+                    }}
+                    icon={<Plus className="h-4 w-4" />}
+                  >
+                    Add Topic
+                  </Button>
+                </>
               )}
             </>
           }
@@ -339,10 +420,33 @@ export function TutorCourseBuilderPage() {
                   {t.description && <CardDescription>{t.description}</CardDescription>}
                 </div>
                 {!data.is_locked && !previewMode && (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button size="sm" variant="ghost" disabled={idx === 0} onClick={() => moveTopic(idx, -1)} icon={<ArrowUp className="h-3.5 w-3.5" />} />
                     <Button size="sm" variant="ghost" disabled={idx === data.topics.length - 1} onClick={() => moveTopic(idx, 1)} icon={<ArrowDown className="h-3.5 w-3.5" />} />
-                    <Button size="sm" variant="outline" onClick={() => setSubtopicModalTopicId(t.id)} icon={<Plus className="h-3.5 w-3.5" />}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Pencil className="h-3.5 w-3.5" />}
+                      onClick={() => {
+                        setEditingTopicId(t.id);
+                        setTopicTitle(t.title);
+                        setTopicDesc(t.description);
+                        setTopicContent(t.learning_content);
+                        setTopicModalOpen(true);
+                      }}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setSubTitle('');
+                        setSubContent('');
+                        setSubtopicModal({ topicId: t.id });
+                      }}
+                      icon={<Plus className="h-3.5 w-3.5" />}
+                    >
                       Subtopic
                     </Button>
                     <Button size="sm" variant="ghost" onClick={() => deleteTopicMutation.mutate(t.id)} icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />} />
@@ -354,11 +458,35 @@ export function TutorCourseBuilderPage() {
                 {t.subtopics.length > 0 && (
                   <div className="space-y-2 pt-2 border-t border-slate-100">
                     {t.subtopics.map((sub, sIdx) => (
-                      <div key={sub.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                        <p className="font-semibold text-slate-900">
-                          {idx + 1}.{sIdx + 1} {sub.title}
-                        </p>
-                        {sub.content && <p className="text-slate-600 mt-1 whitespace-pre-wrap">{sub.content}</p>}
+                      <div key={sub.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-start justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-slate-900">
+                            {idx + 1}.{sIdx + 1} {sub.title}
+                          </p>
+                          {sub.content && <p className="text-slate-600 mt-1 whitespace-pre-wrap">{sub.content}</p>}
+                        </div>
+                        {!data.is_locked && !previewMode && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button size="sm" variant="ghost" disabled={sIdx === 0} onClick={() => moveSubtopic(t.id, t.subtopics, sIdx, -1)} icon={<ArrowUp className="h-3 w-3" />} />
+                            <Button size="sm" variant="ghost" disabled={sIdx === t.subtopics.length - 1} onClick={() => moveSubtopic(t.id, t.subtopics, sIdx, 1)} icon={<ArrowDown className="h-3 w-3" />} />
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={<Pencil className="h-3 w-3" />}
+                              onClick={() => {
+                                setSubTitle(sub.title);
+                                setSubContent(sub.content);
+                                setSubtopicModal({ topicId: t.id, subtopicId: sub.id });
+                              }}
+                            />
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={<Trash2 className="h-3 w-3 text-rose-600" />}
+                              onClick={() => deleteSubtopicMutation.mutate({ topicId: t.id, subtopicId: sub.id })}
+                            />
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -369,11 +497,29 @@ export function TutorCourseBuilderPage() {
         </div>
       )}
 
-      <Modal open={topicModalOpen} onClose={() => setTopicModalOpen(false)} title="Add Course Topic">
+      <Modal open={courseEditOpen} onClose={() => setCourseEditOpen(false)} title="Edit Course Details">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            addTopicMutation.mutate();
+            updateCourseMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <Input label="Course Title" required value={courseTitle} onChange={(e) => setCourseTitle(e.target.value)} />
+          <Textarea label="Description" required rows={3} value={courseDesc} onChange={(e) => setCourseDesc(e.target.value)} />
+          <Textarea label="Learning Objectives" rows={2} value={courseObj} onChange={(e) => setCourseObj(e.target.value)} />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" type="button" onClick={() => setCourseEditOpen(false)}>Cancel</Button>
+            <Button type="submit" loading={updateCourseMutation.isPending}>Save Course</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={topicModalOpen} onClose={() => setTopicModalOpen(false)} title={editingTopicId ? 'Edit Topic' : 'Add Course Topic'}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveTopicMutation.mutate();
           }}
           className="space-y-4"
         >
@@ -382,24 +528,24 @@ export function TutorCourseBuilderPage() {
           <Textarea label="Learning Content / Reference Notes" rows={4} value={topicContent} onChange={(e) => setTopicContent(e.target.value)} />
           <div className="flex justify-end gap-2">
             <Button variant="outline" type="button" onClick={() => setTopicModalOpen(false)}>Cancel</Button>
-            <Button type="submit" loading={addTopicMutation.isPending}>Add Topic</Button>
+            <Button type="submit" loading={saveTopicMutation.isPending}>{editingTopicId ? 'Save Topic' : 'Add Topic'}</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={Boolean(subtopicModalTopicId)} onClose={() => setSubtopicModalTopicId(null)} title="Add Subtopic">
+      <Modal open={Boolean(subtopicModal)} onClose={() => setSubtopicModal(null)} title={subtopicModal?.subtopicId ? 'Edit Subtopic' : 'Add Subtopic'}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            addSubtopicMutation.mutate();
+            saveSubtopicMutation.mutate();
           }}
           className="space-y-4"
         >
           <Input label="Subtopic Title" required value={subTitle} onChange={(e) => setSubTitle(e.target.value)} />
           <Textarea label="Subtopic Content" rows={3} value={subContent} onChange={(e) => setSubContent(e.target.value)} />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" type="button" onClick={() => setSubtopicModalTopicId(null)}>Cancel</Button>
-            <Button type="submit" loading={addSubtopicMutation.isPending}>Add Subtopic</Button>
+            <Button variant="outline" type="button" onClick={() => setSubtopicModal(null)}>Cancel</Button>
+            <Button type="submit" loading={saveSubtopicMutation.isPending}>{subtopicModal?.subtopicId ? 'Save Subtopic' : 'Add Subtopic'}</Button>
           </div>
         </form>
       </Modal>

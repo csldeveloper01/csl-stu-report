@@ -60,15 +60,16 @@ interface ReviewHubResponse {
 }
 
 type ReviewTarget =
-  | { kind: 'coding'; id: string; title: string; approveValue: 'VERIFIED' }
-  | { kind: 'topic'; id: string; title: string; approveValue: 'COMPLETED' }
-  | { kind: 'project'; id: string; title: string; approveValue: 'APPROVED' };
+  | { kind: 'coding'; id: string; title: string }
+  | { kind: 'topic'; id: string; title: string }
+  | { kind: 'project'; id: string; title: string };
 
 export function TutorReviewsPage() {
   const { user } = useAuth();
   const { notify } = useToast();
   const qc = useQueryClient();
   const [tab, setTab] = useState<'coding' | 'topics' | 'projects'>('coding');
+  const [lockingId, setLockingId] = useState<string | null>(null);
   const [decisionTarget, setDecisionTarget] = useState<{ target: ReviewTarget; decision: string } | null>(null);
   const [feedback, setFeedback] = useState('');
 
@@ -77,22 +78,44 @@ export function TutorReviewsPage() {
     queryFn: async () => (await api.get<ReviewHubResponse>('/tutor/reviews/')).data,
   });
 
-  const lockMutation = useMutation({
-    mutationFn: async ({ kind, id }: { kind: 'coding' | 'topic' | 'project'; id: string }) => {
-      const path =
-        kind === 'coding'
-          ? `/tutor/coding/submissions/${id}/acquire-lock/`
-          : kind === 'topic'
-            ? `/tutor/courses/approvals/${id}/acquire-lock/`
-            : `/tutor/projects/submissions/${id}/acquire-lock/`;
-      return (await api.post(path)).data;
-    },
-    onSuccess: () => {
-      notify('Review lock acquired.', 'success');
+  const startReview = async (target: ReviewTarget, decision: string) => {
+    setLockingId(target.id);
+    try {
+      const lockPath =
+        target.kind === 'coding'
+          ? `/tutor/coding/submissions/${target.id}/acquire-lock/`
+          : target.kind === 'topic'
+            ? `/tutor/courses/approvals/${target.id}/acquire-lock/`
+            : `/tutor/projects/submissions/${target.id}/acquire-lock/`;
+      await api.post(lockPath);
+      setFeedback('');
+      setDecisionTarget({ target, decision });
       qc.invalidateQueries({ queryKey: ['tutor-reviews-hub'] });
-    },
-    onError: (err) => notify(extractApiError(err), 'error'),
-  });
+    } catch (err) {
+      notify(extractApiError(err), 'error');
+    } finally {
+      setLockingId(null);
+    }
+  };
+
+  const cancelReview = async () => {
+    const t = decisionTarget?.target;
+    setDecisionTarget(null);
+    if (t) {
+      try {
+        const releasePath =
+          t.kind === 'coding'
+            ? `/tutor/coding/submissions/${t.id}/release-lock/`
+            : t.kind === 'topic'
+              ? `/tutor/courses/approvals/${t.id}/release-lock/`
+              : `/tutor/projects/submissions/${t.id}/release-lock/`;
+        await api.post(releasePath);
+        qc.invalidateQueries({ queryKey: ['tutor-reviews-hub'] });
+      } catch {
+        // Ignore release errors on cancel
+      }
+    }
+  };
 
   const reviewMutation = useMutation({
     mutationFn: async () => {
@@ -126,7 +149,7 @@ export function TutorReviewsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Review Queue"
-        description="Verify daily coding submissions, approve course topic completions, and review project attempts with concurrent lock protection."
+        description="Verify daily coding submissions, approve course topic completions, and review project attempts with atomic review locking."
       />
 
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
@@ -148,6 +171,7 @@ export function TutorReviewsPage() {
           <div className="space-y-3">
             {data.coding.map((c) => {
               const lockedByOther = Boolean(c.locked_by && c.locked_by !== user?.id);
+              const busyRow = lockingId === c.id;
               return (
                 <Card key={c.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-1">
@@ -169,18 +193,11 @@ export function TutorReviewsPage() {
                     </a>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {!c.locked_by && (
-                      <Button size="sm" variant="outline" onClick={() => lockMutation.mutate({ kind: 'coding', id: c.id })} icon={<Lock className="h-3.5 w-3.5" />}>
-                        Lock
-                      </Button>
-                    )}
                     <Button
                       size="sm"
                       disabled={lockedByOther}
-                      onClick={() => {
-                        setFeedback('');
-                        setDecisionTarget({ target: { kind: 'coding', id: c.id, title: `${c.student_name} — ${c.platform} #${c.slot_number}`, approveValue: 'VERIFIED' }, decision: 'VERIFIED' });
-                      }}
+                      loading={busyRow}
+                      onClick={() => startReview({ kind: 'coding', id: c.id, title: `${c.student_name} — ${c.platform} #${c.slot_number}` }, 'VERIFIED')}
                       icon={<CheckCircle2 className="h-3.5 w-3.5" />}
                     >
                       Verify
@@ -189,10 +206,8 @@ export function TutorReviewsPage() {
                       size="sm"
                       variant="outline"
                       disabled={lockedByOther}
-                      onClick={() => {
-                        setFeedback('');
-                        setDecisionTarget({ target: { kind: 'coding', id: c.id, title: `${c.student_name} — ${c.platform} #${c.slot_number}`, approveValue: 'VERIFIED' }, decision: 'CHANGES_REQUESTED' });
-                      }}
+                      loading={busyRow}
+                      onClick={() => startReview({ kind: 'coding', id: c.id, title: `${c.student_name} — ${c.platform} #${c.slot_number}` }, 'CHANGES_REQUESTED')}
                       icon={<MessageSquareWarning className="h-3.5 w-3.5" />}
                     >
                       Request Changes
@@ -212,6 +227,7 @@ export function TutorReviewsPage() {
           <div className="space-y-3">
             {data.topics.map((t) => {
               const lockedByOther = Boolean(t.locked_by && t.locked_by !== user?.id);
+              const busyRow = lockingId === t.id;
               return (
                 <Card key={t.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-1">
@@ -231,18 +247,11 @@ export function TutorReviewsPage() {
                     {t.student_notes && <p className="text-xs text-slate-500">Student notes: {t.student_notes}</p>}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {!t.locked_by && (
-                      <Button size="sm" variant="outline" onClick={() => lockMutation.mutate({ kind: 'topic', id: t.id })} icon={<Lock className="h-3.5 w-3.5" />}>
-                        Lock
-                      </Button>
-                    )}
                     <Button
                       size="sm"
                       disabled={lockedByOther}
-                      onClick={() => {
-                        setFeedback('');
-                        setDecisionTarget({ target: { kind: 'topic', id: t.id, title: `${t.student_name} — ${t.topic_title}`, approveValue: 'COMPLETED' }, decision: 'COMPLETED' });
-                      }}
+                      loading={busyRow}
+                      onClick={() => startReview({ kind: 'topic', id: t.id, title: `${t.student_name} — ${t.topic_title}` }, 'COMPLETED')}
                     >
                       Approve
                     </Button>
@@ -250,10 +259,8 @@ export function TutorReviewsPage() {
                       size="sm"
                       variant="outline"
                       disabled={lockedByOther}
-                      onClick={() => {
-                        setFeedback('');
-                        setDecisionTarget({ target: { kind: 'topic', id: t.id, title: `${t.student_name} — ${t.topic_title}`, approveValue: 'COMPLETED' }, decision: 'CHANGES_REQUESTED' });
-                      }}
+                      loading={busyRow}
+                      onClick={() => startReview({ kind: 'topic', id: t.id, title: `${t.student_name} — ${t.topic_title}` }, 'CHANGES_REQUESTED')}
                     >
                       Request Changes
                     </Button>
@@ -274,6 +281,7 @@ export function TutorReviewsPage() {
               const latest = p.submissions[0];
               if (!latest) return null;
               const lockedByOther = Boolean(latest.locked_by && latest.locked_by !== user?.id);
+              const busyRow = lockingId === latest.id;
               return (
                 <Card key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-1">
@@ -301,18 +309,11 @@ export function TutorReviewsPage() {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {!latest.locked_by && (
-                      <Button size="sm" variant="outline" onClick={() => lockMutation.mutate({ kind: 'project', id: latest.id })} icon={<Lock className="h-3.5 w-3.5" />}>
-                        Start Review
-                      </Button>
-                    )}
                     <Button
                       size="sm"
                       disabled={lockedByOther}
-                      onClick={() => {
-                        setFeedback('');
-                        setDecisionTarget({ target: { kind: 'project', id: latest.id, title: `${p.project_title} — ${p.student_name}`, approveValue: 'APPROVED' }, decision: 'APPROVED' });
-                      }}
+                      loading={busyRow}
+                      onClick={() => startReview({ kind: 'project', id: latest.id, title: `${p.project_title} — ${p.student_name}` }, 'APPROVED')}
                     >
                       Approve
                     </Button>
@@ -320,10 +321,8 @@ export function TutorReviewsPage() {
                       size="sm"
                       variant="outline"
                       disabled={lockedByOther}
-                      onClick={() => {
-                        setFeedback('');
-                        setDecisionTarget({ target: { kind: 'project', id: latest.id, title: `${p.project_title} — ${p.student_name}`, approveValue: 'APPROVED' }, decision: 'CHANGES_REQUESTED' });
-                      }}
+                      loading={busyRow}
+                      onClick={() => startReview({ kind: 'project', id: latest.id, title: `${p.project_title} — ${p.student_name}` }, 'CHANGES_REQUESTED')}
                     >
                       Request Changes
                     </Button>
@@ -337,9 +336,9 @@ export function TutorReviewsPage() {
 
       <Modal
         open={Boolean(decisionTarget)}
-        onClose={() => setDecisionTarget(null)}
+        onClose={cancelReview}
         title={decisionTarget?.decision === 'CHANGES_REQUESTED' ? 'Request Changes' : 'Confirm Approval'}
-        description={decisionTarget?.target.title}
+        description={decisionTarget ? `${decisionTarget.target.title} (Review lock held)` : undefined}
       >
         <form
           onSubmit={(e) => {
@@ -357,7 +356,7 @@ export function TutorReviewsPage() {
             onChange={(e) => setFeedback(e.target.value)}
           />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" type="button" onClick={() => setDecisionTarget(null)}>Cancel</Button>
+            <Button variant="outline" type="button" onClick={cancelReview}>Cancel</Button>
             <Button type="submit" loading={reviewMutation.isPending}>
               {decisionTarget?.decision === 'CHANGES_REQUESTED' ? 'Send Change Request' : 'Confirm'}
             </Button>

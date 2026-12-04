@@ -79,7 +79,8 @@ class CodingTrackerTests(BasePlatformTestMixin, APITestCase):
             )
             self.assertEqual(dup.status_code, status.HTTP_400_BAD_REQUEST)
 
-            # Tutor requests changes
+            # Tutor acquires lock then requests changes
+            self.assertEqual(t1_client.post(f"/api/tutor/coding/submissions/{sub_id}/acquire-lock/").status_code, status.HTTP_200_OK)
             chg = t1_client.post(
                 f"/api/tutor/coding/submissions/{sub_id}/review/",
                 {"decision": "CHANGES_REQUESTED", "feedback": "Provide direct submission link"},

@@ -9,6 +9,22 @@ from apps.organisations.models import Batch
 from apps.students.models import StudentProfile
 
 
+class CodingTargetPolicy(models.Model):
+    """Dated platform-wide daily coding target configuration preserving historical targets."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    effective_from = models.DateField(unique=True, db_index=True)
+    required_leetcode = models.PositiveSmallIntegerField(default=settings.CODING_DAILY_LEETCODE_TARGET)
+    required_hackerrank = models.PositiveSmallIntegerField(default=settings.CODING_DAILY_HACKERRANK_TARGET)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="coding_target_policies"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-effective_from"]
+
+
 class BatchWorkingSchedule(models.Model):
     """Weekend working-day configuration for a batch effective from a given date."""
 

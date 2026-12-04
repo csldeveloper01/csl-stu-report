@@ -1,3 +1,5 @@
+import logging
+
 from django.conf import settings
 from django.core.mail import send_mail
 from django.db import transaction
@@ -17,7 +19,10 @@ from apps.accounts.serializers import (
     PasswordSetupConfirmSerializer,
     UserContextSerializer,
 )
+from apps.accounts.utils import blacklist_user_refresh_tokens
 from apps.audit.services import log_audit
+
+logger = logging.getLogger(__name__)
 
 
 def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
@@ -173,6 +178,7 @@ class ChangePasswordView(APIView):
             user.set_password(serializer.validated_data["new_password"])
             user.must_change_password = False
             user.save(update_fields=["password", "must_change_password", "updated_at"])
+            blacklist_user_refresh_tokens(user)
             log_audit(
                 actor=user,
                 action="USER_PASSWORD_CHANGED",
@@ -200,6 +206,7 @@ class PasswordSetupConfirmView(APIView):
             user.save(update_fields=["password", "must_change_password", "updated_at"])
             token_obj.used_at = timezone.now()
             token_obj.save(update_fields=["used_at"])
+            blacklist_user_refresh_tokens(user)
             log_audit(
                 actor=user,
                 action="USER_PASSWORD_SETUP_COMPLETED",
@@ -225,23 +232,29 @@ class PasswordResetRequestView(APIView):
             _, _, setup_url = PasswordSetupToken.issue_for_user(
                 user, purpose=PasswordSetupToken.Purpose.RESET, valid_hours=2
             )
-            send_mail(
-                subject="CSL Platform — Password Reset Request",
-                message=(
-                    f"Hello {user.full_name},\n\n"
-                    f"Use the secure one-time link below to reset your CSL Platform password (valid for 2 hours):\n"
-                    f"{setup_url}\n\n"
-                    "If you did not request this, you can safely ignore this email."
-                ),
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[user.email],
-                fail_silently=True,
-            )
+            delivered = True
+            try:
+                send_mail(
+                    subject="CSL Platform — Password Reset Request",
+                    message=(
+                        f"Hello {user.full_name},\n\n"
+                        f"Use the secure one-time link below to reset your CSL Platform password (valid for 2 hours):\n"
+                        f"{setup_url}\n\n"
+                        "If you did not request this, you can safely ignore this email."
+                    ),
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    recipient_list=[user.email],
+                    fail_silently=False,
+                )
+            except Exception:
+                delivered = False
+                logger.exception("Failed to deliver self-service password reset email to user_id=%s", user.id)
             log_audit(
                 actor=user,
                 action="USER_PASSWORD_RESET_REQUESTED",
                 target_type="User",
                 target_id=user.id,
+                after_data={"email_delivered": delivered},
                 request=request,
             )
         return Response(
