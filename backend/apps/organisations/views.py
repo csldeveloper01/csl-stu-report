@@ -1,16 +1,20 @@
 from django.conf import settings
 from django.core.mail import send_mail
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from apps.accounts.models import User
+from apps.accounts.models import InvitationOutbox, User
 from apps.accounts.permissions import IsSuperuserRole
-from apps.accounts.utils import blacklist_user_refresh_tokens, issue_password_reset_invitation
+from apps.accounts.utils import (
+    blacklist_user_refresh_tokens,
+    issue_password_reset_invitation,
+    resend_user_invitation,
+)
 from apps.audit.services import log_audit
 from apps.organisations.models import Batch, College, CollegeAdminProfile, Department, TutorBatchAssignment
 from apps.organisations.serializers import (
@@ -334,7 +338,17 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
     ordering_fields = ["created_at", "user__full_name"]
 
     def get_queryset(self):
-        return CollegeAdminProfile.objects.select_related("user", "college").order_by("-created_at")
+        return (
+            CollegeAdminProfile.objects.select_related("user", "college")
+            .prefetch_related(
+                Prefetch("user__invitation_outbox_entries", queryset=InvitationOutbox.objects.order_by("-created_at"))
+            )
+            .order_by("-created_at")
+        )
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        return super().create(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         profile = serializer.save()
@@ -405,3 +419,16 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
         return Response({"detail": "Password reset invitation email sent."})
+
+    @action(detail=True, methods=["post"], url_path="resend-invitation")
+    def resend_invitation(self, request, pk=None):
+        profile = self.get_object()
+        outbox = resend_user_invitation(
+            profile.user,
+            subject="CSL Platform — College Admin Account Invitation",
+            body_prefix=f"Hello {profile.user.full_name},\n\nYour College Admin account for {profile.college.name} has been created.",
+            request=request,
+            college_id=profile.college_id,
+        )
+        profile.user._latest_outbox = outbox
+        return Response(CollegeAdminAccountSerializer(profile).data, status=status.HTTP_202_ACCEPTED)

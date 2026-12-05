@@ -7,10 +7,12 @@ from zoneinfo import ZoneInfo
 
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from apps.accounts.models import User
+from apps.accounts.utils import process_pending_invitation_outbox
 from apps.audit.models import AuditLog
 from apps.students.models import StudentProfile
 
@@ -76,6 +78,7 @@ class EndToEndAndPerformanceTests(APITestCase):
         self.assertEqual(conf.status_code, 200)
         self.assertEqual(conf.data["job"]["created_count"], 2)
         self.assertNotIn("setup_invitations", conf.data)
+        process_pending_invitation_outbox(limit=20, force=True)
 
         # Complete password setup for Priya from emailed invitation link
         q = _extract_setup_query_from_outbox("priya@csl.local")
@@ -95,6 +98,7 @@ class EndToEndAndPerformanceTests(APITestCase):
         t1 = su_client.post("/api/admin/tutors/", {"email": "t1@csl.local", "full_name": "Tutor A"}, format="json")
         t2 = su_client.post("/api/admin/tutors/", {"email": "t2@csl.local", "full_name": "Tutor B"}, format="json")
         self.assertNotIn("setup_url", t1.data)
+        process_pending_invitation_outbox(limit=20, force=True)
         for email, pw in [("t1@csl.local", "TutorAPass!123"), ("t2@csl.local", "TutorBPass!123")]:
             tq = _extract_setup_query_from_outbox(email)
             APIClient().post(
@@ -116,6 +120,7 @@ class EndToEndAndPerformanceTests(APITestCase):
             format="json",
         )
         self.assertNotIn("setup_url", ca.data)
+        process_pending_invitation_outbox(limit=20, force=True)
         caq = _extract_setup_query_from_outbox("ca@csl.local")
         APIClient().post(
             "/api/auth/setup-password/",

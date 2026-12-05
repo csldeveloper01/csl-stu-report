@@ -329,7 +329,7 @@ class TutorCodingAcquireLockView(APIView):
     def post(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
         submission = get_object_or_404(
-            CodingSubmission.objects.select_for_update().select_related("locked_by"),
+            CodingSubmission.objects.select_for_update(),
             id=pk,
             batch_id__in=batch_ids,
         )
@@ -390,7 +390,7 @@ class TutorCodingReviewView(APIView):
     def post(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
         submission = get_object_or_404(
-            CodingSubmission.objects.select_for_update().select_related("batch__department", "locked_by"),
+            CodingSubmission.objects.select_for_update().select_related("batch__department"),
             id=pk,
             batch_id__in=batch_ids,
         )

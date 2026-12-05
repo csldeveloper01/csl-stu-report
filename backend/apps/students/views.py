@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
@@ -7,9 +7,14 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.models import InvitationOutbox
 from apps.accounts.permissions import IsStudentRole, IsSuperuserRole
 from apps.accounts.serializers import UserContextSerializer
-from apps.accounts.utils import blacklist_user_refresh_tokens, issue_password_reset_invitation
+from apps.accounts.utils import (
+    blacklist_user_refresh_tokens,
+    issue_password_reset_invitation,
+    resend_user_invitation,
+)
 from apps.audit.services import log_audit
 from apps.coding.models import CodingSubmission
 from apps.coding.services import get_batch_local_today, get_student_day_detail, get_student_lifetime_coding_stats
@@ -30,9 +35,17 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
     ordering_fields = ["registration_number", "created_at", "user__full_name"]
 
     def get_queryset(self):
-        return StudentProfile.objects.select_related(
-            "user", "batch__department__college"
-        ).order_by("-created_at")
+        return (
+            StudentProfile.objects.select_related("user", "batch__department__college")
+            .prefetch_related(
+                Prefetch("user__invitation_outbox_entries", queryset=InvitationOutbox.objects.order_by("-created_at"))
+            )
+            .order_by("-created_at")
+        )
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        return super().create(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         student = serializer.save()
@@ -124,6 +137,20 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
         return Response({"detail": "Password reset invitation email sent."})
+
+    @action(detail=True, methods=["post"], url_path="resend-invitation")
+    def resend_invitation(self, request, pk=None):
+        student = self.get_object()
+        outbox = resend_user_invitation(
+            student.user,
+            subject="CSL Platform — Student Account Setup",
+            body_prefix=f"Hello {student.user.full_name},\n\nYour CSL student account ({student.registration_number}) for batch {student.batch.name} is ready.",
+            request=request,
+            college_id=student.batch.department.college_id,
+            batch_id=student.batch_id,
+        )
+        student.user._latest_outbox = outbox
+        return Response(StudentAdminSerializer(student).data, status=status.HTTP_202_ACCEPTED)
 
     @action(detail=True, methods=["post"], url_path="correct-batch")
     @transaction.atomic

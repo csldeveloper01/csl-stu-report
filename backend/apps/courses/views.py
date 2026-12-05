@@ -339,7 +339,7 @@ class TutorTopicAcquireLockView(APIView):
     def post(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
         progress = get_object_or_404(
-            StudentTopicProgress.objects.select_for_update().select_related("locked_by"),
+            StudentTopicProgress.objects.select_for_update(),
             id=pk,
             assignment__batch_id__in=batch_ids,
         )
@@ -393,7 +393,7 @@ class TutorTopicApprovalReviewView(APIView):
         batch_ids = get_tutor_active_batch_ids(request.user)
         progress = get_object_or_404(
             StudentTopicProgress.objects.select_for_update().select_related(
-                "assignment__batch__department", "topic", "locked_by"
+                "assignment__batch__department", "topic"
             ),
             id=pk,
             assignment__batch_id__in=batch_ids,

@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
@@ -8,9 +8,13 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.models import User
+from apps.accounts.models import InvitationOutbox, User
 from apps.accounts.permissions import IsSuperuserRole, IsTutorRole
-from apps.accounts.utils import blacklist_user_refresh_tokens, issue_password_reset_invitation
+from apps.accounts.utils import (
+    blacklist_user_refresh_tokens,
+    issue_password_reset_invitation,
+    resend_user_invitation,
+)
 from apps.audit.services import log_audit
 from apps.coding.models import CodingSubmission
 from apps.coding.serializers import CodingSubmissionSerializer
@@ -39,9 +43,16 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return (
             User.objects.filter(role=User.Role.TUTOR)
-            .prefetch_related("tutor_batch_assignments__batch__department__college")
+            .prefetch_related(
+                "tutor_batch_assignments__batch__department__college",
+                Prefetch("invitation_outbox_entries", queryset=InvitationOutbox.objects.order_by("-created_at")),
+            )
             .order_by("-created_at")
         )
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        return super().create(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         tutor = serializer.save()
@@ -107,6 +118,18 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
         return Response({"detail": "Password reset invitation email sent."})
+
+    @action(detail=True, methods=["post"], url_path="resend-invitation")
+    def resend_invitation(self, request, pk=None):
+        tutor = self.get_object()
+        outbox = resend_user_invitation(
+            tutor,
+            subject="CSL Platform — Tutor Account Invitation",
+            body_prefix=f"Hello {tutor.full_name},\n\nYour CSL Tutor account has been created.",
+            request=request,
+        )
+        tutor._latest_outbox = outbox
+        return Response(TutorAdminSerializer(tutor).data, status=status.HTTP_202_ACCEPTED)
 
     @action(detail=True, methods=["post"], url_path="assign-batches")
     @transaction.atomic

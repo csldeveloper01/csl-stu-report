@@ -185,20 +185,22 @@ class AuditRegressionTests(BasePlatformTestMixin, APITestCase):
     def test_no_token_leak_email_failure_and_refresh_invalidation(self):
         su_client = self.auth_client("super@csl.local")
 
-        # 1. Student creation never exposes setup_url or tokens
-        s_resp = su_client.post(
-            "/api/admin/students/",
-            {
-                "full_name": "No Leak Student",
-                "email": "noleak@csl.local",
-                "registration_number": "ALPHA26999",
-                "batch": str(self.batch1.id),
-            },
-            format="json",
-        )
+        # 1. Student creation never exposes setup_url or tokens and queues invitation in outbox
+        with self.captureOnCommitCallbacks(execute=False):
+            s_resp = su_client.post(
+                "/api/admin/students/",
+                {
+                    "full_name": "No Leak Student",
+                    "email": "noleak@csl.local",
+                    "registration_number": "ALPHA26999",
+                    "batch": str(self.batch1.id),
+                },
+                format="json",
+            )
         self.assertEqual(s_resp.status_code, 201)
         self.assertNotIn("setup_url", s_resp.data)
-        self.assertTrue(s_resp.data["invitation_email_sent"])
+        self.assertEqual(s_resp.data["invitation_delivery_status"], "PENDING")
+        self.assertIsNone(s_resp.data["invitation_email_sent"])
 
         # 2. Email delivery failure is reported explicitly on reset-password (502), never masked as 200
         with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP down")):

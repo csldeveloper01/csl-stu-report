@@ -123,3 +123,52 @@ class PasswordSetupToken(models.Model):
         )
         setup_url = f"{settings.FRONTEND_BASE_URL}/setup-password?uid={user.id}&token={raw_token}"
         return obj, raw_token, setup_url
+
+
+class InvitationOutbox(models.Model):
+    """Durable PostgreSQL-backed outbox for non-blocking account invitation email delivery."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        PROCESSING = "PROCESSING", "Processing"
+        SENT = "SENT", "Sent"
+        FAILED = "FAILED", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="invitation_outbox_entries")
+    token = models.ForeignKey(
+        PasswordSetupToken,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="outbox_entries",
+    )
+    purpose = models.CharField(
+        max_length=10,
+        choices=PasswordSetupToken.Purpose.choices,
+        default=PasswordSetupToken.Purpose.SETUP,
+    )
+    subject = models.CharField(max_length=255)
+    body_prefix = models.TextField()
+    valid_hours = models.PositiveSmallIntegerField(default=48)
+
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    max_attempts = models.PositiveSmallIntegerField(default=5)
+    next_retry_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    locked_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=255, blank=True, default="")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["status", "next_retry_at", "created_at"]),
+            models.Index(fields=["user", "created_at"]),
+        ]
+
+    def __str__(self):
+        return f"InvitationOutbox({self.user_id}, {self.purpose}, {self.status})"

@@ -258,4 +258,75 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     expect(screen.getByRole('link', { name: /import history/i })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /reviews/i })).not.toBeInTheDocument();
   });
+
+  it('displays tutor invitation delivery status and triggers resend-invitation without duplicate creation', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(apiClient, 'refreshAccessToken').mockResolvedValue('mock-token');
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/auth/me/') {
+        return {
+          data: {
+            id: 'su1',
+            email: 'root@csl.local',
+            full_name: 'Root Admin',
+            role: 'SUPERUSER',
+            is_active: true,
+            must_change_password: false,
+            created_at: '2026-12-01T00:00:00Z',
+            organisational_context: {},
+          },
+        };
+      }
+      if (url === '/organisations/batches/') {
+        return { data: { count: 0, next: null, previous: null, results: [] } };
+      }
+      if (url === '/admin/tutors/') {
+        return {
+          data: {
+            count: 1,
+            next: null,
+            previous: null,
+            results: [
+              {
+                id: 'tut-1',
+                email: 'failed.tutor@csl.local',
+                full_name: 'Failed Invite Tutor',
+                is_active: true,
+                must_change_password: true,
+                assigned_batches: [],
+                invitation_email_sent: false,
+                invitation_delivery_status: 'FAILED',
+                invitation_last_error: 'TimeoutError: SMTP timed out',
+                created_at: '2026-12-05T00:00:00Z',
+              },
+            ],
+          },
+        };
+      }
+      return { data: {} };
+    });
+
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: {
+        id: 'tut-1',
+        email: 'failed.tutor@csl.local',
+        full_name: 'Failed Invite Tutor',
+        is_active: true,
+        must_change_password: true,
+        assigned_batches: [],
+        invitation_email_sent: null,
+        invitation_delivery_status: 'PENDING',
+        created_at: '2026-12-05T00:00:00Z',
+      },
+    });
+
+    window.history.pushState({}, '', '/admin/tutors');
+    render(<App />);
+
+    expect(await screen.findByText('Failed Invite Tutor')).toBeInTheDocument();
+    expect(screen.getByText('Invite Failed')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /resend invite/i }));
+    await waitFor(() => expect(postSpy).toHaveBeenCalledWith('/admin/tutors/tut-1/resend-invitation/'));
+  });
 });

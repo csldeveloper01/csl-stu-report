@@ -6,6 +6,10 @@ const STATUS_STYLES: Record<string, string> = {
   CREATED: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   VALID: 'bg-emerald-50 text-emerald-800 border-emerald-200',
 
+  SENT: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  PENDING: 'bg-amber-50 text-amber-800 border-amber-200',
+  PROCESSING: 'bg-sky-50 text-sky-800 border-sky-200',
+
   PENDING_REVIEW: 'bg-amber-50 text-amber-800 border-amber-200',
   PENDING_APPROVAL: 'bg-amber-50 text-amber-800 border-amber-200',
   UNDER_REVIEW: 'bg-sky-50 text-sky-800 border-sky-200',
@@ -38,6 +42,34 @@ export function StatusBadge({ status, label }: { status: string; label?: string 
   return (
     <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${cls}`}>
       {display}
+    </span>
+  );
+}
+
+export function InvitationStatusBadge({
+  status,
+  mustChangePassword,
+  error,
+}: {
+  status?: 'PENDING' | 'PROCESSING' | 'SENT' | 'FAILED' | null;
+  mustChangePassword: boolean;
+  error?: string | null;
+}) {
+  if (!mustChangePassword) {
+    return <StatusBadge status="ACTIVE" label="Password Set" />;
+  }
+  if (!status) {
+    return <StatusBadge status="PENDING" label="Setup Pending" />;
+  }
+  const labelMap: Record<string, string> = {
+    PENDING: 'Invite Pending',
+    PROCESSING: 'Sending Invite',
+    SENT: 'Invite Sent',
+    FAILED: 'Invite Failed',
+  };
+  return (
+    <span title={error || undefined}>
+      <StatusBadge status={status} label={labelMap[status] || status} />
     </span>
   );
 }

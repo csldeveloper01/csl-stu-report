@@ -14,7 +14,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import User
 from apps.accounts.permissions import IsSuperuserRole
-from apps.accounts.utils import issue_password_setup_invitation
+from apps.accounts.utils import enqueue_password_setup_invitation
 from apps.audit.services import log_audit
 from apps.imports.models import ImportJob, ImportRow
 from apps.imports.serializers import ImportJobSerializer, ImportRowSerializer, ImportValidateRequestSerializer
@@ -217,7 +217,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
     """Atomically claim ImportJob and execute row persistence idempotently without leaking tokens."""
     with transaction.atomic():
         job = get_object_or_404(
-            ImportJob.objects.select_for_update().select_related("college", "department", "batch"),
+            ImportJob.objects.select_for_update(),
             id=job_id,
         )
         if job.status == ImportJob.Status.PROCESSING and not allow_retry:
@@ -272,7 +272,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
     created_count = 0
     failed_count = 0
     skipped_count = 0
-    newly_created_users: list[tuple[User, str]] = []
+    email_queued = 0
     email_sent = 0
     email_failed = 0
 
@@ -303,12 +303,20 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                         batch=target_batch,
                         registration_number=row.registration_number,
                     )
+                    enqueue_password_setup_invitation(
+                        user,
+                        subject="CSL Platform — Student Account Invitation",
+                        body_prefix=(
+                            f"Hello {user.full_name},\n\n"
+                            f"Your CSL student account ({student.registration_number}) for batch {target_batch.name} is ready."
+                        ),
+                    )
                     row.status = ImportRow.Status.CREATED
                     row.created_student = student
                     row.error_message = ""
                     row.save(update_fields=["status", "created_student", "error_message"])
                     created_count += 1
-                    newly_created_users.append((user, student.registration_number))
+                    email_queued += 1
             except IntegrityError:
                 row.status = ImportRow.Status.FAILED
                 row.error_message = "Duplicate email or registration number conflict at persistence."
@@ -319,17 +327,6 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                 row.error_message = str(exc)[:300]
                 row.save(update_fields=["status", "error_message"])
                 failed_count += 1
-
-        for user, reg_no in newly_created_users:
-            ok = issue_password_setup_invitation(
-                user,
-                subject="CSL Platform — Student Account Invitation",
-                body_prefix=f"Hello {user.full_name},\n\nYour CSL student account ({reg_no}) for batch {target_batch.name} is ready.",
-            )
-            if ok:
-                email_sent += 1
-            else:
-                email_failed += 1
     except Exception:
         job.created_count = job.rows.filter(status=ImportRow.Status.CREATED).count()
         job.failed_count = job.rows.filter(status=ImportRow.Status.FAILED).count()
@@ -361,8 +358,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
             "created_count": created_count,
             "failed_count": failed_count,
             "skipped_count": skipped_count,
-            "email_sent": email_sent,
-            "email_failed": email_failed,
+            "email_queued": email_queued,
         },
         request=request,
     )
@@ -370,7 +366,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
     return Response(
         {
             "job": ImportJobSerializer(job).data,
-            "email_delivery": {"sent": email_sent, "failed": email_failed},
+            "email_delivery": {"queued": email_queued, "sent": email_sent, "failed": email_failed},
             "rows": ImportRowSerializer(job.rows.all()[:500], many=True).data,
         }
     )

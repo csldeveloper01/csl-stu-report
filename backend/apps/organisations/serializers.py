@@ -2,7 +2,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.accounts.models import User
-from apps.accounts.utils import issue_password_setup_invitation
+from apps.accounts.utils import enqueue_password_setup_invitation, extract_latest_invitation_meta
 from apps.organisations.models import Batch, College, CollegeAdminProfile, Department, TutorBatchAssignment
 
 
@@ -134,6 +134,9 @@ class CollegeAdminAccountSerializer(serializers.ModelSerializer):
     college_name = serializers.CharField(source="college.name", read_only=True)
     college_code = serializers.CharField(source="college.code", read_only=True)
     invitation_email_sent = serializers.SerializerMethodField()
+    invitation_delivery_status = serializers.SerializerMethodField()
+    invitation_last_error = serializers.SerializerMethodField()
+    invitation_sent_at = serializers.SerializerMethodField()
 
     class Meta:
         model = CollegeAdminProfile
@@ -148,13 +151,25 @@ class CollegeAdminAccountSerializer(serializers.ModelSerializer):
             "college_name",
             "college_code",
             "invitation_email_sent",
+            "invitation_delivery_status",
+            "invitation_last_error",
+            "invitation_sent_at",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "user_id", "must_change_password", "created_at", "updated_at"]
 
     def get_invitation_email_sent(self, obj):
-        return getattr(obj, "_invitation_email_sent", None)
+        return extract_latest_invitation_meta(obj.user)["invitation_email_sent"]
+
+    def get_invitation_delivery_status(self, obj):
+        return extract_latest_invitation_meta(obj.user)["invitation_delivery_status"]
+
+    def get_invitation_last_error(self, obj):
+        return extract_latest_invitation_meta(obj.user)["invitation_last_error"]
+
+    def get_invitation_sent_at(self, obj):
+        return extract_latest_invitation_meta(obj.user)["invitation_sent_at"]
 
     def validate_email(self, value):
         normalized = value.strip().lower()
@@ -177,7 +192,7 @@ class CollegeAdminAccountSerializer(serializers.ModelSerializer):
             must_change_password=True,
         )
         profile = CollegeAdminProfile.objects.create(user=user, college=college)
-        profile._invitation_email_sent = issue_password_setup_invitation(
+        user._latest_outbox = enqueue_password_setup_invitation(
             user,
             subject="CSL Platform — College Admin Account Invitation",
             body_prefix=f"Hello {user.full_name},\n\nYour College Admin account for {college.name} has been created.",

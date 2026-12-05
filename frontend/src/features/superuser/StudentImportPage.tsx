@@ -75,7 +75,7 @@ export function StudentImportPage() {
     invalid_rows: number;
     duplicate_rows: number;
   } | null>(null);
-  const [emailDelivery, setEmailDelivery] = useState<{ sent: number; failed: number } | null>(null);
+  const [emailDelivery, setEmailDelivery] = useState<{ queued?: number; sent: number; failed: number } | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
 
   const collegesQuery = useQuery({
@@ -173,7 +173,7 @@ export function StudentImportPage() {
     try {
       const res = await api.post<{
         job: ImportJob;
-        email_delivery: { sent: number; failed: number };
+        email_delivery: { queued?: number; sent: number; failed: number };
         rows: ImportRow[];
       }>(`/admin/imports/${activeJob.id}/confirm/`);
       setActiveJob(res.data.job);
@@ -185,6 +185,8 @@ export function StudentImportPage() {
           `Import finished (${res.data.job.created_count} created), but ${res.data.email_delivery.failed} setup email(s) failed to send.`,
           'error'
         );
+      } else if ((res.data.email_delivery?.queued || 0) > 0) {
+        notify(`Import finished: ${res.data.job.created_count} students created; invitations queued in outbox.`, 'success');
       } else {
         notify(`Import finished: ${res.data.job.created_count} students created.`, 'success');
       }
@@ -475,7 +477,9 @@ export function StudentImportPage() {
                   </p>
                   {emailDelivery && (
                     <p className="text-xs text-slate-600">
-                      Setup Invitation Emails: <strong>{emailDelivery.sent} sent</strong>
+                      Setup Invitations:{' '}
+                      {(emailDelivery.queued || 0) > 0 && <strong>{emailDelivery.queued} queued · </strong>}
+                      <strong>{emailDelivery.sent} sent</strong>
                       {emailDelivery.failed > 0 && <span className="text-rose-700"> · {emailDelivery.failed} failed</span>}
                     </p>
                   )}

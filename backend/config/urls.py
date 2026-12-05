@@ -8,6 +8,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 
+from apps.accounts.views import AdminInvitationOutboxProcessView
 from apps.analytics.views import SuperuserOverviewView
 
 @api_view(["GET"])
@@ -17,6 +18,7 @@ def health_check(request):
 
 
 urlpatterns = [
+    path("", health_check, name="root-health-check"),
     path("django-admin/", admin.site.urls),
     path("api/health/", health_check, name="health-check"),
     # OpenAPI / Swagger
@@ -27,6 +29,7 @@ urlpatterns = [
     path("api/audit/", include("apps.audit.urls")),
     path("api/organisations/", include("apps.organisations.urls")),
     path("api/admin/overview/", SuperuserOverviewView.as_view(), name="admin-overview"),
+    path("api/admin/invitations/outbox/", AdminInvitationOutboxProcessView.as_view(), name="admin-invitation-outbox"),
     path("api/admin/", include("apps.imports.admin_urls")),
     path("api/admin/students/", include("apps.students.admin_urls")),
     path("api/admin/tutors/", include("apps.tutors.admin_urls")),

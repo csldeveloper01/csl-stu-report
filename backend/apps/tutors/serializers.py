@@ -3,7 +3,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from apps.accounts.models import User
-from apps.accounts.utils import issue_password_setup_invitation
+from apps.accounts.utils import enqueue_password_setup_invitation, extract_latest_invitation_meta
 from apps.organisations.models import Batch, TutorBatchAssignment
 
 
@@ -25,6 +25,9 @@ class TutorAdminSerializer(serializers.ModelSerializer):
         child=serializers.UUIDField(), write_only=True, required=False, default=list
     )
     invitation_email_sent = serializers.SerializerMethodField()
+    invitation_delivery_status = serializers.SerializerMethodField()
+    invitation_last_error = serializers.SerializerMethodField()
+    invitation_sent_at = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -37,13 +40,25 @@ class TutorAdminSerializer(serializers.ModelSerializer):
             "assigned_batches",
             "batch_ids",
             "invitation_email_sent",
+            "invitation_delivery_status",
+            "invitation_last_error",
+            "invitation_sent_at",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "must_change_password", "created_at", "updated_at"]
 
     def get_invitation_email_sent(self, obj):
-        return getattr(obj, "_invitation_email_sent", None)
+        return extract_latest_invitation_meta(obj)["invitation_email_sent"]
+
+    def get_invitation_delivery_status(self, obj):
+        return extract_latest_invitation_meta(obj)["invitation_delivery_status"]
+
+    def get_invitation_last_error(self, obj):
+        return extract_latest_invitation_meta(obj)["invitation_last_error"]
+
+    def get_invitation_sent_at(self, obj):
+        return extract_latest_invitation_meta(obj)["invitation_sent_at"]
 
     def get_assigned_batches(self, obj):
         active = [a for a in obj.tutor_batch_assignments.all() if a.is_active]
@@ -83,7 +98,7 @@ class TutorAdminSerializer(serializers.ModelSerializer):
                     assigned_at=now,
                 )
 
-        tutor._invitation_email_sent = issue_password_setup_invitation(
+        tutor._latest_outbox = enqueue_password_setup_invitation(
             tutor,
             subject="CSL Platform — Tutor Account Invitation",
             body_prefix=f"Hello {tutor.full_name},\n\nYour CSL Tutor account has been created.",

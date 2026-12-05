@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowRightLeft, FileSpreadsheet, KeyRound, Pencil, Plus, Power } from 'lucide-react';
+import { ArrowRightLeft, FileSpreadsheet, KeyRound, Mail, Pencil, Plus, Power } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { Batch, PaginatedResponse, StudentRecord } from '../../types';
@@ -13,7 +13,7 @@ import { Card } from '../../components/ui/Card';
 import { Input, Select, Textarea } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { StatusBadge } from '../../components/ui/Badge';
+import { InvitationStatusBadge, StatusBadge } from '../../components/ui/Badge';
 import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
@@ -69,10 +69,13 @@ export function StudentsPage() {
   const onCreate = async (values: z.infer<typeof studentCreateSchema>) => {
     try {
       const res = await api.post<StudentRecord>('/admin/students/', values);
-      if (res.data.invitation_email_sent === false) {
-        notify('Student created, but the invitation email failed to send. Check SMTP settings.', 'error');
-      } else {
+      const delivery = res.data.invitation_delivery_status;
+      if (delivery === 'FAILED' || res.data.invitation_email_sent === false) {
+        notify('Student created, but the invitation email failed. Use Resend Invite once SMTP is ready.', 'error');
+      } else if (delivery === 'SENT' || res.data.invitation_email_sent === true) {
         notify('Student account created and setup invitation emailed.', 'success');
+      } else {
+        notify('Student account created. Setup invitation queued for delivery.', 'success');
       }
       setCreateOpen(false);
       createForm.reset();
@@ -120,6 +123,15 @@ export function StudentsPage() {
     mutationFn: async (id: string) => (await api.post<{ detail: string }>(`/admin/students/${id}/reset-password/`)).data,
     onSuccess: (res) => {
       notify(res.detail || 'Password reset invitation email sent.', 'success');
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const resendInviteMutation = useMutation({
+    mutationFn: async (id: string) => (await api.post<StudentRecord>(`/admin/students/${id}/resend-invitation/`)).data,
+    onSuccess: () => {
+      notify('Setup invitation queued for delivery.', 'success');
+      qc.invalidateQueries({ queryKey: ['admin-students'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -214,7 +226,16 @@ export function StudentsPage() {
                 {
                   key: 'status',
                   header: 'Status',
-                  render: (r) => <StatusBadge status={r.is_active ? 'ACTIVE' : 'INACTIVE'} />,
+                  render: (r) => (
+                    <div className="flex flex-col items-start gap-1">
+                      <StatusBadge status={r.is_active ? 'ACTIVE' : 'INACTIVE'} />
+                      <InvitationStatusBadge
+                        status={r.invitation_delivery_status}
+                        mustChangePassword={r.must_change_password}
+                        error={r.invitation_last_error}
+                      />
+                    </div>
+                  ),
                 },
                 {
                   key: 'actions',
@@ -244,6 +265,17 @@ export function StudentsPage() {
                       >
                         Correct Batch
                       </Button>
+                      {r.is_active && r.must_change_password && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={resendInviteMutation.isPending}
+                          onClick={() => resendInviteMutation.mutate(r.id)}
+                          icon={<Mail className="h-3.5 w-3.5" />}
+                        >
+                          Resend Invite
+                        </Button>
+                      )}
                       <Button size="sm" variant="ghost" onClick={() => resetPwdMutation.mutate(r.id)} icon={<KeyRound className="h-3.5 w-3.5" />}>
                         Reset Pwd
                       </Button>

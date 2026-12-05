@@ -1,7 +1,7 @@
 import logging
 
 from django.conf import settings
-from django.core.mail import send_mail
+from django.core.mail import get_connection, send_mail
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
@@ -11,7 +11,8 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from apps.accounts.models import PasswordSetupToken, User
+from apps.accounts.models import InvitationOutbox, PasswordSetupToken, User
+from apps.accounts.permissions import IsSuperuserRole
 from apps.accounts.serializers import (
     ChangePasswordSerializer,
     LoginSerializer,
@@ -19,7 +20,7 @@ from apps.accounts.serializers import (
     PasswordSetupConfirmSerializer,
     UserContextSerializer,
 )
-from apps.accounts.utils import blacklist_user_refresh_tokens
+from apps.accounts.utils import blacklist_user_refresh_tokens, process_pending_invitation_outbox
 from apps.audit.services import log_audit
 
 logger = logging.getLogger(__name__)
@@ -234,6 +235,7 @@ class PasswordResetRequestView(APIView):
             )
             delivered = False
             try:
+                conn = get_connection(timeout=getattr(settings, "EMAIL_TIMEOUT", 10), fail_silently=False)
                 sent_count = send_mail(
                     subject="CSL Platform — Password Reset Request",
                     message=(
@@ -244,12 +246,13 @@ class PasswordResetRequestView(APIView):
                     ),
                     from_email=settings.DEFAULT_FROM_EMAIL,
                     recipient_list=[user.email],
+                    connection=conn,
                     fail_silently=False,
                 )
                 delivered = sent_count > 0
             except Exception:
                 delivered = False
-                logger.exception("Failed to deliver self-service password reset email to user_id=%s", user.id)
+                logger.warning("Failed to deliver self-service password reset email to user_id=%s", user.id)
             if not delivered:
                 token_obj.used_at = timezone.now()
                 token_obj.save(update_fields=["used_at"])
@@ -265,3 +268,25 @@ class PasswordResetRequestView(APIView):
             {"detail": "If an active account matches that email, a password reset link has been sent."},
             status=status.HTTP_200_OK,
         )
+
+
+class AdminInvitationOutboxProcessView(APIView):
+    """Superuser endpoint to inspect or retry pending/failed invitation outbox entries."""
+
+    permission_classes = [IsSuperuserRole]
+
+    def get(self, request):
+        return Response(
+            {
+                "pending": InvitationOutbox.objects.filter(status=InvitationOutbox.Status.PENDING).count(),
+                "processing": InvitationOutbox.objects.filter(status=InvitationOutbox.Status.PROCESSING).count(),
+                "sent": InvitationOutbox.objects.filter(status=InvitationOutbox.Status.SENT).count(),
+                "failed": InvitationOutbox.objects.filter(status=InvitationOutbox.Status.FAILED).count(),
+            }
+        )
+
+    def post(self, request):
+        force = bool(request.data.get("force", True))
+        limit = min(max(int(request.data.get("limit", 50)), 1), 200)
+        summary = process_pending_invitation_outbox(limit=limit, force=force)
+        return Response(summary, status=status.HTTP_200_OK)

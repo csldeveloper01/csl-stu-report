@@ -2,7 +2,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.accounts.models import User
-from apps.accounts.utils import issue_password_setup_invitation
+from apps.accounts.utils import enqueue_password_setup_invitation, extract_latest_invitation_meta
 from apps.organisations.models import Batch
 from apps.students.models import StudentProfile
 
@@ -19,6 +19,9 @@ class StudentAdminSerializer(serializers.ModelSerializer):
     college_id = serializers.UUIDField(source="batch.department.college_id", read_only=True)
     college_name = serializers.CharField(source="batch.department.college.name", read_only=True)
     invitation_email_sent = serializers.SerializerMethodField()
+    invitation_delivery_status = serializers.SerializerMethodField()
+    invitation_last_error = serializers.SerializerMethodField()
+    invitation_sent_at = serializers.SerializerMethodField()
 
     class Meta:
         model = StudentProfile
@@ -38,13 +41,25 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "is_active",
             "must_change_password",
             "invitation_email_sent",
+            "invitation_delivery_status",
+            "invitation_last_error",
+            "invitation_sent_at",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "user_id", "must_change_password", "created_at", "updated_at"]
 
     def get_invitation_email_sent(self, obj):
-        return getattr(obj, "_invitation_email_sent", None)
+        return extract_latest_invitation_meta(obj.user)["invitation_email_sent"]
+
+    def get_invitation_delivery_status(self, obj):
+        return extract_latest_invitation_meta(obj.user)["invitation_delivery_status"]
+
+    def get_invitation_last_error(self, obj):
+        return extract_latest_invitation_meta(obj.user)["invitation_last_error"]
+
+    def get_invitation_sent_at(self, obj):
+        return extract_latest_invitation_meta(obj.user)["invitation_sent_at"]
 
     def validate_email(self, value: str) -> str:
         normalized = value.strip().lower()
@@ -95,7 +110,7 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             batch=batch,
             registration_number=validated_data["registration_number"],
         )
-        profile._invitation_email_sent = issue_password_setup_invitation(
+        user._latest_outbox = enqueue_password_setup_invitation(
             user,
             subject="CSL Platform — Student Account Setup",
             body_prefix=f"Hello {user.full_name},\n\nYour CSL student account ({profile.registration_number}) for batch {batch.name} is ready.",

@@ -1,5 +1,6 @@
 import os
 import sys
+import warnings
 from datetime import timedelta
 from pathlib import Path
 
@@ -85,7 +86,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 USE_SQLITE_DEV = os.getenv("USE_SQLITE_DEV", "False").lower() in ("1", "true", "yes")
 RUNNING_TESTS = "test" in sys.argv
 
-if DATABASE_URL:
+if DATABASE_URL and not USE_SQLITE_DEV:
     DATABASES = {
         "default": dj_database_url.parse(
             DATABASE_URL,
@@ -197,10 +198,19 @@ if RUNNING_TESTS and os.getenv("ENABLE_TEST_THROTTLE", "False").lower() != "true
 
 JWT_ACCESS_TOKEN_MINUTES = int(os.getenv("JWT_ACCESS_TOKEN_MINUTES", "15"))
 JWT_REFRESH_TOKEN_DAYS = int(os.getenv("JWT_REFRESH_TOKEN_DAYS", "7"))
+JWT_SIGNING_KEY = os.getenv("JWT_SIGNING_KEY", "").strip() or SECRET_KEY
+
+if not DEBUG and len(JWT_SIGNING_KEY.encode("utf-8")) < 32:
+    warnings.warn(
+        "JWT signing key is shorter than 32 bytes; configure JWT_SIGNING_KEY (or DJANGO_SECRET_KEY) with >= 32 random bytes.",
+        UserWarning,
+        stacklevel=1,
+    )
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=JWT_ACCESS_TOKEN_MINUTES),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=JWT_REFRESH_TOKEN_DAYS),
+    "SIGNING_KEY": JWT_SIGNING_KEY,
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
@@ -236,9 +246,12 @@ EMAIL_BACKEND = os.getenv("EMAIL_BACKEND", "django.core.mail.backends.console.Em
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() in ("1", "true", "yes")
+EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "False").lower() in ("1", "true", "yes")
+EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "10"))
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "noreply@csl-platform.local")
+INVITATION_ASYNC_DISPATCH = os.getenv("INVITATION_ASYNC_DISPATCH", "True").lower() in ("1", "true", "yes")
 
 LOGGING = {
     "version": 1,

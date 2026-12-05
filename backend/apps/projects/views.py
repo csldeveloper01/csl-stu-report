@@ -167,7 +167,7 @@ class TutorProjectAcquireLockView(APIView):
     def post(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
         submission = get_object_or_404(
-            ProjectSubmission.objects.select_for_update().select_related("assignment", "locked_by"),
+            ProjectSubmission.objects.select_for_update().select_related("assignment"),
             id=pk,
             assignment__batch_id__in=batch_ids,
         )
@@ -230,9 +230,7 @@ class TutorProjectReviewView(APIView):
     def post(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
         submission = get_object_or_404(
-            ProjectSubmission.objects.select_for_update().select_related(
-                "assignment__batch__department", "locked_by"
-            ),
+            ProjectSubmission.objects.select_for_update().select_related("assignment__batch__department"),
             id=pk,
             assignment__batch_id__in=batch_ids,
         )

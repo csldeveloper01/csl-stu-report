@@ -91,6 +91,8 @@ export interface Batch {
   updated_at: string;
 }
 
+export type InvitationDeliveryStatus = 'PENDING' | 'PROCESSING' | 'SENT' | 'FAILED' | null;
+
 export interface StudentRecord {
   id: string;
   user_id: string;
@@ -107,6 +109,9 @@ export interface StudentRecord {
   is_active: boolean;
   must_change_password: boolean;
   invitation_email_sent?: boolean | null;
+  invitation_delivery_status?: InvitationDeliveryStatus;
+  invitation_last_error?: string | null;
+  invitation_sent_at?: string | null;
   created_at: string;
 }
 
@@ -125,6 +130,9 @@ export interface TutorRecord {
     assigned_at: string;
   }>;
   invitation_email_sent?: boolean | null;
+  invitation_delivery_status?: InvitationDeliveryStatus;
+  invitation_last_error?: string | null;
+  invitation_sent_at?: string | null;
   created_at: string;
 }
 
@@ -139,5 +147,8 @@ export interface CollegeAdminRecord {
   college_name: string;
   college_code: string;
   invitation_email_sent?: boolean | null;
+  invitation_delivery_status?: InvitationDeliveryStatus;
+  invitation_last_error?: string | null;
+  invitation_sent_at?: string | null;
   created_at: string;
 }
