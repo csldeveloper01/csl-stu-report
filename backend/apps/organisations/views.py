@@ -10,10 +10,10 @@ from rest_framework.response import Response
 
 from apps.accounts.models import InvitationOutbox, User
 from apps.accounts.permissions import IsSuperuserRole
+from apps.accounts.serializers import AdminSetPasswordSerializer
 from apps.accounts.utils import (
+    admin_set_user_password,
     blacklist_user_refresh_tokens,
-    enqueue_admin_password_reset,
-    resend_user_invitation,
     toggle_user_account_status,
 )
 from apps.audit.services import log_audit
@@ -405,24 +405,29 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
         profile = self.get_object()
-        outbox = enqueue_admin_password_reset(
-            profile.user, request=request, college_id=profile.college_id
+        serializer = AdminSetPasswordSerializer(data=request.data, context={"target_user": profile.user})
+        serializer.is_valid(raise_exception=True)
+        admin_set_user_password(
+            profile.user,
+            new_password=serializer.validated_data["new_password"],
+            request=request,
+            college_id=profile.college_id,
         )
-        profile.user._latest_outbox = outbox
+        refreshed = self.get_queryset().get(id=profile.id)
         return Response(
-            {"detail": "Password reset invitation queued for delivery.", "college_admin": CollegeAdminAccountSerializer(profile).data},
-            status=status.HTTP_202_ACCEPTED,
+            {"detail": "College Admin password updated successfully.", "college_admin": CollegeAdminAccountSerializer(refreshed).data},
+            status=status.HTTP_200_OK,
         )
 
     @action(detail=True, methods=["post"], url_path="resend-invitation")
     def resend_invitation(self, request, pk=None):
-        profile = self.get_object()
-        outbox = resend_user_invitation(
-            profile.user,
-            subject="CSL Platform — College Admin Account Invitation",
-            body_prefix=f"Hello {profile.user.full_name},\n\nYour College Admin account for {profile.college.name} has been created.",
-            request=request,
-            college_id=profile.college_id,
+        return Response(
+            {
+                "error": {
+                    "code": "email_workflow_disabled",
+                    "message": "Email invitations are disabled. Manage passwords directly through Super Admin actions.",
+                    "details": None,
+                }
+            },
+            status=status.HTTP_400_BAD_REQUEST,
         )
-        profile.user._latest_outbox = outbox
-        return Response(CollegeAdminAccountSerializer(profile).data, status=status.HTTP_202_ACCEPTED)

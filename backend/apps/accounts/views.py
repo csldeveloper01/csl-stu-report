@@ -3,7 +3,9 @@ import logging
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
-from rest_framework import status
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -14,16 +16,19 @@ from apps.accounts.email_diagnostics import diagnose_email_configuration
 from apps.accounts.models import InvitationOutbox, PasswordSetupToken, User
 from apps.accounts.permissions import IsSuperuserRole
 from apps.accounts.serializers import (
+    AdminSetPasswordSerializer,
     ChangePasswordSerializer,
     LoginSerializer,
     PasswordResetRequestSerializer,
     PasswordSetupConfirmSerializer,
+    SuperAdminAccountSerializer,
     UserContextSerializer,
 )
 from apps.accounts.utils import (
+    admin_set_user_password,
     blacklist_user_refresh_tokens,
-    enqueue_password_setup_invitation,
     process_pending_invitation_outbox,
+    toggle_user_account_status,
 )
 from apps.audit.services import log_audit
 
@@ -202,47 +207,15 @@ class PasswordSetupConfirmView(APIView):
     throttle_scope = "auth_reset"
 
     def post(self, request):
-        serializer = PasswordSetupConfirmSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        user = serializer.validated_data["user"]
-        token_obj = serializer.validated_data["token_obj"]
-
-        with transaction.atomic():
-            now = timezone.now()
-            locked_user = User.objects.select_for_update().get(id=user.id)
-            locked_token = (
-                PasswordSetupToken.objects.select_for_update()
-                .filter(id=token_obj.id, used_at__isnull=True, expires_at__gt=now)
-                .first()
-            )
-            if locked_token is None or locked_user.onboarding_status == User.OnboardingStatus.SUSPENDED:
-                return Response(
-                    {"error": {"code": "invalid_token", "message": "Invalid or expired password setup link.", "details": None}},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            locked_user.set_password(serializer.validated_data["new_password"])
-            locked_user.must_change_password = False
-            locked_user.is_active = True
-            locked_user.onboarding_status = User.OnboardingStatus.ACTIVE
-            locked_user.save(
-                update_fields=["password", "must_change_password", "is_active", "onboarding_status", "updated_at"]
-            )
-            locked_token.used_at = now
-            locked_token.save(update_fields=["used_at"])
-            blacklist_user_refresh_tokens(locked_user)
-            log_audit(
-                actor=locked_user,
-                action="USER_PASSWORD_SETUP_COMPLETED",
-                target_type="User",
-                target_id=locked_user.id,
-                after_data={"purpose": locked_token.purpose, "onboarding_status": locked_user.onboarding_status},
-                request=request,
-            )
-
         return Response(
-            {"detail": "Password has been set and your account is now active. You may now sign in."},
-            status=status.HTTP_200_OK,
+            {
+                "error": {
+                    "code": "email_workflow_disabled",
+                    "message": "Email-based password setup and reset links are disabled. Contact your Super Admin for password assistance.",
+                    "details": None,
+                }
+            },
+            status=status.HTTP_400_BAD_REQUEST,
         )
 
 
@@ -253,30 +226,100 @@ class PasswordResetRequestView(APIView):
     def post(self, request):
         serializer = PasswordResetRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        email = serializer.validated_data["email"].strip().lower()
-        with transaction.atomic():
-            user = User.objects.filter(
-                email=email, is_active=True, onboarding_status=User.OnboardingStatus.ACTIVE
-            ).first()
-            if user:
-                outbox = enqueue_password_setup_invitation(
-                    user,
-                    subject="CSL Platform — Password Reset Request",
-                    body_prefix=f"Hello {user.full_name},\n\nA password reset was requested for your CSL Platform account.",
-                    purpose=PasswordSetupToken.Purpose.RESET,
-                    valid_hours=2,
-                    dispatch=True,
-                )
-                log_audit(
-                    actor=user,
-                    action="USER_PASSWORD_RESET_REQUESTED",
-                    target_type="User",
-                    target_id=user.id,
-                    after_data={"outbox_id": str(outbox.id), "status": outbox.status},
-                    request=request,
-                )
         return Response(
-            {"detail": "If an active account matches that email, password reset instructions have been queued for delivery."},
+            {
+                "disabled": True,
+                "detail": "Self-service email password reset is disabled. Contact your Super Admin for password assistance.",
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class SuperAdminManagementViewSet(viewsets.ModelViewSet):
+    """Superuser CRUD and direct credential management for Super Admin accounts."""
+
+    permission_classes = [IsSuperuserRole]
+    serializer_class = SuperAdminAccountSerializer
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ["is_active"]
+    search_fields = ["full_name", "email"]
+    ordering_fields = ["full_name", "created_at"]
+
+    def get_queryset(self):
+        return User.objects.filter(role=User.Role.SUPERUSER).order_by("-created_at")
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        return super().create(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        user = serializer.save()
+        log_audit(
+            action="SUPER_ADMIN_CREATED",
+            target_type="User",
+            target_id=user.id,
+            after_data={"email": user.email, "full_name": user.full_name},
+            request=self.request,
+        )
+
+    def perform_update(self, serializer):
+        if serializer.instance.id == self.request.user.id and serializer.validated_data.get("is_active") is False:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"detail": "You cannot deactivate your own Super Admin account."})
+        before = {
+            "email": serializer.instance.email,
+            "full_name": serializer.instance.full_name,
+            "is_active": serializer.instance.is_active,
+            "onboarding_status": serializer.instance.onboarding_status,
+        }
+        user = serializer.save()
+        if not user.is_active and user.onboarding_status == User.OnboardingStatus.ACTIVE:
+            user.onboarding_status = User.OnboardingStatus.SUSPENDED
+            user.save(update_fields=["onboarding_status", "updated_at"])
+        if not user.is_active:
+            blacklist_user_refresh_tokens(user)
+        log_audit(
+            action="SUPER_ADMIN_UPDATED",
+            target_type="User",
+            target_id=user.id,
+            before_data=before,
+            after_data={
+                "email": user.email,
+                "full_name": user.full_name,
+                "is_active": user.is_active,
+                "onboarding_status": user.onboarding_status,
+            },
+            request=self.request,
+        )
+
+    def destroy(self, request, *args, **kwargs):
+        return Response(
+            {"error": {"code": "delete_forbidden", "message": "Super Admin accounts cannot be deleted. Suspend instead.", "details": None}},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    @action(detail=True, methods=["post"], url_path="toggle-active")
+    def toggle_active(self, request, pk=None):
+        target = self.get_object()
+        if target.id == request.user.id:
+            return Response(
+                {"error": {"code": "self_suspend_forbidden", "message": "You cannot suspend your own Super Admin account.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        updated = toggle_user_account_status(target, request=request)
+        return Response(SuperAdminAccountSerializer(updated).data)
+
+    @action(detail=True, methods=["post"], url_path="reset-password")
+    def reset_password(self, request, pk=None):
+        target = self.get_object()
+        serializer = AdminSetPasswordSerializer(data=request.data, context={"target_user": target})
+        serializer.is_valid(raise_exception=True)
+        updated = admin_set_user_password(
+            target, new_password=serializer.validated_data["new_password"], request=request
+        )
+        return Response(
+            {"detail": "Super Admin password updated successfully.", "super_admin": SuperAdminAccountSerializer(updated).data},
             status=status.HTTP_200_OK,
         )
 

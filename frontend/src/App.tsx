@@ -22,6 +22,7 @@ import { BatchesPage } from './features/superuser/BatchesPage';
 import { StudentsPage } from './features/superuser/StudentsPage';
 import { TutorsPage } from './features/superuser/TutorsPage';
 import { CollegeAdminsPage } from './features/superuser/CollegeAdminsPage';
+import { SuperAdminsPage } from './features/superuser/SuperAdminsPage';
 import { StudentImportPage } from './features/superuser/StudentImportPage';
 import { AuditLogsPage } from './features/superuser/AuditLogsPage';
 
@@ -113,6 +114,7 @@ export function AppRoutes() {
       <Route path="/admin/students" element={<ProtectedRoleRoute role="SUPERUSER"><StudentsPage /></ProtectedRoleRoute>} />
       <Route path="/admin/tutors" element={<ProtectedRoleRoute role="SUPERUSER"><TutorsPage /></ProtectedRoleRoute>} />
       <Route path="/admin/college-admins" element={<ProtectedRoleRoute role="SUPERUSER"><CollegeAdminsPage /></ProtectedRoleRoute>} />
+      <Route path="/admin/super-admins" element={<ProtectedRoleRoute role="SUPERUSER"><SuperAdminsPage /></ProtectedRoleRoute>} />
       <Route path="/admin/imports" element={<ProtectedRoleRoute role="SUPERUSER"><StudentImportPage /></ProtectedRoleRoute>} />
       <Route path="/admin/audit" element={<ProtectedRoleRoute role="SUPERUSER"><AuditLogsPage /></ProtectedRoleRoute>} />
       <Route path="/admin/profile" element={<ProtectedRoleRoute role="SUPERUSER"><ProfilePage /></ProtectedRoleRoute>} />

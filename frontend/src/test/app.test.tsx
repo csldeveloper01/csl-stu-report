@@ -259,7 +259,7 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     expect(screen.queryByRole('link', { name: /reviews/i })).not.toBeInTheDocument();
   });
 
-  it('displays tutor invitation delivery status and triggers resend-invitation without duplicate creation', async () => {
+  it('allows Super Admin to create active tutor with manual password and reset password via modal', async () => {
     const user = userEvent.setup();
     vi.spyOn(apiClient, 'refreshAccessToken').mockResolvedValue('mock-token');
     vi.spyOn(api, 'get').mockImplementation(async (url) => {
@@ -289,17 +289,12 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
             results: [
               {
                 id: 'tut-1',
-                email: 'failed.tutor@csl.local',
-                full_name: 'Failed Invite Tutor',
-                is_active: false,
-                onboarding_status: 'PENDING_REGISTRATION',
-                must_change_password: true,
+                email: 'active.tutor@csl.local',
+                full_name: 'Active Tutor',
+                is_active: true,
+                onboarding_status: 'ACTIVE',
+                must_change_password: false,
                 assigned_batches: [],
-                invitation_email_sent: false,
-                invitation_delivery_status: 'FAILED',
-                invitation_delivery_stage: 'FAILED',
-                invitation_attempt_count: 1,
-                invitation_last_error: 'TimeoutError: SMTP timed out',
                 created_at: '2026-12-05T00:00:00Z',
               },
             ],
@@ -310,29 +305,37 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     });
 
     const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
-      data: {
-        id: 'tut-1',
-        email: 'failed.tutor@csl.local',
-        full_name: 'Failed Invite Tutor',
-        is_active: false,
-        onboarding_status: 'PENDING_REGISTRATION',
-        must_change_password: true,
-        assigned_batches: [],
-        invitation_email_sent: null,
-        invitation_delivery_status: 'PENDING',
-        invitation_delivery_stage: 'QUEUED',
-        created_at: '2026-12-05T00:00:00Z',
-      },
+      data: { detail: 'Tutor password updated successfully.' },
     });
 
     window.history.pushState({}, '', '/admin/tutors');
     render(<App />);
 
-    expect(await screen.findByText('Failed Invite Tutor')).toBeInTheDocument();
-    expect(screen.getByText('Pending Registration')).toBeInTheDocument();
-    expect(screen.getByText('Invitation Failed')).toBeInTheDocument();
+    expect(await screen.findByText('Active Tutor')).toBeInTheDocument();
+    expect(screen.getByText('Active')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /resend invite/i }));
-    await waitFor(() => expect(postSpy).toHaveBeenCalledWith('/admin/tutors/tut-1/resend-invitation/'));
+    await user.click(screen.getByRole('button', { name: /reset pwd/i }));
+    expect(await screen.findByText(/reset password — tutor/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /generate password/i }));
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: /save & reset password/i }));
+
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenCalledWith(
+        '/admin/tutors/tut-1/reset-password/',
+        expect.objectContaining({
+          new_password: expect.any(String),
+          confirm_password: expect.any(String),
+        })
+      )
+    );
+  });
+
+  it('displays disabled forgot-password guidance and automatic import password formula', async () => {
+    window.history.pushState({}, '', '/forgot-password');
+    render(<App />);
+    expect(await screen.findByText(/self-service email password reset is currently disabled/i)).toBeInTheDocument();
+    expect(screen.getByText(/super admin/i)).toBeInTheDocument();
   });
 });

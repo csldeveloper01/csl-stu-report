@@ -411,6 +411,44 @@ def enqueue_admin_password_reset(user: User, request=None, college_id=None, batc
         return outbox
 
 
+def admin_set_user_password(
+    user: User,
+    *,
+    new_password: str,
+    request=None,
+    college_id=None,
+    batch_id=None,
+) -> User:
+    """Set or reset a user's password directly by Super Admin without email dependency."""
+    with transaction.atomic():
+        locked_user = User.objects.select_for_update().get(id=user.id)
+        if locked_user.onboarding_status == User.OnboardingStatus.SUSPENDED:
+            raise ValidationError(
+                {"detail": "Cannot reset password for a suspended account. Reactivate the account first."}
+            )
+
+        now = timezone.now()
+        locked_user.set_password(new_password)
+        locked_user.is_active = True
+        locked_user.must_change_password = False
+        locked_user.onboarding_status = User.OnboardingStatus.ACTIVE
+        locked_user.save(
+            update_fields=["password", "is_active", "must_change_password", "onboarding_status", "updated_at"]
+        )
+        PasswordSetupToken.objects.filter(user=locked_user, used_at__isnull=True).update(used_at=now)
+        blacklist_user_refresh_tokens(locked_user)
+        log_audit(
+            action="ADMIN_PASSWORD_RESET",
+            target_type="User",
+            target_id=locked_user.id,
+            college_id=college_id,
+            batch_id=batch_id,
+            after_data={"role": locked_user.role, "is_active": True, "onboarding_status": locked_user.onboarding_status},
+            request=request,
+        )
+        return locked_user
+
+
 def toggle_user_account_status(user: User, *, request=None, college_id=None, batch_id=None) -> User:
     """Safely suspend an account or restore it to ACTIVE vs PENDING_REGISTRATION/INVITATION_SENT."""
     with transaction.atomic():

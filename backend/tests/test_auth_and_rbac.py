@@ -65,7 +65,7 @@ class AuthAndPermissionsTests(BasePlatformTestMixin, APITestCase):
         dash_resp2 = client.get("/api/student/dashboard/")
         self.assertEqual(dash_resp2.status_code, status.HTTP_200_OK)
 
-    def test_setup_password_token_flow_is_single_use(self):
+    def test_setup_password_token_flow_is_disabled_under_simplified_auth(self):
         new_user = User.objects.create_user(
             email="invited@csl.local", full_name="Invited User", role=User.Role.TUTOR, must_change_password=True
         )
@@ -81,20 +81,7 @@ class AuthAndPermissionsTests(BasePlatformTestMixin, APITestCase):
             },
             format="json",
         )
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-
-        # Replay fails
-        resp2 = client.post(
-            "/api/auth/setup-password/",
-            {
-                "uid": str(new_user.id),
-                "token": raw_token,
-                "new_password": "AnotherPassword!789",
-                "confirm_password": "AnotherPassword!789",
-            },
-            format="json",
-        )
-        self.assertEqual(resp2.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_superuser_blocked_from_academic_operations(self):
         su_client = self.auth_client("super@csl.local")

@@ -59,15 +59,24 @@ class EndToEndAndPerformanceTests(APITestCase):
         self.assertEqual(batch.status_code, 201)
         batch_id = batch.data["id"]
 
-        # 4. Superuser imports students (no tokens returned in API response; delivered via email)
-        csv_data = b"Name,RegNo,Email\nPriya Nair,CSLI2601,priya@csl.local\nArjun Rao,CSLI2602,arjun@csl.local\n"
+        # 4. Superuser imports students (auto-generated password RegNoLast4-MobileLast4, active immediately, no email)
+        csv_data = (
+            b"Name,RegNo,Email,Mobile\n"
+            b"Priya Nair,CSLI2601,priya@csl.local,9876543210\n"
+            b"Arjun Rao,CSLI2602,arjun@csl.local,9876540012\n"
+        )
         upload = SimpleUploadedFile("batch1.csv", csv_data, content_type="text/csv")
         parsed = su_client.post("/api/admin/imports/parse/", {"file": upload}, format="multipart")
         job_id = parsed.data["job"]["id"]
         su_client.post(
             f"/api/admin/imports/{job_id}/validate/",
             {
-                "column_mapping": {"full_name": "Name", "registration_number": "RegNo", "email": "Email"},
+                "column_mapping": {
+                    "full_name": "Name",
+                    "registration_number": "RegNo",
+                    "email": "Email",
+                    "mobile_number": "Mobile",
+                },
                 "college_id": college_id,
                 "department_id": dept_id,
                 "batch_id": batch_id,
@@ -78,34 +87,33 @@ class EndToEndAndPerformanceTests(APITestCase):
         self.assertEqual(conf.status_code, 200)
         self.assertEqual(conf.data["job"]["created_count"], 2)
         self.assertNotIn("setup_invitations", conf.data)
-        process_pending_invitation_outbox(limit=20, force=True)
+        self.assertEqual(len(mail.outbox), 0)
 
-        # Complete password setup for Priya from emailed invitation link
-        q = _extract_setup_query_from_outbox("priya@csl.local")
-        setup_resp = APIClient().post(
-            "/api/auth/setup-password/",
+        # 5 & 6. Superuser creates 2 tutors with direct initial passwords and assigns both to the batch
+        t1 = su_client.post(
+            "/api/admin/tutors/",
             {
-                "uid": q["uid"][0],
-                "token": q["token"][0],
-                "new_password": "PriyaPassword!123",
-                "confirm_password": "PriyaPassword!123",
+                "email": "t1@csl.local",
+                "full_name": "Tutor A",
+                "password": "TutorAPass!123",
+                "confirm_password": "TutorAPass!123",
             },
             format="json",
         )
-        self.assertEqual(setup_resp.status_code, 200)
-
-        # 5 & 6. Superuser creates 2 tutors and assigns both to the batch
-        t1 = su_client.post("/api/admin/tutors/", {"email": "t1@csl.local", "full_name": "Tutor A"}, format="json")
-        t2 = su_client.post("/api/admin/tutors/", {"email": "t2@csl.local", "full_name": "Tutor B"}, format="json")
+        t2 = su_client.post(
+            "/api/admin/tutors/",
+            {
+                "email": "t2@csl.local",
+                "full_name": "Tutor B",
+                "password": "TutorBPass!123",
+                "confirm_password": "TutorBPass!123",
+            },
+            format="json",
+        )
+        self.assertEqual(t1.status_code, 201)
+        self.assertEqual(t2.status_code, 201)
         self.assertNotIn("setup_url", t1.data)
-        process_pending_invitation_outbox(limit=20, force=True)
-        for email, pw in [("t1@csl.local", "TutorAPass!123"), ("t2@csl.local", "TutorBPass!123")]:
-            tq = _extract_setup_query_from_outbox(email)
-            APIClient().post(
-                "/api/auth/setup-password/",
-                {"uid": tq["uid"][0], "token": tq["token"][0], "new_password": pw, "confirm_password": pw},
-                format="json",
-            )
+        self.assertNotIn("password", t1.data)
         assign_tutors = su_client.post(
             f"/api/organisations/batches/{batch_id}/assign-tutors/",
             {"tutor_ids": [t1.data["id"], t2.data["id"]]},
@@ -113,22 +121,23 @@ class EndToEndAndPerformanceTests(APITestCase):
         )
         self.assertEqual(assign_tutors.status_code, 200)
 
-        # Superuser creates College Admin
+        # Superuser creates College Admin with direct initial password
         ca = su_client.post(
             "/api/admin/college-admins/",
-            {"email": "ca@csl.local", "full_name": "Dean Monitor", "college": college_id},
+            {
+                "email": "ca@csl.local",
+                "full_name": "Dean Monitor",
+                "college": college_id,
+                "password": "AdminPassword!123",
+                "confirm_password": "AdminPassword!123",
+            },
             format="json",
         )
+        self.assertEqual(ca.status_code, 201)
         self.assertNotIn("setup_url", ca.data)
-        process_pending_invitation_outbox(limit=20, force=True)
-        caq = _extract_setup_query_from_outbox("ca@csl.local")
-        APIClient().post(
-            "/api/auth/setup-password/",
-            {"uid": caq["uid"][0], "token": caq["token"][0], "new_password": "AdminPassword!123", "confirm_password": "AdminPassword!123"},
-            format="json",
-        )
+        self.assertNotIn("password", ca.data)
 
-        # Login tutor 1, tutor 2, student, college admin
+        # Login tutor 1, tutor 2, student (using generated formula 2601-3210), college admin immediately
         def login_as(email, pw):
             c = APIClient()
             r = c.post("/api/auth/login/", {"email": email, "password": pw}, format="json")
@@ -138,7 +147,7 @@ class EndToEndAndPerformanceTests(APITestCase):
 
         t1_client = login_as("t1@csl.local", "TutorAPass!123")
         t2_client = login_as("t2@csl.local", "TutorBPass!123")
-        s_client = login_as("priya@csl.local", "PriyaPassword!123")
+        s_client = login_as("priya@csl.local", "2601-3210")
         ca_client = login_as("ca@csl.local", "AdminPassword!123")
 
         # 7, 8, 9. Tutor creates course, adds topic, assigns to batch -> course becomes locked
@@ -262,9 +271,9 @@ class EndToEndAndPerformanceTests(APITestCase):
         dept_id = su_client.post("/api/organisations/departments/", {"college": col_id, "name": "CSE", "code": "CSE"}, format="json").data["id"]
         batch_id = su_client.post("/api/organisations/batches/", {"department": dept_id, "name": "Perf Batch"}, format="json").data["id"]
 
-        lines = ["Name,RegNo,Email"]
+        lines = ["Name,RegNo,Email,Mobile"]
         for i in range(1, 101):
-            lines.append(f"Student {i},PERF{i:04d},perfstudent{i}@csl.local")
+            lines.append(f"Student {i},PERF{i:04d},perfstudent{i}@csl.local,987650{i:04d}")
         csv_bytes = "\n".join(lines).encode("utf-8")
 
         t0 = time.perf_counter()
@@ -273,7 +282,12 @@ class EndToEndAndPerformanceTests(APITestCase):
         su_client.post(
             f"/api/admin/imports/{job_id}/validate/",
             {
-                "column_mapping": {"full_name": "Name", "registration_number": "RegNo", "email": "Email"},
+                "column_mapping": {
+                    "full_name": "Name",
+                    "registration_number": "RegNo",
+                    "email": "Email",
+                    "mobile_number": "Mobile",
+                },
                 "college_id": col_id,
                 "department_id": dept_id,
                 "batch_id": batch_id,

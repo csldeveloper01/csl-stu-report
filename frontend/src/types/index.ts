@@ -167,3 +167,14 @@ export interface CollegeAdminRecord {
   invitation_sent_at?: string | null;
   created_at: string;
 }
+
+export interface SuperAdminRecord {
+  id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  onboarding_status: OnboardingStatus;
+  must_change_password: boolean;
+  created_at: string;
+  updated_at: string;
+}

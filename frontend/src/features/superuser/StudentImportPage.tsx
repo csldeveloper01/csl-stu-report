@@ -58,10 +58,16 @@ export function StudentImportPage() {
   const [busy, setBusy] = useState(false);
   const [activeJob, setActiveJob] = useState<ImportJob | null>(null);
   const [sampleRows, setSampleRows] = useState<Array<Record<string, string>>>([]);
-  const [mapping, setMapping] = useState<{ full_name: string; registration_number: string; email: string }>({
+  const [mapping, setMapping] = useState<{
+    full_name: string;
+    registration_number: string;
+    email: string;
+    mobile_number: string;
+  }>({
     full_name: '',
     registration_number: '',
     email: '',
+    mobile_number: '',
   });
   const [collegeId, setCollegeId] = useState('');
   const [departmentId, setDepartmentId] = useState('');
@@ -75,7 +81,6 @@ export function StudentImportPage() {
     invalid_rows: number;
     duplicate_rows: number;
   } | null>(null);
-  const [emailDelivery, setEmailDelivery] = useState<{ queued?: number; sent: number; failed: number } | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
 
   const collegesQuery = useQuery({
@@ -105,11 +110,16 @@ export function StudentImportPage() {
       formData.append('file', file);
       const res = await api.post<{
         job: ImportJob;
-        suggested_mapping: { full_name: string; registration_number: string; email: string };
+        suggested_mapping: { full_name: string; registration_number: string; email: string; mobile_number: string };
         sample_rows: Array<Record<string, string>>;
       }>('/admin/imports/parse/', formData);
       setActiveJob(res.data.job);
-      setMapping(res.data.suggested_mapping);
+      setMapping({
+        full_name: res.data.suggested_mapping.full_name || '',
+        registration_number: res.data.suggested_mapping.registration_number || '',
+        email: res.data.suggested_mapping.email || '',
+        mobile_number: res.data.suggested_mapping.mobile_number || '',
+      });
       setSampleRows(res.data.sample_rows || []);
       setStep('MAP_AND_ORG');
       notify('File parsed. Map columns and choose target batch.', 'success');
@@ -126,11 +136,16 @@ export function StudentImportPage() {
     try {
       const res = await api.post<{
         job: ImportJob;
-        suggested_mapping: { full_name: string; registration_number: string; email: string };
+        suggested_mapping: { full_name: string; registration_number: string; email: string; mobile_number: string };
         sample_rows: Array<Record<string, string>>;
       }>(`/admin/imports/${activeJob.id}/select-sheet/`, { sheet_name: sheetName });
       setActiveJob(res.data.job);
-      setMapping(res.data.suggested_mapping);
+      setMapping({
+        full_name: res.data.suggested_mapping.full_name || '',
+        registration_number: res.data.suggested_mapping.registration_number || '',
+        email: res.data.suggested_mapping.email || '',
+        mobile_number: res.data.suggested_mapping.mobile_number || '',
+      });
       setSampleRows(res.data.sample_rows || []);
     } catch (err) {
       notify(extractApiError(err), 'error');
@@ -173,22 +188,18 @@ export function StudentImportPage() {
     try {
       const res = await api.post<{
         job: ImportJob;
-        email_delivery: { queued?: number; sent: number; failed: number };
         rows: ImportRow[];
       }>(`/admin/imports/${activeJob.id}/confirm/`);
       setActiveJob(res.data.job);
-      setEmailDelivery(res.data.email_delivery);
       setPreviewRows(res.data.rows);
       setStep('SUMMARY');
-      if (res.data.email_delivery?.failed > 0) {
+      if (res.data.job.failed_count > 0) {
         notify(
-          `Import finished (${res.data.job.created_count} created), but ${res.data.email_delivery.failed} setup email(s) failed to send.`,
+          `Import finished: ${res.data.job.created_count} created, ${res.data.job.failed_count} failed. Review the error report for details.`,
           'error'
         );
-      } else if ((res.data.email_delivery?.queued || 0) > 0) {
-        notify(`Import finished: ${res.data.job.created_count} students created; invitations queued in outbox.`, 'success');
       } else {
-        notify(`Import finished: ${res.data.job.created_count} students created.`, 'success');
+        notify(`Import finished: ${res.data.job.created_count} active student account(s) created.`, 'success');
       }
       qc.invalidateQueries({ queryKey: ['import-history'] });
       qc.invalidateQueries({ queryKey: ['admin-students'] });
@@ -238,7 +249,6 @@ export function StudentImportPage() {
     setSampleRows([]);
     setPreviewRows([]);
     setValidationSummary(null);
-    setEmailDelivery(null);
   };
 
   const headerOptions = (activeJob?.headers || []).map((h) => ({ value: h, label: h }));
@@ -271,18 +281,30 @@ export function StudentImportPage() {
         </CardHeader>
         <CardContent className="space-y-5">
           {step === 'UPLOAD' && (
-            <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-2xl p-10 text-center hover:border-slate-500 transition cursor-pointer bg-slate-50/50">
-              <Upload className="h-8 w-8 text-slate-500 mb-3" />
-              <p className="text-sm font-semibold text-slate-900">Select a CSV or XLSX file to parse</p>
-              <p className="text-xs text-slate-500 mt-1">Maximum file size: 10 MB</p>
-              <input
-                type="file"
-                accept=".csv,.xlsx,.xlsm"
-                className="hidden"
-                disabled={busy}
-                onChange={(e) => handleFileUpload(e.target.files?.[0] || null)}
-              />
-            </label>
+            <div className="space-y-4">
+              <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 space-y-1">
+                <p className="font-semibold">Automatic Initial Password Generation</p>
+                <p>
+                  Imported student accounts are activated immediately without email verification. Each student&apos;s initial password is generated automatically as{' '}
+                  <code className="font-mono font-semibold bg-white/80 px-1.5 py-0.5 rounded border border-blue-200">
+                    Last 4 chars of Register No + &quot;-&quot; + Last 4 digits of Mobile No
+                  </code>{' '}
+                  (for example, <span className="font-mono">23CS1045</span> &amp; <span className="font-mono">9876543210</span> → <span className="font-mono">1045-3210</span>) and securely hashed.
+                </p>
+              </div>
+              <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-2xl p-10 text-center hover:border-slate-500 transition cursor-pointer bg-slate-50/50">
+                <Upload className="h-8 w-8 text-slate-500 mb-3" />
+                <p className="text-sm font-semibold text-slate-900">Select a CSV or XLSX file to parse</p>
+                <p className="text-xs text-slate-500 mt-1">Include columns for Full Name, Registration Number, Email, and Mobile Number (max 10 MB)</p>
+                <input
+                  type="file"
+                  accept=".csv,.xlsx,.xlsm"
+                  className="hidden"
+                  disabled={busy}
+                  onChange={(e) => handleFileUpload(e.target.files?.[0] || null)}
+                />
+              </label>
+            </div>
           )}
 
           {step === 'MAP_AND_ORG' && activeJob && (
@@ -304,7 +326,7 @@ export function StudentImportPage() {
                 />
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <Select
                   label="Full Name Column"
                   placeholder="Select column"
@@ -324,6 +346,13 @@ export function StudentImportPage() {
                   placeholder="Select column"
                   value={mapping.email}
                   onChange={(e) => setMapping({ ...mapping, email: e.target.value })}
+                  options={headerOptions}
+                />
+                <Select
+                  label="Mobile Number Column"
+                  placeholder="Select column"
+                  value={mapping.mobile_number}
+                  onChange={(e) => setMapping({ ...mapping, mobile_number: e.target.value })}
                   options={headerOptions}
                 />
               </div>
@@ -411,7 +440,7 @@ export function StudentImportPage() {
                 <Button variant="outline" onClick={resetWizard}>Cancel</Button>
                 <Button
                   loading={busy}
-                  disabled={!mapping.full_name || !mapping.registration_number || !mapping.email || !collegeId || !departmentId || (batchMode === 'EXISTING' ? !batchId : !newBatchName.trim())}
+                  disabled={!mapping.full_name || !mapping.registration_number || !mapping.email || !mapping.mobile_number || !collegeId || !departmentId || (batchMode === 'EXISTING' ? !batchId : !newBatchName.trim())}
                   onClick={handleValidate}
                 >
                   Validate &amp; Preview Records
@@ -475,14 +504,9 @@ export function StudentImportPage() {
                   <p className="text-xs text-slate-600">
                     Created: <strong>{activeJob.created_count}</strong> · Skipped: <strong>{activeJob.skipped_count}</strong> · Failed: <strong>{activeJob.failed_count}</strong>
                   </p>
-                  {emailDelivery && (
-                    <p className="text-xs text-slate-600">
-                      Setup Invitations:{' '}
-                      {(emailDelivery.queued || 0) > 0 && <strong>{emailDelivery.queued} queued · </strong>}
-                      <strong>{emailDelivery.sent} sent</strong>
-                      {emailDelivery.failed > 0 && <span className="text-rose-700"> · {emailDelivery.failed} failed</span>}
-                    </p>
-                  )}
+                  <p className="text-xs text-slate-500">
+                    Passwords were automatically generated using <span className="font-mono">RegNoLast4-MobileLast4</span> and securely hashed.
+                  </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <StatusBadge status={activeJob.status} />

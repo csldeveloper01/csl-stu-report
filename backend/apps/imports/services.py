@@ -1,5 +1,6 @@
 import csv
 import io
+import re
 from pathlib import Path
 
 import openpyxl
@@ -12,6 +13,21 @@ from apps.students.models import StudentProfile
 
 SUPPORTED_ENCODINGS = ["utf-8-sig", "utf-16", "utf-8", "cp1252", "iso-8859-1"]
 COMMON_DELIMITERS = [",", ";", "\t", "|"]
+
+
+def _stringify_cell(value) -> str:
+    """Convert CSV/XLSX cell values cleanly to string while preserving leading zeros."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value))
+        return str(value).strip()
+    return str(value).strip()
 
 
 def decode_csv_bytes(raw_bytes: bytes) -> tuple[str, str]:
@@ -76,8 +92,8 @@ def parse_uploaded_tabular_file(file_path: str, file_type: str, sheet_name: str 
         ws = wb[target_sheet]
         raw_rows = []
         for row in ws.iter_rows(values_only=True):
-            if any(cell is not None and str(cell).strip() for cell in row):
-                raw_rows.append(["" if cell is None else str(cell).strip() for cell in row])
+            if any(cell is not None and _stringify_cell(cell) for cell in row):
+                raw_rows.append([_stringify_cell(cell) for cell in row])
         if not raw_rows:
             raise ValidationError(f"Worksheet '{target_sheet}' is empty.")
         headers = [h or f"Column_{idx + 1}" for idx, h in enumerate(raw_rows[0])]
@@ -98,8 +114,8 @@ def parse_uploaded_tabular_file(file_path: str, file_type: str, sheet_name: str 
 
 
 def guess_column_mapping(headers: list[str]) -> dict:
-    """Suggest initial mapping for full_name, registration_number, and email."""
-    mapping = {"full_name": "", "registration_number": "", "email": ""}
+    """Suggest initial mapping for full_name, registration_number, email, and mobile_number."""
+    mapping = {"full_name": "", "registration_number": "", "email": "", "mobile_number": ""}
     for h in headers:
         norm = h.lower().replace("_", " ").replace("-", " ").strip()
         if not mapping["email"] and ("email" in norm or "mail" in norm):
@@ -108,9 +124,39 @@ def guess_column_mapping(headers: list[str]) -> dict:
             k in norm for k in ("reg", "registration", "roll", "usn", "student id", "id no")
         ):
             mapping["registration_number"] = h
+        elif not mapping["mobile_number"] and any(
+            k in norm for k in ("mobile", "phone", "contact", "cell", "whatsapp", "tel")
+        ):
+            mapping["mobile_number"] = h
         elif not mapping["full_name"] and ("name" in norm or "student" in norm):
             mapping["full_name"] = h
     return mapping
+
+
+def extract_mobile_digits(raw_mobile) -> tuple[str | None, str | None]:
+    """Validate mobile number string and return normalized digits preserving leading zeros."""
+    mobile_str = _stringify_cell(raw_mobile)
+    if mobile_str.startswith("'"):
+        mobile_str = mobile_str[1:].strip()
+    if not mobile_str:
+        return None, "Mobile number is required."
+    if not re.fullmatch(r"[\d\s\-\+\(\)]+", mobile_str):
+        return None, "Mobile number contains invalid characters."
+    digits = "".join(ch for ch in mobile_str if ch.isdigit())
+    if len(digits) < 8 or len(digits) > 15:
+        return None, "Mobile number must contain between 8 and 15 digits."
+    return digits, None
+
+
+def generate_student_import_password(registration_number: str, mobile_number) -> str:
+    """Generate initial student password: last 4 chars of RegNo + '-' + last 4 digits of Mobile."""
+    reg_clean = _stringify_cell(registration_number).replace(" ", "").upper()
+    if len(reg_clean) < 4:
+        raise ValueError("Registration number must contain at least 4 characters.")
+    digits, err = extract_mobile_digits(mobile_number)
+    if err or not digits or len(digits) < 4:
+        raise ValueError(err or "Mobile number is invalid.")
+    return f"{reg_clean[-4:]}-{digits[-4:]}"
 
 
 def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
@@ -118,9 +164,12 @@ def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
     name_col = column_mapping.get("full_name", "")
     reg_col = column_mapping.get("registration_number", "")
     email_col = column_mapping.get("email", "")
+    mobile_col = column_mapping.get("mobile_number", "")
 
-    if not name_col or not reg_col or not email_col:
-        raise ValidationError("Column mapping must specify full_name, registration_number, and email.")
+    if not name_col or not reg_col or not email_col or not mobile_col:
+        raise ValidationError(
+            "Column mapping must specify full_name, registration_number, email, and mobile_number."
+        )
 
     existing_emails = set(User.objects.values_list("email", flat=True))
     existing_regs = set(StudentProfile.objects.values_list("registration_number", flat=True))
@@ -129,9 +178,10 @@ def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
 
     validated = []
     for idx, raw in enumerate(rows, start=2):  # Row 1 is header
-        full_name = str(raw.get(name_col, "") or "").strip()
-        reg_no = str(raw.get(reg_col, "") or "").strip().upper()
-        email = str(raw.get(email_col, "") or "").strip().lower()
+        full_name = _stringify_cell(raw.get(name_col, ""))
+        reg_no = _stringify_cell(raw.get(reg_col, "")).upper()
+        email = _stringify_cell(raw.get(email_col, "")).lower()
+        mobile_raw = _stringify_cell(raw.get(mobile_col, ""))
 
         errors = []
         status = "VALID"
@@ -140,6 +190,8 @@ def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
             errors.append("Full name is required.")
         if not reg_no:
             errors.append("Registration number is required.")
+        elif len(reg_no.replace(" ", "")) < 4:
+            errors.append("Registration number must contain at least 4 characters.")
         if not email:
             errors.append("Email is required.")
         else:
@@ -147,6 +199,10 @@ def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
                 validate_email(email)
             except DjangoValidationError:
                 errors.append("Invalid email address format.")
+
+        _, mobile_err = extract_mobile_digits(mobile_raw)
+        if mobile_err:
+            errors.append(mobile_err)
 
         if errors:
             status = "INVALID"

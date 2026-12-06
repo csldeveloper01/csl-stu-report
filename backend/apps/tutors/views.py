@@ -10,10 +10,10 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import InvitationOutbox, User
 from apps.accounts.permissions import IsSuperuserRole, IsTutorRole
+from apps.accounts.serializers import AdminSetPasswordSerializer
 from apps.accounts.utils import (
+    admin_set_user_password,
     blacklist_user_refresh_tokens,
-    enqueue_admin_password_reset,
-    resend_user_invitation,
     toggle_user_account_status,
 )
 from apps.audit.services import log_audit
@@ -106,24 +106,28 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
         tutor = self.get_object()
-        outbox = enqueue_admin_password_reset(tutor, request=request)
-        tutor._latest_outbox = outbox
+        serializer = AdminSetPasswordSerializer(data=request.data, context={"target_user": tutor})
+        serializer.is_valid(raise_exception=True)
+        updated = admin_set_user_password(
+            tutor, new_password=serializer.validated_data["new_password"], request=request
+        )
         return Response(
-            {"detail": "Password reset invitation queued for delivery.", "tutor": TutorAdminSerializer(tutor).data},
-            status=status.HTTP_202_ACCEPTED,
+            {"detail": "Tutor password updated successfully.", "tutor": TutorAdminSerializer(updated).data},
+            status=status.HTTP_200_OK,
         )
 
     @action(detail=True, methods=["post"], url_path="resend-invitation")
     def resend_invitation(self, request, pk=None):
-        tutor = self.get_object()
-        outbox = resend_user_invitation(
-            tutor,
-            subject="CSL Platform — Tutor Account Invitation",
-            body_prefix=f"Hello {tutor.full_name},\n\nYour CSL Tutor account has been created.",
-            request=request,
+        return Response(
+            {
+                "error": {
+                    "code": "email_workflow_disabled",
+                    "message": "Email invitations are disabled. Manage passwords directly through Super Admin actions.",
+                    "details": None,
+                }
+            },
+            status=status.HTTP_400_BAD_REQUEST,
         )
-        tutor._latest_outbox = outbox
-        return Response(TutorAdminSerializer(tutor).data, status=status.HTTP_202_ACCEPTED)
 
     @action(detail=True, methods=["post"], url_path="assign-batches")
     @transaction.atomic

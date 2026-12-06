@@ -313,9 +313,9 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
     def test_p5_import_interruption_recovery_concurrency_and_zero_token_leaks(self):
         su = self.auth_client("super@csl.local")
         csv_bytes = (
-            "Name,RegNo,Email\n"
-            "Int One,INT2601,int1@csl.local\n"
-            "Int Two,INT2602,int2@csl.local\n"
+            "Name,RegNo,Email,Mobile\n"
+            "Int One,INT2601,int1@csl.local,9876542601\n"
+            "Int Two,INT2602,int2@csl.local,9876542602\n"
         ).encode("utf-8")
         parse = su.post("/api/admin/imports/parse/", {"file": SimpleUploadedFile("int.csv", csv_bytes)}, format="multipart")
         self.assertEqual(parse.status_code, 201)
@@ -325,7 +325,12 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
         val = su.post(
             f"/api/admin/imports/{job_id}/validate/",
             {
-                "column_mapping": {"full_name": "Name", "registration_number": "RegNo", "email": "Email"},
+                "column_mapping": {
+                    "full_name": "Name",
+                    "registration_number": "RegNo",
+                    "email": "Email",
+                    "mobile_number": "Mobile",
+                },
                 "college_id": str(self.college1.id),
                 "department_id": str(self.dept1.id),
                 "new_batch_name": "Interrupted Cohort 2026",
@@ -409,49 +414,25 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(chg.status_code, 200)
         self.assertEqual(client.post("/api/auth/refresh/").status_code, status.HTTP_401_UNAUTHORIZED)
 
-        # Self-service password reset when email fails MUST invalidate newly issued reset token without breaking password!
-        with self.settings(INVITATION_ASYNC_DISPATCH=False):
-            with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP down")):
-                with self.captureOnCommitCallbacks(execute=True):
-                    rst_fail = APIClient().post(
-                        "/api/auth/password-reset/request/", {"email": "student1@csl.local"}, format="json"
-                    )
-                    self.assertEqual(rst_fail.status_code, 200)
-        self.assertFalse(
-            PasswordSetupToken.objects.filter(
-                user=self.student1_user, purpose=PasswordSetupToken.Purpose.RESET, used_at__isnull=True
-            ).exists()
-        )
-
-        # Self-service password reset succeeds when outbox delivers email; expired token rejected
+        # Self-service email password reset and setup-password token routes are cleanly disabled without sending mail
         mail.outbox.clear()
-        with self.settings(INVITATION_ASYNC_DISPATCH=False):
-            with self.captureOnCommitCallbacks(execute=True):
-                self.assertEqual(
-                    APIClient()
-                    .post("/api/auth/password-reset/request/", {"email": "student1@csl.local"}, format="json")
-                    .status_code,
-                    200,
-                )
-        self.assertEqual(len(mail.outbox), 1)
-        tok_obj = PasswordSetupToken.objects.filter(
-            user=self.student1_user, purpose=PasswordSetupToken.Purpose.RESET, used_at__isnull=True
-        ).first()
-        self.assertIsNotNone(tok_obj)
+        rst_disabled = APIClient().post("/api/auth/password-reset/request/", {"email": "student1@csl.local"}, format="json")
+        self.assertEqual(rst_disabled.status_code, 200)
+        self.assertTrue(rst_disabled.data.get("disabled"))
+        self.assertEqual(len(mail.outbox), 0)
 
-        # Simulate expired setup token
-        _, raw_expired, _ = PasswordSetupToken.issue_for_user(self.tutor2, valid_hours=-1)
-        exp_setup = APIClient().post(
+        _, raw_token, _ = PasswordSetupToken.issue_for_user(self.tutor2, valid_hours=4)
+        setup_disabled = APIClient().post(
             "/api/auth/setup-password/",
             {
                 "uid": str(self.tutor2.id),
-                "token": raw_expired,
+                "token": raw_token,
                 "new_password": "NewTutorPassword!123",
                 "confirm_password": "NewTutorPassword!123",
             },
             format="json",
         )
-        self.assertEqual(exp_setup.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(setup_disabled.status_code, status.HTTP_400_BAD_REQUEST)
 
         # Deactivation via PATCH also blacklists refresh tokens
         su = self.auth_client("super@csl.local")

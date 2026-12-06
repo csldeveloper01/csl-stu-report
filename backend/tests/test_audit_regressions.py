@@ -185,33 +185,40 @@ class AuditRegressionTests(BasePlatformTestMixin, APITestCase):
     def test_no_token_leak_email_failure_and_refresh_invalidation(self):
         su_client = self.auth_client("super@csl.local")
 
-        # 1. Student creation never exposes setup_url or tokens and queues invitation in outbox
-        with self.captureOnCommitCallbacks(execute=False):
-            s_resp = su_client.post(
-                "/api/admin/students/",
-                {
-                    "full_name": "No Leak Student",
-                    "email": "noleak@csl.local",
-                    "registration_number": "ALPHA26999",
-                    "batch": str(self.batch1.id),
-                },
-                format="json",
-            )
+        # 1. Student creation with manual password never exposes password or setup_url and is active immediately
+        s_resp = su_client.post(
+            "/api/admin/students/",
+            {
+                "full_name": "No Leak Student",
+                "email": "noleak@csl.local",
+                "registration_number": "ALPHA26999",
+                "batch": str(self.batch1.id),
+                "password": "StudentDirect!123",
+                "confirm_password": "StudentDirect!123",
+            },
+            format="json",
+        )
         self.assertEqual(s_resp.status_code, 201)
         self.assertNotIn("setup_url", s_resp.data)
-        self.assertEqual(s_resp.data["invitation_delivery_status"], "PENDING")
-        self.assertIsNone(s_resp.data["invitation_email_sent"])
+        self.assertNotIn("password", s_resp.data)
+        self.assertTrue(s_resp.data["is_active"])
+        self.assertEqual(s_resp.data["onboarding_status"], "ACTIVE")
 
-        # 2. Email delivery failure is queued cleanly via outbox (202), recorded as FAILED on dispatch, never corrupts password
-        with self.settings(INVITATION_ASYNC_DISPATCH=False):
-            with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP down")):
-                with self.captureOnCommitCallbacks(execute=True):
-                    fail_reset = su_client.post(f"/api/admin/students/{self.student1.id}/reset-password/")
-                    self.assertEqual(fail_reset.status_code, status.HTTP_202_ACCEPTED)
-                    self.assertNotIn("setup_url", fail_reset.data)
+        # 2. Super Admin password reset updates password hash directly, invalidates refresh tokens, and needs no email
+        s1_login_client = APIClient()
+        s1_login_client.post("/api/auth/login/", {"email": "student1@csl.local", "password": "StrongPassword!123"}, format="json")
+        with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP down")):
+            direct_reset = su_client.post(
+                f"/api/admin/students/{self.student1.id}/reset-password/",
+                {"new_password": "ResetStudent!999", "confirm_password": "ResetStudent!999"},
+                format="json",
+            )
+            self.assertEqual(direct_reset.status_code, status.HTTP_200_OK)
+            self.assertNotIn("password", direct_reset.data["student"])
+        self.assertEqual(s1_login_client.post("/api/auth/refresh/").status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(
             APIClient()
-            .post("/api/auth/login/", {"email": "student1@csl.local", "password": "StrongPassword!123"}, format="json")
+            .post("/api/auth/login/", {"email": "student1@csl.local", "password": "ResetStudent!999"}, format="json")
             .status_code,
             status.HTTP_200_OK,
         )
@@ -227,12 +234,12 @@ class AuditRegressionTests(BasePlatformTestMixin, APITestCase):
         su_client = self.auth_client("super@csl.local")
 
         # UTF-16 & Windows-1252 CSV parsing
-        utf16_bytes = "Name,RegNo,Email\nJosé García,ALPHA26501,jose@csl.local\n".encode("utf-16")
+        utf16_bytes = "Name,RegNo,Email,Mobile\nJosé García,ALPHA26501,jose@csl.local,9876540501\n".encode("utf-16")
         p1 = su_client.post("/api/admin/imports/parse/", {"file": SimpleUploadedFile("utf16.csv", utf16_bytes)}, format="multipart")
         self.assertEqual(p1.status_code, 201)
         self.assertEqual(p1.data["job"]["detected_encoding"], "utf-16")
 
-        win1252_bytes = "Name;RegNo;Email\nRenée Müller;ALPHA26502;renee@csl.local\n".encode("cp1252")
+        win1252_bytes = "Name;RegNo;Email;Mobile\nRenée Müller;ALPHA26502;renee@csl.local;9876540502\n".encode("cp1252")
         p2 = su_client.post("/api/admin/imports/parse/", {"file": SimpleUploadedFile("win1252.csv", win1252_bytes)}, format="multipart")
         self.assertEqual(p2.status_code, 201)
         job_id = p2.data["job"]["id"]
@@ -241,7 +248,12 @@ class AuditRegressionTests(BasePlatformTestMixin, APITestCase):
         su_client.post(
             f"/api/admin/imports/{job_id}/validate/",
             {
-                "column_mapping": {"full_name": "Name", "registration_number": "RegNo", "email": "Email"},
+                "column_mapping": {
+                    "full_name": "Name",
+                    "registration_number": "RegNo",
+                    "email": "Email",
+                    "mobile_number": "Mobile",
+                },
                 "college_id": str(self.college1.id),
                 "department_id": str(self.dept1.id),
                 "batch_id": str(self.batch1.id),
@@ -266,7 +278,7 @@ class AuditRegressionTests(BasePlatformTestMixin, APITestCase):
         ImportRow.objects.create(
             job=job,
             row_number=3,
-            raw_data={},
+            raw_data={"Mobile": "9876540503"},
             full_name="Retry Student",
             registration_number="ALPHA26503",
             email="retry@csl.local",

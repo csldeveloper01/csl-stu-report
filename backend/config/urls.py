@@ -35,6 +35,7 @@ urlpatterns = [
     path("api/admin/students/", include("apps.students.admin_urls")),
     path("api/admin/tutors/", include("apps.tutors.admin_urls")),
     path("api/admin/college-admins/", include("apps.organisations.college_admin_urls")),
+    path("api/admin/super-admins/", include("apps.accounts.admin_urls")),
     path("api/tutor/", include("apps.tutors.urls")),
     path("api/tutor/coding/", include("apps.coding.tutor_urls")),
     path("api/tutor/courses/", include("apps.courses.tutor_urls")),

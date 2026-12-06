@@ -9,11 +9,10 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import InvitationOutbox, User
 from apps.accounts.permissions import IsStudentRole, IsSuperuserRole
-from apps.accounts.serializers import UserContextSerializer
+from apps.accounts.serializers import AdminSetPasswordSerializer, UserContextSerializer
 from apps.accounts.utils import (
+    admin_set_user_password,
     blacklist_user_refresh_tokens,
-    enqueue_admin_password_reset,
-    resend_user_invitation,
     toggle_user_account_status,
 )
 from apps.audit.services import log_audit
@@ -116,31 +115,33 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
         student = self.get_object()
-        outbox = enqueue_admin_password_reset(
+        serializer = AdminSetPasswordSerializer(data=request.data, context={"target_user": student.user})
+        serializer.is_valid(raise_exception=True)
+        admin_set_user_password(
             student.user,
+            new_password=serializer.validated_data["new_password"],
             request=request,
             college_id=student.batch.department.college_id,
             batch_id=student.batch_id,
         )
-        student.user._latest_outbox = outbox
+        refreshed = self.get_queryset().get(id=student.id)
         return Response(
-            {"detail": "Password reset invitation queued for delivery.", "student": StudentAdminSerializer(student).data},
-            status=status.HTTP_202_ACCEPTED,
+            {"detail": "Student password updated successfully.", "student": StudentAdminSerializer(refreshed).data},
+            status=status.HTTP_200_OK,
         )
 
     @action(detail=True, methods=["post"], url_path="resend-invitation")
     def resend_invitation(self, request, pk=None):
-        student = self.get_object()
-        outbox = resend_user_invitation(
-            student.user,
-            subject="CSL Platform — Student Account Setup",
-            body_prefix=f"Hello {student.user.full_name},\n\nYour CSL student account ({student.registration_number}) for batch {student.batch.name} is ready.",
-            request=request,
-            college_id=student.batch.department.college_id,
-            batch_id=student.batch_id,
+        return Response(
+            {
+                "error": {
+                    "code": "email_workflow_disabled",
+                    "message": "Email invitations are disabled. Manage passwords directly through Super Admin actions.",
+                    "details": None,
+                }
+            },
+            status=status.HTTP_400_BAD_REQUEST,
         )
-        student.user._latest_outbox = outbox
-        return Response(StudentAdminSerializer(student).data, status=status.HTTP_202_ACCEPTED)
 
     @action(detail=True, methods=["post"], url_path="correct-batch")
     @transaction.atomic

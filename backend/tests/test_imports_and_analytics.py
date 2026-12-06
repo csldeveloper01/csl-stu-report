@@ -16,12 +16,12 @@ class ImportsAnalyticsAndE2ETests(BasePlatformTestMixin, APITestCase):
     def test_csv_import_partial_success_duplicate_prevention_and_error_report(self):
         su_client = self.auth_client("super@csl.local")
         csv_content = (
-            "Name;RegNo;Email\n"
-            "Alice Johnson;ALPHA26010;alice@csl.local\n"
-            "Bob Invalid;;bob@csl.local\n"
-            "Dup Existing;ALPHA26001;student1@csl.local\n"
-            "Charlie BadEmail;ALPHA26011;not-an-email\n"
-            "Diana Prince;ALPHA26012;diana@csl.local\n"
+            "Name;RegNo;Email;Mobile\n"
+            "Alice Johnson;ALPHA26010;alice@csl.local;9876543210\n"
+            "Bob Invalid;;bob@csl.local;9876543211\n"
+            "Dup Existing;ALPHA26001;student1@csl.local;9876543212\n"
+            "Charlie BadEmail;ALPHA26011;not-an-email;9876543213\n"
+            "Diana Prince;ALPHA26012;diana@csl.local;9876540009\n"
         ).encode("utf-8-sig")
 
         upload = SimpleUploadedFile("students.csv", csv_content, content_type="text/csv")
@@ -33,7 +33,12 @@ class ImportsAnalyticsAndE2ETests(BasePlatformTestMixin, APITestCase):
         val_resp = su_client.post(
             f"/api/admin/imports/{job_id}/validate/",
             {
-                "column_mapping": {"full_name": "Name", "registration_number": "RegNo", "email": "Email"},
+                "column_mapping": {
+                    "full_name": "Name",
+                    "registration_number": "RegNo",
+                    "email": "Email",
+                    "mobile_number": "Mobile",
+                },
                 "college_id": str(self.college1.id),
                 "department_id": str(self.dept1.id),
                 "batch_id": str(self.batch1.id),
@@ -66,8 +71,8 @@ class ImportsAnalyticsAndE2ETests(BasePlatformTestMixin, APITestCase):
         ws1.append(["Ignore"])
 
         ws2 = wb.create_sheet("CSE_Students")
-        ws2.append(["Full Name", "Registration Number", "Email Address"])
-        ws2.append(["Eve Adams", "ALPHA26020", "eve@csl.local"])
+        ws2.append(["Full Name", "Registration Number", "Email Address", "Mobile Number"])
+        ws2.append(["Eve Adams", "ALPHA26020", "eve@csl.local", "9988770042"])
         buf = io.BytesIO()
         wb.save(buf)
         buf.seek(0)
@@ -98,6 +103,7 @@ class ImportsAnalyticsAndE2ETests(BasePlatformTestMixin, APITestCase):
                     "full_name": "Full Name",
                     "registration_number": "Registration Number",
                     "email": "Email Address",
+                    "mobile_number": "Mobile Number",
                 },
                 "college_id": str(self.college1.id),
                 "department_id": str(self.dept1.id),

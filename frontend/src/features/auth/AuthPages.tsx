@@ -1,9 +1,8 @@
-import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, extractApiError } from '../../api/client';
+import { extractApiError } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { Button } from '../../components/ui/Button';
@@ -117,68 +116,23 @@ export function LoginPage() {
   );
 }
 
-const resetRequestSchema = z.object({
-  email: z.string().email('Enter a valid email address.'),
-});
-
 export function ForgotPasswordPage() {
-  const { notify } = useToast();
-  const [submitted, setSubmitted] = useState(false);
-  const {
-    register,
-    handleSubmit,
-    setError,
-    formState: { errors, isSubmitting },
-  } = useForm<{ email: string }>({ resolver: zodResolver(resetRequestSchema) });
-
-  const onSubmit = async (values: { email: string }) => {
-    try {
-      await api.post('/auth/password-reset/request/', values);
-      setSubmitted(true);
-      notify('If an active registered account matches that email, password reset instructions have been queued for delivery.', 'success');
-    } catch (err) {
-      const msg = extractApiError(err);
-      setError('root', { message: msg });
-      notify(msg, 'error');
-    }
-  };
-
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <div className="w-full max-w-md space-y-5">
         <div className="text-center">
           <img src="/assets/csl-typography.png" alt="CSL" className="h-10 mx-auto object-contain" />
-          <h1 className="mt-3 text-lg font-bold text-slate-900">Reset Password</h1>
+          <h1 className="mt-3 text-lg font-bold text-slate-900">Password Assistance</h1>
         </div>
         <Card>
-          <CardContent className="p-6">
-            {submitted ? (
-              <div className="space-y-4 text-center">
-                <p className="text-sm text-slate-700">
-                  If an active registered account matches your email address, password reset instructions have been queued for delivery.
-                </p>
-                <Link to="/login" className="inline-block text-sm font-medium text-[#114b9a] hover:underline">
-                  Return to sign in
-                </Link>
-              </div>
-            ) : (
-              <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-                {errors.root?.message && (
-                  <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
-                    {errors.root.message}
-                  </div>
-                )}
-                <Input label="Account Email" type="email" error={errors.email?.message} {...register('email')} />
-                <Button type="submit" className="w-full" loading={isSubmitting}>
-                  Send Reset Link
-                </Button>
-                <div className="text-center">
-                  <Link to="/login" className="text-xs text-slate-500 hover:text-slate-900">
-                    Back to login
-                  </Link>
-                </div>
-              </form>
-            )}
+          <CardContent className="p-6 space-y-4 text-center">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700">
+              Self-service email password reset is currently disabled. Please contact your institutional{' '}
+              <strong className="text-slate-900">Super Admin</strong> to reset your password directly.
+            </div>
+            <Link to="/login" className="inline-block text-sm font-medium text-[#114b9a] hover:underline">
+              Return to sign in
+            </Link>
           </CardContent>
         </Card>
       </div>
@@ -186,68 +140,23 @@ export function ForgotPasswordPage() {
   );
 }
 
-const setupSchema = z
-  .object({
-    new_password: z.string().min(8, 'Password must be at least 8 characters.'),
-    confirm_password: z.string().min(8, 'Please confirm your password.'),
-  })
-  .refine((d) => d.new_password === d.confirm_password, {
-    message: 'Passwords do not match.',
-    path: ['confirm_password'],
-  });
-
 export function SetupPasswordPage() {
-  const navigate = useNavigate();
-  const { notify } = useToast();
-  const [serverError, setServerError] = useState<string | null>(null);
-  const params = new URLSearchParams(window.location.search);
-  const uid = params.get('uid') || '';
-  const token = params.get('token') || '';
-
-  const {
-    register,
-    handleSubmit,
-    formState: { errors, isSubmitting },
-  } = useForm<z.infer<typeof setupSchema>>({ resolver: zodResolver(setupSchema) });
-
-  const onSubmit = async (values: z.infer<typeof setupSchema>) => {
-    setServerError(null);
-    try {
-      await api.post('/auth/setup-password/', { uid, token, ...values });
-      notify('Registration complete and account activated. Please sign in.', 'success');
-      navigate('/login', { replace: true });
-    } catch (err) {
-      const msg = extractApiError(err, 'Invalid or expired setup link.');
-      setServerError(msg);
-      notify(msg, 'error');
-    }
-  };
-
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <div className="w-full max-w-md space-y-5">
         <div className="text-center">
           <img src="/assets/csl-typography.png" alt="CSL" className="h-10 mx-auto object-contain" />
-          <h1 className="mt-3 text-lg font-bold text-slate-900">Set Your CSL Password</h1>
+          <h1 className="mt-3 text-lg font-bold text-slate-900">Account Password Setup</h1>
         </div>
         <Card>
-          <CardContent className="p-6">
-            {!uid || !token ? (
-              <p className="text-sm text-rose-600 text-center">Invalid password setup link. Request a new invitation from your administrator.</p>
-            ) : (
-              <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-                {serverError && (
-                  <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
-                    {serverError}
-                  </div>
-                )}
-                <Input label="New Password" type="password" error={errors.new_password?.message} {...register('new_password')} />
-                <Input label="Confirm Password" type="password" error={errors.confirm_password?.message} {...register('confirm_password')} />
-                <Button type="submit" className="w-full" loading={isSubmitting}>
-                  Activate Account &amp; Save Password
-                </Button>
-              </form>
-            )}
+          <CardContent className="p-6 space-y-4 text-center">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700">
+              Email-based password setup links are currently disabled. Sign in with the credentials assigned by your{' '}
+              <strong className="text-slate-900">Super Admin</strong> (or your student default password), or contact your Super Admin for assistance.
+            </div>
+            <Link to="/login" className="inline-block text-sm font-medium text-[#114b9a] hover:underline">
+              Go to sign in
+            </Link>
           </CardContent>
         </Card>
       </div>

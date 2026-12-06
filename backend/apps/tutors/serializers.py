@@ -3,7 +3,8 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from apps.accounts.models import User
-from apps.accounts.utils import enqueue_password_setup_invitation, extract_latest_invitation_meta
+from apps.accounts.serializers import validate_initial_password_pair
+from apps.accounts.utils import extract_latest_invitation_meta
 from apps.organisations.models import Batch, TutorBatchAssignment
 
 
@@ -24,6 +25,8 @@ class TutorAdminSerializer(serializers.ModelSerializer):
     batch_ids = serializers.ListField(
         child=serializers.UUIDField(), write_only=True, required=False, default=list
     )
+    password = serializers.CharField(write_only=True, trim_whitespace=False, required=False)
+    confirm_password = serializers.CharField(write_only=True, trim_whitespace=False, required=False)
     invitation_email_sent = serializers.SerializerMethodField()
     invitation_delivery_status = serializers.SerializerMethodField()
     invitation_delivery_stage = serializers.SerializerMethodField()
@@ -41,6 +44,8 @@ class TutorAdminSerializer(serializers.ModelSerializer):
             "is_active",
             "onboarding_status",
             "must_change_password",
+            "password",
+            "confirm_password",
             "assigned_batches",
             "batch_ids",
             "invitation_email_sent",
@@ -89,17 +94,29 @@ class TutorAdminSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("A user with this email already exists.")
         return normalized
 
+    def validate(self, attrs):
+        if not self.instance:
+            validate_initial_password_pair(
+                attrs,
+                email=attrs.get("email", ""),
+                full_name=attrs.get("full_name", ""),
+            )
+        return attrs
+
     @transaction.atomic
     def create(self, validated_data):
         batch_ids = validated_data.pop("batch_ids", [])
+        password = validated_data.pop("password")
+        validated_data.pop("confirm_password", None)
         request = self.context.get("request")
         tutor = User.objects.create_user(
             email=validated_data["email"],
             full_name=validated_data["full_name"],
             role=User.Role.TUTOR,
-            is_active=False,
-            must_change_password=True,
-            onboarding_status=User.OnboardingStatus.PENDING_REGISTRATION,
+            password=password,
+            is_active=True,
+            must_change_password=False,
+            onboarding_status=User.OnboardingStatus.ACTIVE,
         )
         if batch_ids:
             batches = list(Batch.objects.filter(id__in=batch_ids, is_active=True))
@@ -115,16 +132,13 @@ class TutorAdminSerializer(serializers.ModelSerializer):
                     assigned_at=now,
                 )
 
-        tutor._latest_outbox = enqueue_password_setup_invitation(
-            tutor,
-            subject="CSL Platform — Tutor Account Invitation",
-            body_prefix=f"Hello {tutor.full_name},\n\nYour CSL Tutor account has been created.",
-        )
         return tutor
 
     @transaction.atomic
     def update(self, instance, validated_data):
         validated_data.pop("batch_ids", None)
+        validated_data.pop("password", None)
+        validated_data.pop("confirm_password", None)
         if "email" in validated_data:
             instance.email = validated_data["email"]
         if "full_name" in validated_data:

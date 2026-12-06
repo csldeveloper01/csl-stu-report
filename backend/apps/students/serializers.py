@@ -2,7 +2,8 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.accounts.models import User
-from apps.accounts.utils import enqueue_password_setup_invitation, extract_latest_invitation_meta
+from apps.accounts.serializers import validate_initial_password_pair
+from apps.accounts.utils import extract_latest_invitation_meta
 from apps.organisations.models import Batch
 from apps.students.models import StudentProfile
 
@@ -13,6 +14,8 @@ class StudentAdminSerializer(serializers.ModelSerializer):
     is_active = serializers.BooleanField(source="user.is_active", default=True)
     onboarding_status = serializers.CharField(source="user.onboarding_status", read_only=True)
     must_change_password = serializers.BooleanField(source="user.must_change_password", read_only=True)
+    password = serializers.CharField(write_only=True, trim_whitespace=False, required=False)
+    confirm_password = serializers.CharField(write_only=True, trim_whitespace=False, required=False)
     batch_name = serializers.CharField(source="batch.name", read_only=True)
     batch_code = serializers.CharField(source="batch.code", read_only=True)
     department_id = serializers.UUIDField(source="batch.department_id", read_only=True)
@@ -35,6 +38,8 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "email",
             "full_name",
             "registration_number",
+            "password",
+            "confirm_password",
             "batch",
             "batch_name",
             "batch_code",
@@ -109,34 +114,40 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             batch = attrs.get("batch")
             if batch and (not batch.is_active or not batch.department.is_active or not batch.department.college.is_active):
                 raise serializers.ValidationError({"batch": "Selected batch or its organisation is inactive."})
+            user_data = attrs.get("user", {})
+            validate_initial_password_pair(
+                attrs,
+                email=user_data.get("email", ""),
+                full_name=user_data.get("full_name", ""),
+            )
         return attrs
 
     @transaction.atomic
     def create(self, validated_data):
         user_data = validated_data.pop("user")
+        password = validated_data.pop("password")
+        validated_data.pop("confirm_password", None)
         batch = validated_data["batch"]
         user = User.objects.create_user(
             email=user_data["email"],
             full_name=user_data["full_name"],
             role=User.Role.STUDENT,
-            is_active=False,
-            must_change_password=True,
-            onboarding_status=User.OnboardingStatus.PENDING_REGISTRATION,
+            password=password,
+            is_active=True,
+            must_change_password=False,
+            onboarding_status=User.OnboardingStatus.ACTIVE,
         )
         profile = StudentProfile.objects.create(
             user=user,
             batch=batch,
             registration_number=validated_data["registration_number"],
         )
-        user._latest_outbox = enqueue_password_setup_invitation(
-            user,
-            subject="CSL Platform — Student Account Setup",
-            body_prefix=f"Hello {user.full_name},\n\nYour CSL student account ({profile.registration_number}) for batch {batch.name} is ready.",
-        )
         return profile
 
     @transaction.atomic
     def update(self, instance, validated_data):
+        validated_data.pop("password", None)
+        validated_data.pop("confirm_password", None)
         user_data = validated_data.pop("user", {})
         user = instance.user
         if "email" in user_data:

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { KeyRound, Mail, Pencil, Plus, Power } from 'lucide-react';
+import { KeyRound, Pencil, Plus, Power } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { College, CollegeAdminRecord, PaginatedResponse } from '../../types';
@@ -12,11 +12,25 @@ import { Card } from '../../components/ui/Card';
 import { Input, Select } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { AccountLifecycleBadge, InvitationStatusBadge } from '../../components/ui/Badge';
+import { AccountLifecycleBadge } from '../../components/ui/Badge';
+import { PasswordCreationFields, SetPasswordModal } from '../../components/ui/PasswordFields';
 import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
-const caSchema = z.object({
+const caCreateSchema = z
+  .object({
+    full_name: z.string().min(2, 'Full name is required.'),
+    email: z.string().email('Valid email is required.'),
+    college: z.string().min(1, 'Select a college.'),
+    password: z.string().min(8, 'Password must be at least 8 characters.'),
+    confirm_password: z.string().min(8, 'Please confirm the password.'),
+  })
+  .refine((d) => d.password === d.confirm_password, {
+    message: 'Passwords do not match.',
+    path: ['confirm_password'],
+  });
+
+const caEditSchema = z.object({
   full_name: z.string().min(2, 'Full name is required.'),
   email: z.string().email('Valid email is required.'),
   college: z.string().min(1, 'Select a college.'),
@@ -29,6 +43,8 @@ export function CollegeAdminsPage() {
   const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CollegeAdminRecord | null>(null);
+  const [showCreatePwd, setShowCreatePwd] = useState(false);
+  const [pwdTarget, setPwdTarget] = useState<CollegeAdminRecord | null>(null);
 
   const collegesQuery = useQuery({
     queryKey: ['colleges-all'],
@@ -44,29 +60,30 @@ export function CollegeAdminsPage() {
     },
   });
 
-  const {
-    register,
-    handleSubmit,
-    reset,
-    formState: { errors, isSubmitting },
-  } = useForm<z.infer<typeof caSchema>>({ resolver: zodResolver(caSchema) });
+  const createForm = useForm<z.infer<typeof caCreateSchema>>({
+    resolver: zodResolver(caCreateSchema),
+  });
+  const editForm = useForm<z.infer<typeof caEditSchema>>({
+    resolver: zodResolver(caEditSchema),
+  });
 
-  const onSubmit = async (values: z.infer<typeof caSchema>) => {
+  const onCreate = async (values: z.infer<typeof caCreateSchema>) => {
     try {
-      if (editing) {
-        await api.patch(`/admin/college-admins/${editing.id}/`, values);
-        notify('College Admin updated.', 'success');
-      } else {
-        const res = await api.post<CollegeAdminRecord>('/admin/college-admins/', values);
-        const stage = res.data.invitation_delivery_stage;
-        if (stage === 'FAILED' || stage === 'RETRY_SCHEDULED' || res.data.invitation_email_sent === false) {
-          notify('College Admin created (Pending Registration), but invitation email failed. Use Resend Invite once transport is healthy.', 'error');
-        } else if (stage === 'SENT_TO_SMTP' || res.data.invitation_email_sent === true) {
-          notify('College Admin created (Pending Registration) and setup invitation sent to SMTP.', 'success');
-        } else {
-          notify('College Admin created (Pending Registration). Setup invitation queued for delivery.', 'success');
-        }
-      }
+      await api.post<CollegeAdminRecord>('/admin/college-admins/', values);
+      notify('College Admin account created and active for immediate sign-in.', 'success');
+      setModalOpen(false);
+      createForm.reset();
+      qc.invalidateQueries({ queryKey: ['admin-college-admins'] });
+    } catch (err) {
+      notify(extractApiError(err), 'error');
+    }
+  };
+
+  const onEdit = async (values: z.infer<typeof caEditSchema>) => {
+    if (!editing) return;
+    try {
+      await api.patch(`/admin/college-admins/${editing.id}/`, values);
+      notify('College Admin updated.', 'success');
       setModalOpen(false);
       qc.invalidateQueries({ queryKey: ['admin-college-admins'] });
     } catch (err) {
@@ -83,24 +100,6 @@ export function CollegeAdminsPage() {
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
-  const resetPwdMutation = useMutation({
-    mutationFn: async (id: string) => (await api.post<{ detail: string }>(`/admin/college-admins/${id}/reset-password/`)).data,
-    onSuccess: (res) => {
-      notify(res.detail || 'Password reset invitation queued for delivery.', 'success');
-      qc.invalidateQueries({ queryKey: ['admin-college-admins'] });
-    },
-    onError: (err) => notify(extractApiError(err), 'error'),
-  });
-
-  const resendInviteMutation = useMutation({
-    mutationFn: async (id: string) => (await api.post<CollegeAdminRecord>(`/admin/college-admins/${id}/resend-invitation/`)).data,
-    onSuccess: () => {
-      notify('Setup invitation queued for delivery.', 'success');
-      qc.invalidateQueries({ queryKey: ['admin-college-admins'] });
-    },
-    onError: (err) => notify(extractApiError(err), 'error'),
-  });
-
   const collegeOptions = (collegesQuery.data || []).filter((c) => c.is_active).map((c) => ({ value: c.id, label: `${c.name} (${c.code})` }));
 
   return (
@@ -112,7 +111,8 @@ export function CollegeAdminsPage() {
           <Button
             onClick={() => {
               setEditing(null);
-              reset({ full_name: '', email: '', college: '' });
+              setShowCreatePwd(false);
+              createForm.reset({ full_name: '', email: '', college: '', password: '', confirm_password: '' });
               setModalOpen(true);
             }}
             icon={<Plus className="h-4 w-4" />}
@@ -168,25 +168,13 @@ export function CollegeAdminsPage() {
                 {
                   key: 'status',
                   header: 'Status',
-                  render: (r) => (
-                    <div className="flex flex-col items-start gap-1">
-                      <AccountLifecycleBadge onboardingStatus={r.onboarding_status} isActive={r.is_active} />
-                      <InvitationStatusBadge
-                        stage={r.invitation_delivery_stage}
-                        status={r.invitation_delivery_status}
-                        mustChangePassword={r.must_change_password}
-                        nextRetryAt={r.invitation_next_retry_at}
-                        error={r.invitation_last_error}
-                      />
-                    </div>
-                  ),
+                  render: (r) => <AccountLifecycleBadge onboardingStatus={r.onboarding_status} isActive={r.is_active} />,
                 },
                 {
                   key: 'actions',
                   header: 'Actions',
                   className: 'text-right',
                   render: (r) => {
-                    const isPending = r.onboarding_status === 'PENDING_REGISTRATION' || r.onboarding_status === 'INVITATION_SENT';
                     const isSuspended = r.onboarding_status === 'SUSPENDED';
                     return (
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -195,26 +183,15 @@ export function CollegeAdminsPage() {
                           variant="outline"
                           onClick={() => {
                             setEditing(r);
-                            reset({ full_name: r.full_name, email: r.email, college: r.college });
+                            editForm.reset({ full_name: r.full_name, email: r.email, college: r.college });
                             setModalOpen(true);
                           }}
                           icon={<Pencil className="h-3.5 w-3.5" />}
                         >
                           Edit
                         </Button>
-                        {isPending && !isSuspended && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            loading={resendInviteMutation.isPending}
-                            onClick={() => resendInviteMutation.mutate(r.id)}
-                            icon={<Mail className="h-3.5 w-3.5" />}
-                          >
-                            Resend Invite
-                          </Button>
-                        )}
-                        {r.onboarding_status === 'ACTIVE' && r.is_active && (
-                          <Button size="sm" variant="ghost" onClick={() => resetPwdMutation.mutate(r.id)} icon={<KeyRound className="h-3.5 w-3.5" />}>
+                        {!isSuspended && (
+                          <Button size="sm" variant="outline" onClick={() => setPwdTarget(r)} icon={<KeyRound className="h-3.5 w-3.5" />}>
                             Reset Pwd
                           </Button>
                         )}
@@ -233,16 +210,53 @@ export function CollegeAdminsPage() {
       </Card>
 
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? 'Edit College Admin' : 'Create College Admin'}>
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-          <Input label="Full Name" error={errors.full_name?.message} {...register('full_name')} />
-          <Input label="Email Address" type="email" error={errors.email?.message} {...register('email')} />
-          <Select label="College" placeholder="Select College" options={collegeOptions} error={errors.college?.message} {...register('college')} />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" type="button" onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button type="submit" loading={isSubmitting}>{editing ? 'Save Changes' : 'Create Account'}</Button>
-          </div>
-        </form>
+        {editing ? (
+          <form onSubmit={editForm.handleSubmit(onEdit)} className="space-y-4">
+            <Input label="Full Name" error={editForm.formState.errors.full_name?.message} {...editForm.register('full_name')} />
+            <Input label="Email Address" type="email" error={editForm.formState.errors.email?.message} {...editForm.register('email')} />
+            <Select label="College" placeholder="Select College" options={collegeOptions} error={editForm.formState.errors.college?.message} {...editForm.register('college')} />
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" type="button" onClick={() => setModalOpen(false)}>Cancel</Button>
+              <Button type="submit" loading={editForm.formState.isSubmitting}>Save Changes</Button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={createForm.handleSubmit(onCreate)} className="space-y-4">
+            <Input label="Full Name" error={createForm.formState.errors.full_name?.message} {...createForm.register('full_name')} />
+            <Input label="Email Address" type="email" error={createForm.formState.errors.email?.message} {...createForm.register('email')} />
+            <Select label="College" placeholder="Select College" options={collegeOptions} error={createForm.formState.errors.college?.message} {...createForm.register('college')} />
+
+            <PasswordCreationFields
+              visible={showCreatePwd}
+              onToggleVisibility={() => setShowCreatePwd((v) => !v)}
+              onGenerate={(gen) => {
+                createForm.setValue('password', gen, { shouldValidate: true });
+                createForm.setValue('confirm_password', gen, { shouldValidate: true });
+                setShowCreatePwd(true);
+              }}
+              passwordError={createForm.formState.errors.password?.message}
+              confirmPasswordError={createForm.formState.errors.confirm_password?.message}
+              passwordFieldProps={createForm.register('password')}
+              confirmPasswordFieldProps={createForm.register('confirm_password')}
+            />
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" type="button" onClick={() => setModalOpen(false)}>Cancel</Button>
+              <Button type="submit" loading={createForm.formState.isSubmitting}>Create Account</Button>
+            </div>
+          </form>
+        )}
       </Modal>
+
+      <SetPasswordModal
+        open={Boolean(pwdTarget)}
+        onClose={() => setPwdTarget(null)}
+        accountName={pwdTarget?.full_name || ''}
+        accountEmail={pwdTarget?.email || ''}
+        roleLabel="College Admin"
+        endpoint={pwdTarget ? `/admin/college-admins/${pwdTarget.id}/reset-password/` : ''}
+        onSuccess={() => qc.invalidateQueries({ queryKey: ['admin-college-admins'] })}
+      />
     </div>
   );
 }

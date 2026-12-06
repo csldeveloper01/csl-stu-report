@@ -14,11 +14,15 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import User
 from apps.accounts.permissions import IsSuperuserRole
-from apps.accounts.utils import enqueue_password_setup_invitation
 from apps.audit.services import log_audit
 from apps.imports.models import ImportJob, ImportRow
 from apps.imports.serializers import ImportJobSerializer, ImportRowSerializer, ImportValidateRequestSerializer
-from apps.imports.services import guess_column_mapping, parse_uploaded_tabular_file, validate_import_rows
+from apps.imports.services import (
+    generate_student_import_password,
+    guess_column_mapping,
+    parse_uploaded_tabular_file,
+    validate_import_rows,
+)
 from apps.organisations.models import Batch, College, Department
 from apps.students.models import StudentProfile
 
@@ -272,9 +276,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
     created_count = 0
     failed_count = 0
     skipped_count = 0
-    email_queued = 0
-    email_sent = 0
-    email_failed = 0
+    mobile_col = (job.column_mapping or {}).get("mobile_number", "")
 
     try:
         for row in job.rows.all().order_by("row_number"):
@@ -290,34 +292,28 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
 
             # Process VALID rows (or FAILED rows during explicit retry)
             try:
+                mobile_raw = (row.raw_data or {}).get(mobile_col, "") if mobile_col else ""
+                initial_password = generate_student_import_password(row.registration_number, mobile_raw)
                 with transaction.atomic():
                     user = User.objects.create_user(
                         email=row.email,
                         full_name=row.full_name,
                         role=User.Role.STUDENT,
-                        is_active=False,
-                        must_change_password=True,
-                        onboarding_status=User.OnboardingStatus.PENDING_REGISTRATION,
+                        password=initial_password,
+                        is_active=True,
+                        must_change_password=False,
+                        onboarding_status=User.OnboardingStatus.ACTIVE,
                     )
                     student = StudentProfile.objects.create(
                         user=user,
                         batch=target_batch,
                         registration_number=row.registration_number,
                     )
-                    enqueue_password_setup_invitation(
-                        user,
-                        subject="CSL Platform — Student Account Invitation",
-                        body_prefix=(
-                            f"Hello {user.full_name},\n\n"
-                            f"Your CSL student account ({student.registration_number}) for batch {target_batch.name} is ready."
-                        ),
-                    )
                     row.status = ImportRow.Status.CREATED
                     row.created_student = student
                     row.error_message = ""
                     row.save(update_fields=["status", "created_student", "error_message"])
                     created_count += 1
-                    email_queued += 1
             except IntegrityError:
                 row.status = ImportRow.Status.FAILED
                 row.error_message = "Duplicate email or registration number conflict at persistence."
@@ -359,7 +355,6 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
             "created_count": created_count,
             "failed_count": failed_count,
             "skipped_count": skipped_count,
-            "email_queued": email_queued,
         },
         request=request,
     )
@@ -367,7 +362,6 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
     return Response(
         {
             "job": ImportJobSerializer(job).data,
-            "email_delivery": {"queued": email_queued, "sent": email_sent, "failed": email_failed},
             "rows": ImportRowSerializer(job.rows.all()[:500], many=True).data,
         }
     )
