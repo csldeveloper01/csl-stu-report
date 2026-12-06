@@ -130,6 +130,14 @@ interface CourseDetailResponse {
     description: string;
     learning_content: string;
     subtopics: Array<{ id: string; title: string; content: string }>;
+    batch_completion?: {
+      status: string;
+      submitted_students_count: number;
+      total_students_count: number;
+      completion_percentage: number;
+      approved_by_name: string | null;
+      approved_at: string | null;
+    };
     progress: {
       status: string;
       student_notes: string;
@@ -278,7 +286,9 @@ export function StudentCourseDetailPage() {
 
       <div className="space-y-4">
         {data.topics.map((t, idx) => {
-          const canRequest = t.progress.status === 'NOT_STARTED' || t.progress.status === 'CHANGES_REQUESTED';
+          const isBatchCompleted = t.batch_completion?.status === 'COMPLETED';
+          const canRequest =
+            !isBatchCompleted && (t.progress.status === 'NOT_STARTED' || t.progress.status === 'CHANGES_REQUESTED');
           return (
             <Card key={t.id}>
               <CardHeader className="flex flex-wrap items-start justify-between gap-3">
@@ -288,8 +298,12 @@ export function StudentCourseDetailPage() {
                   </CardTitle>
                   {t.description && <CardDescription>{t.description}</CardDescription>}
                 </div>
-                <div className="flex items-center gap-2">
-                  <StatusBadge status={t.progress.status} />
+                <div className="flex flex-wrap items-center gap-2">
+                  {isBatchCompleted ? (
+                    <StatusBadge status="COMPLETED" label="Completed (Batch Approved)" />
+                  ) : (
+                    <StatusBadge status={t.progress.status} />
+                  )}
                   {canRequest && (
                     <Button size="sm" onClick={() => setTopicModal({ id: t.id, title: t.title })} icon={<CheckCircle2 className="h-3.5 w-3.5" />}>
                       {t.progress.status === 'CHANGES_REQUESTED' ? 'Resubmit Completion' : 'Mark Completed'}
@@ -298,6 +312,13 @@ export function StudentCourseDetailPage() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
+                {isBatchCompleted && t.batch_completion?.approved_by_name && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                    Marked complete for batch by <strong>{t.batch_completion.approved_by_name}</strong>
+                    {t.batch_completion.approved_at ? ` on ${new Date(t.batch_completion.approved_at).toLocaleString()}` : ''}.
+                    {' '}Your individual status: <span className="font-semibold">{t.progress.status.replace(/_/g, ' ')}</span>
+                  </div>
+                )}
                 {t.learning_content && (
                   <div className="text-sm text-slate-700 whitespace-pre-wrap">{t.learning_content}</div>
                 )}

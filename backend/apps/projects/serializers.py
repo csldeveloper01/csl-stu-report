@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 from django.conf import settings
 from rest_framework import serializers
 
-from apps.projects.models import Project, ProjectAssignment, ProjectReviewHistory, ProjectSubmission
+from apps.projects.models import Project, ProjectAssignment, ProjectBatchAssignment, ProjectReviewHistory, ProjectSubmission
 
 ALLOWED_PROJECT_EXTENSIONS = {".pdf", ".zip", ".png", ".jpg", ".jpeg", ".md", ".txt"}
 
@@ -86,7 +86,7 @@ class ProjectAssignmentSerializer(serializers.ModelSerializer):
     project_description = serializers.CharField(source="project.description", read_only=True)
     project_instructions = serializers.CharField(source="project.instructions", read_only=True)
     reference_url = serializers.URLField(source="project.reference_url", read_only=True)
-    due_date = serializers.DateTimeField(source="project.due_date", read_only=True)
+    due_date = serializers.SerializerMethodField()
     student_id = serializers.UUIDField(source="student.id", read_only=True)
     student_name = serializers.CharField(source="student.user.full_name", read_only=True)
     registration_number = serializers.CharField(source="student.registration_number", read_only=True)
@@ -105,6 +105,8 @@ class ProjectAssignmentSerializer(serializers.ModelSerializer):
             "project_instructions",
             "reference_url",
             "due_date",
+            "assignment_scope",
+            "batch_assignment",
             "student_id",
             "student_name",
             "registration_number",
@@ -116,11 +118,22 @@ class ProjectAssignmentSerializer(serializers.ModelSerializer):
             "submissions",
         ]
 
+    def get_due_date(self, obj: ProjectAssignment):
+        return obj.due_date or obj.project.due_date
+
 
 class ProjectSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source="created_by.full_name", read_only=True)
     assignments_count = serializers.IntegerField(source="assignments.count", read_only=True)
+    batch_assignments_count = serializers.IntegerField(source="batch_assignments.count", read_only=True)
+    assignment_scope = serializers.ChoiceField(
+        choices=ProjectAssignment.Scope.choices,
+        write_only=True,
+        required=False,
+        default=ProjectAssignment.Scope.INDIVIDUAL,
+    )
     student_id = serializers.UUIDField(write_only=True, required=False, allow_null=True)
+    batch_id = serializers.UUIDField(write_only=True, required=False, allow_null=True)
 
     class Meta:
         model = Project
@@ -134,7 +147,10 @@ class ProjectSerializer(serializers.ModelSerializer):
             "created_by",
             "created_by_name",
             "assignments_count",
+            "batch_assignments_count",
+            "assignment_scope",
             "student_id",
+            "batch_id",
             "created_at",
             "updated_at",
         ]

@@ -2,6 +2,8 @@ from rest_framework import serializers
 
 from apps.courses.models import (
     BatchCourseAssignment,
+    BatchTopicCompletion,
+    BatchTopicCompletionHistory,
     Course,
     CourseCompletionHistory,
     CourseSubtopic,
@@ -241,3 +243,56 @@ class CourseCompletionDecisionSerializer(serializers.Serializer):
         if attrs["decision"] == StudentCourseCompletion.Status.CHANGES_REQUESTED and not attrs["feedback"].strip():
             raise serializers.ValidationError({"feedback": "A rejection reason is required when returning a course completion request."})
         return attrs
+
+
+class BatchTopicCompletionHistorySerializer(serializers.ModelSerializer):
+    actor_name = serializers.CharField(source="actor.full_name", read_only=True, default=None)
+    actor_role = serializers.CharField(source="actor.role", read_only=True, default=None)
+
+    class Meta:
+        model = BatchTopicCompletionHistory
+        fields = [
+            "id",
+            "event_type",
+            "actor_name",
+            "actor_role",
+            "submitted_students_count",
+            "total_students_count",
+            "completion_percentage",
+            "notes",
+            "created_at",
+        ]
+
+
+class BatchTopicCompletionSerializer(serializers.ModelSerializer):
+    approved_by_name = serializers.CharField(source="approved_by.full_name", read_only=True, default=None)
+    completion_percentage = serializers.FloatField(read_only=True)
+    can_approve = serializers.SerializerMethodField()
+    history = BatchTopicCompletionHistorySerializer(many=True, read_only=True)
+
+    class Meta:
+        model = BatchTopicCompletion
+        fields = [
+            "id",
+            "assignment",
+            "batch",
+            "course",
+            "topic",
+            "status",
+            "submitted_students_count",
+            "total_students_count",
+            "completion_percentage",
+            "can_approve",
+            "approved_by",
+            "approved_by_name",
+            "approved_at",
+            "notes",
+            "history",
+        ]
+
+    def get_can_approve(self, obj: BatchTopicCompletion) -> bool:
+        return (
+            obj.status == BatchTopicCompletion.Status.ELIGIBLE_FOR_APPROVAL
+            and obj.total_students_count > 0
+            and (obj.submitted_students_count * 100 >= 75 * obj.total_students_count)
+        )

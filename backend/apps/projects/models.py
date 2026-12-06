@@ -28,8 +28,34 @@ class Project(models.Model):
         return self.title
 
 
+class ProjectBatchAssignment(models.Model):
+    """Tracks batch-wide project assignment metadata for history and aggregated progress monitoring."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name="batch_assignments")
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="project_batch_assignments")
+    assigned_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="project_batch_assignments_made"
+    )
+    due_date = models.DateTimeField(null=True, blank=True)
+    assigned_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-assigned_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["project", "batch"], name="uniq_project_batch_assignment"),
+        ]
+        indexes = [
+            models.Index(fields=["batch", "assigned_at"]),
+        ]
+
+
 class ProjectAssignment(models.Model):
-    """Assigns a Project individually to a single Student."""
+    """Assigns a Project to an individual Student (directly or via batch assignment)."""
+
+    class Scope(models.TextChoices):
+        INDIVIDUAL = "INDIVIDUAL", "Individual Student"
+        BATCH = "BATCH", "Entire Batch"
 
     class Status(models.TextChoices):
         ASSIGNED = "ASSIGNED", "Assigned"
@@ -43,6 +69,17 @@ class ProjectAssignment(models.Model):
     project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name="assignments")
     student = models.ForeignKey(StudentProfile, on_delete=models.PROTECT, related_name="project_assignments")
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="project_assignments")
+    assignment_scope = models.CharField(
+        max_length=16, choices=Scope.choices, default=Scope.INDIVIDUAL, db_index=True
+    )
+    batch_assignment = models.ForeignKey(
+        ProjectBatchAssignment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="student_assignments",
+    )
+    due_date = models.DateTimeField(null=True, blank=True)
     assigned_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="project_assignments_made"
     )

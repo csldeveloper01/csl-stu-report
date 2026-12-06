@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Lock, Pencil, Plus, UserPlus } from 'lucide-react';
+import { Layers, Lock, Pencil, Plus, UserPlus, Users } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -22,6 +22,35 @@ interface ProjectDefinition {
   due_date: string | null;
   created_by_name: string;
   assignments_count: number;
+  batch_assignments_count?: number;
+}
+
+interface TutorBatchSummary {
+  id: string;
+  name: string;
+  code: string;
+  department_name?: string;
+  students_count: number;
+}
+
+interface AssignmentHistoryRow {
+  id: string;
+  project_id: string;
+  project_title: string;
+  assignment_scope: 'INDIVIDUAL' | 'BATCH';
+  batch_id: string;
+  batch_name: string;
+  batch_code: string;
+  student_id: string | null;
+  target_name: string;
+  assigned_by_name: string;
+  assigned_at: string;
+  deadline: string | null;
+  assigned_students_count: number;
+  submissions_received_count: number;
+  pending_submissions_count: number;
+  reviewed_submissions_count: number;
+  approved_submissions_count: number;
 }
 
 interface ProjectAssignmentRow {
@@ -29,6 +58,7 @@ interface ProjectAssignmentRow {
   project: string;
   project_title: string;
   project_description: string;
+  assignment_scope?: 'INDIVIDUAL' | 'BATCH';
   student_name: string;
   registration_number: string;
   batch_name: string;
@@ -59,10 +89,17 @@ export function TutorProjectsPage() {
   const [instructions, setInstructions] = useState('');
   const [referenceUrl, setReferenceUrl] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [createScope, setCreateScope] = useState<'INDIVIDUAL' | 'BATCH'>('INDIVIDUAL');
   const [studentId, setStudentId] = useState('');
+  const [batchId, setBatchId] = useState('');
 
   const [assignModalProject, setAssignModalProject] = useState<ProjectDefinition | null>(null);
+  const [assignScope, setAssignScope] = useState<'INDIVIDUAL' | 'BATCH'>('INDIVIDUAL');
   const [assignStudentId, setAssignStudentId] = useState('');
+  const [assignBatchId, setAssignBatchId] = useState('');
+  const [assignDueDate, setAssignDueDate] = useState('');
+
+  const [batchFilter, setBatchFilter] = useState('');
 
   const [lockingId, setLockingId] = useState<string | null>(null);
   const [reviewSub, setReviewSub] = useState<{ id: string; title: string; decision: 'APPROVED' | 'CHANGES_REQUESTED' } | null>(null);
@@ -74,8 +111,22 @@ export function TutorProjectsPage() {
   });
 
   const assignmentsQuery = useQuery({
-    queryKey: ['tutor-project-assignments'],
-    queryFn: async () => (await api.get<PaginatedResponse<ProjectAssignmentRow>>('/tutor/projects/assignments/')).data,
+    queryKey: ['tutor-project-assignments', batchFilter],
+    queryFn: async () => {
+      const params: Record<string, string> = {};
+      if (batchFilter) params.batch = batchFilter;
+      return (await api.get<PaginatedResponse<ProjectAssignmentRow>>('/tutor/projects/assignments/', { params })).data;
+    },
+  });
+
+  const historyQuery = useQuery({
+    queryKey: ['tutor-project-assignment-history'],
+    queryFn: async () => (await api.get<AssignmentHistoryRow[]>('/tutor/projects/assignment-history/')).data,
+  });
+
+  const batchesQuery = useQuery({
+    queryKey: ['tutor-batches'],
+    queryFn: async () => (await api.get<TutorBatchSummary[]>('/tutor/batches/')).data,
   });
 
   const studentsQuery = useQuery({
@@ -91,7 +142,9 @@ export function TutorProjectsPage() {
     setInstructions('');
     setReferenceUrl('');
     setDueDate('');
+    setCreateScope('INDIVIDUAL');
     setStudentId('');
+    setBatchId('');
     setFormOpen(true);
   };
 
@@ -117,13 +170,28 @@ export function TutorProjectsPage() {
       if (editingProject) {
         return (await api.patch(`/tutor/projects/${editingProject.id}/`, payload)).data;
       }
-      return (await api.post('/tutor/projects/', { ...payload, student_id: studentId })).data;
+      return (
+        await api.post('/tutor/projects/', {
+          ...payload,
+          assignment_scope: createScope,
+          student_id: createScope === 'INDIVIDUAL' ? studentId : null,
+          batch_id: createScope === 'BATCH' ? batchId : null,
+        })
+      ).data;
     },
     onSuccess: () => {
-      notify(editingProject ? 'Project updated.' : 'Project created and assigned to student.', 'success');
+      notify(
+        editingProject
+          ? 'Project updated.'
+          : createScope === 'BATCH'
+            ? 'Project created and assigned to all active students in the batch.'
+            : 'Project created and assigned to student.',
+        'success'
+      );
       setFormOpen(false);
       qc.invalidateQueries({ queryKey: ['tutor-projects-list'] });
       qc.invalidateQueries({ queryKey: ['tutor-project-assignments'] });
+      qc.invalidateQueries({ queryKey: ['tutor-project-assignment-history'] });
       qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
@@ -132,14 +200,31 @@ export function TutorProjectsPage() {
   const assignExistingMutation = useMutation({
     mutationFn: async () => {
       if (!assignModalProject) return;
+      if (assignScope === 'BATCH') {
+        return (
+          await api.post(`/tutor/projects/${assignModalProject.id}/assign-batch/`, {
+            batch_id: assignBatchId,
+            ...(assignDueDate ? { due_date: `${assignDueDate}T23:59:00Z` } : {}),
+          })
+        ).data;
+      }
       return (await api.post(`/tutor/projects/${assignModalProject.id}/assign-student/`, { student_id: assignStudentId })).data;
     },
-    onSuccess: () => {
-      notify('Project assigned to student.', 'success');
+    onSuccess: (res) => {
+      notify(
+        assignScope === 'BATCH'
+          ? `Project assigned to batch (${res?.created_count ?? 0} new student assignment(s) created).`
+          : 'Project assigned to student.',
+        'success'
+      );
       setAssignModalProject(null);
       setAssignStudentId('');
+      setAssignBatchId('');
+      setAssignDueDate('');
       qc.invalidateQueries({ queryKey: ['tutor-projects-list'] });
       qc.invalidateQueries({ queryKey: ['tutor-project-assignments'] });
+      qc.invalidateQueries({ queryKey: ['tutor-project-assignment-history'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -192,12 +277,16 @@ export function TutorProjectsPage() {
 
   const projects = projectsQuery.data?.results || [];
   const items = assignmentsQuery.data?.results || [];
+  const batches = batchesQuery.data || [];
+  const historyRows = historyQuery.data || [];
+  const selectedCreateBatch = batches.find((b) => b.id === batchId);
+  const selectedAssignBatch = batches.find((b) => b.id === assignBatchId);
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Individual Projects"
-        description="Create, edit, and assign individual projects to students in your assigned batches and review submission attempts."
+        title="Projects & Batch Assignments"
+        description="Create projects, assign them to individual students or entire batches, monitor progress, and review submissions."
         actions={
           <Button onClick={openCreate} icon={<Plus className="h-4 w-4" />}>
             Create &amp; Assign Project
@@ -231,10 +320,13 @@ export function TutorProjectsPage() {
                     icon={<UserPlus className="h-3.5 w-3.5" />}
                     onClick={() => {
                       setAssignModalProject(p);
+                      setAssignScope('INDIVIDUAL');
                       setAssignStudentId('');
+                      setAssignBatchId('');
+                      setAssignDueDate(p.due_date ? p.due_date.slice(0, 10) : '');
                     }}
                   >
-                    Assign Student
+                    Assign Student / Batch
                   </Button>
                 </div>
               </div>
@@ -243,10 +335,90 @@ export function TutorProjectsPage() {
         </Card>
       )}
 
+      <Card>
+        <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <CardTitle>Assignment History &amp; Batch Progress</CardTitle>
+            <CardDescription>
+              Track batch-wide and individual project assignments, deadlines, submission counts, and review totals.
+            </CardDescription>
+          </div>
+          <span className="text-xs font-semibold text-slate-600 tabular-nums">
+            {historyRows.length} assignment{historyRows.length === 1 ? '' : 's'}
+          </span>
+        </CardHeader>
+        <CardContent>
+          {historyRows.length === 0 ? (
+            <p className="text-sm text-slate-500 py-4 text-center">No project assignments recorded yet.</p>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  <tr>
+                    <th className="px-4 py-3">Project</th>
+                    <th className="px-4 py-3">Scope</th>
+                    <th className="px-4 py-3">Batch / Student</th>
+                    <th className="px-4 py-3">Assigned</th>
+                    <th className="px-4 py-3">Deadline</th>
+                    <th className="px-4 py-3 text-right">Assigned</th>
+                    <th className="px-4 py-3 text-right">Submitted</th>
+                    <th className="px-4 py-3 text-right">Pending</th>
+                    <th className="px-4 py-3 text-right">Reviewed</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {historyRows.map((h) => (
+                    <tr key={`${h.assignment_scope}-${h.id}`} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-medium text-slate-900">{h.project_title}</td>
+                      <td className="px-4 py-3">
+                        <StatusBadge status={h.assignment_scope} />
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">{h.target_name}</td>
+                      <td className="px-4 py-3 text-xs text-slate-500">
+                        {new Date(h.assigned_at).toLocaleDateString()}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-500">
+                        {h.deadline ? new Date(h.deadline).toLocaleDateString() : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs font-semibold tabular-nums text-slate-900">
+                        {h.assigned_students_count}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs font-semibold tabular-nums text-sky-700">
+                        {h.submissions_received_count}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs font-semibold tabular-nums text-amber-700">
+                        {h.pending_submissions_count}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs font-semibold tabular-nums text-emerald-700">
+                        {h.reviewed_submissions_count}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-base font-semibold text-slate-900">Student Project Submissions ({items.length})</h2>
+        <div className="w-full sm:w-64">
+          <Select
+            value={batchFilter}
+            onChange={(e) => setBatchFilter(e.target.value)}
+            options={[
+              { value: '', label: 'All Assigned Batches' },
+              ...batches.map((b) => ({ value: b.id, label: `${b.name} (${b.code})` })),
+            ]}
+          />
+        </div>
+      </div>
+
       {items.length === 0 ? (
         <EmptyState
           title="No project assignments yet"
-          description="Create an individual project and assign it to a student in one of your batches."
+          description="Create a project and assign it to an individual student or an entire batch."
           action={<Button onClick={openCreate}>Create Project</Button>}
         />
       ) : (
@@ -260,7 +432,10 @@ export function TutorProjectsPage() {
               <Card key={a.id}>
                 <CardHeader className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <CardTitle>{a.project_title}</CardTitle>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle>{a.project_title}</CardTitle>
+                      {a.assignment_scope && <StatusBadge status={a.assignment_scope} />}
+                    </div>
                     <CardDescription>
                       {a.student_name} ({a.registration_number}) · {a.batch_name}
                       {a.due_date ? ` · Due ${new Date(a.due_date).toLocaleDateString()}` : ''}
@@ -323,7 +498,7 @@ export function TutorProjectsPage() {
       <Modal
         open={formOpen}
         onClose={() => setFormOpen(false)}
-        title={editingProject ? 'Edit Project Details' : 'Create & Assign Individual Project'}
+        title={editingProject ? 'Edit Project Details' : 'Create & Assign Project'}
       >
         <form
           onSubmit={(e) => {
@@ -333,17 +508,64 @@ export function TutorProjectsPage() {
           className="space-y-4"
         >
           {!editingProject && (
-            <Select
-              label="Assign to Student"
-              placeholder="Select student in assigned batches..."
-              required
-              value={studentId}
-              onChange={(e) => setStudentId(e.target.value)}
-              options={(studentsQuery.data || []).map((s) => ({
-                value: s.id,
-                label: `${s.full_name} (${s.registration_number}) · ${s.batch_name}`,
-              }))}
-            />
+            <>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700">Assignment Scope</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={createScope === 'INDIVIDUAL' ? 'primary' : 'outline'}
+                    icon={<Users className="h-3.5 w-3.5" />}
+                    onClick={() => setCreateScope('INDIVIDUAL')}
+                  >
+                    Individual Student
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={createScope === 'BATCH' ? 'primary' : 'outline'}
+                    icon={<Layers className="h-3.5 w-3.5" />}
+                    onClick={() => setCreateScope('BATCH')}
+                  >
+                    Entire Batch
+                  </Button>
+                </div>
+              </div>
+
+              {createScope === 'INDIVIDUAL' ? (
+                <Select
+                  label="Assign to Student"
+                  placeholder="Select student in assigned batches..."
+                  required
+                  value={studentId}
+                  onChange={(e) => setStudentId(e.target.value)}
+                  options={(studentsQuery.data || []).map((s) => ({
+                    value: s.id,
+                    label: `${s.full_name} (${s.registration_number}) · ${s.batch_name}`,
+                  }))}
+                />
+              ) : (
+                <div className="space-y-2">
+                  <Select
+                    label="Assign to Entire Batch"
+                    placeholder="Select assigned batch..."
+                    required
+                    value={batchId}
+                    onChange={(e) => setBatchId(e.target.value)}
+                    options={batches.map((b) => ({
+                      value: b.id,
+                      label: `${b.name} (${b.code}) · ${b.students_count} students`,
+                    }))}
+                  />
+                  {selectedCreateBatch && (
+                    <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950">
+                      Batch: <strong>{selectedCreateBatch.name}</strong> · <strong>{selectedCreateBatch.students_count}</strong> eligible active student(s) will each receive an independent assignment.
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
           <Input label="Project Title" required value={title} onChange={(e) => setTitle(e.target.value)} />
           <Textarea label="Description" required rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
@@ -352,7 +574,11 @@ export function TutorProjectsPage() {
           <Input label="Due Date (optional)" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
           <div className="flex justify-end gap-2">
             <Button variant="outline" type="button" onClick={() => setFormOpen(false)}>Cancel</Button>
-            <Button type="submit" disabled={!editingProject && !studentId} loading={saveMutation.isPending}>
+            <Button
+              type="submit"
+              disabled={!editingProject && (createScope === 'INDIVIDUAL' ? !studentId : !batchId)}
+              loading={saveMutation.isPending}
+            >
               {editingProject ? 'Save Changes' : 'Create & Assign'}
             </Button>
           </div>
@@ -362,7 +588,8 @@ export function TutorProjectsPage() {
       <Modal
         open={Boolean(assignModalProject)}
         onClose={() => setAssignModalProject(null)}
-        title={`Assign "${assignModalProject?.title || ''}" to Student`}
+        title={`Assign "${assignModalProject?.title || ''}"`}
+        description="Assign this project to an individual student or every eligible student in a batch."
       >
         <form
           onSubmit={(e) => {
@@ -371,20 +598,78 @@ export function TutorProjectsPage() {
           }}
           className="space-y-4"
         >
-          <Select
-            label="Select Student"
-            placeholder="Choose student..."
-            required
-            value={assignStudentId}
-            onChange={(e) => setAssignStudentId(e.target.value)}
-            options={(studentsQuery.data || []).map((s) => ({
-              value: s.id,
-              label: `${s.full_name} (${s.registration_number}) · ${s.batch_name}`,
-            }))}
-          />
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-slate-700">Assignment Scope</label>
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={assignScope === 'INDIVIDUAL' ? 'primary' : 'outline'}
+                icon={<Users className="h-3.5 w-3.5" />}
+                onClick={() => setAssignScope('INDIVIDUAL')}
+              >
+                Individual Student
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={assignScope === 'BATCH' ? 'primary' : 'outline'}
+                icon={<Layers className="h-3.5 w-3.5" />}
+                onClick={() => setAssignScope('BATCH')}
+              >
+                Entire Batch
+              </Button>
+            </div>
+          </div>
+
+          {assignScope === 'INDIVIDUAL' ? (
+            <Select
+              label="Select Student"
+              placeholder="Choose student..."
+              required
+              value={assignStudentId}
+              onChange={(e) => setAssignStudentId(e.target.value)}
+              options={(studentsQuery.data || []).map((s) => ({
+                value: s.id,
+                label: `${s.full_name} (${s.registration_number}) · ${s.batch_name}`,
+              }))}
+            />
+          ) : (
+            <div className="space-y-3">
+              <Select
+                label="Select Batch"
+                placeholder="Choose assigned batch..."
+                required
+                value={assignBatchId}
+                onChange={(e) => setAssignBatchId(e.target.value)}
+                options={batches.map((b) => ({
+                  value: b.id,
+                  label: `${b.name} (${b.code}) · ${b.students_count} students`,
+                }))}
+              />
+              {selectedAssignBatch && (
+                <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950">
+                  <strong>{selectedAssignBatch.name}</strong> has <strong>{selectedAssignBatch.students_count}</strong> active eligible student(s). Existing assignments for this project remain untouched.
+                </div>
+              )}
+              <Input
+                label="Assignment Deadline (optional)"
+                type="date"
+                value={assignDueDate}
+                onChange={(e) => setAssignDueDate(e.target.value)}
+              />
+            </div>
+          )}
+
           <div className="flex justify-end gap-2">
             <Button variant="outline" type="button" onClick={() => setAssignModalProject(null)}>Cancel</Button>
-            <Button type="submit" disabled={!assignStudentId} loading={assignExistingMutation.isPending}>Assign</Button>
+            <Button
+              type="submit"
+              disabled={assignScope === 'INDIVIDUAL' ? !assignStudentId : !assignBatchId}
+              loading={assignExistingMutation.isPending}
+            >
+              {assignScope === 'BATCH' ? 'Assign to Entire Batch' : 'Assign to Student'}
+            </Button>
           </div>
         </form>
       </Modal>

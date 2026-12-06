@@ -17,6 +17,8 @@ from apps.audit.services import log_audit
 from apps.coding.views import validate_active_review_lock
 from apps.courses.models import (
     BatchCourseAssignment,
+    BatchTopicCompletion,
+    BatchTopicCompletionHistory,
     Course,
     CourseCompletionHistory,
     CourseSubtopic,
@@ -27,6 +29,7 @@ from apps.courses.models import (
 )
 from apps.courses.serializers import (
     BatchCourseAssignmentSummarySerializer,
+    BatchTopicCompletionSerializer,
     CourseCompletionDecisionSerializer,
     CourseCompletionHistorySerializer,
     CourseListSerializer,
@@ -38,7 +41,15 @@ from apps.courses.serializers import (
     TopicApprovalDecisionSerializer,
     TopicReviewHistorySerializer,
 )
+from apps.courses.services import (
+    BATCH_COMPLETION_THRESHOLD,
+    calculate_batch_completion_percentage,
+    is_batch_threshold_met,
+    sync_assignment_batch_topics,
+    sync_batch_topic_completion,
+)
 from apps.organisations.models import Batch
+from apps.students.models import StudentProfile
 from apps.tutors.utils import get_tutor_active_batch_ids
 
 
@@ -299,6 +310,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
             assigned_by=request.user,
             is_active=True,
         )
+        sync_assignment_batch_topics(assignment)
         log_audit(
             action="COURSE_ASSIGNED_TO_BATCH",
             target_type="BatchCourseAssignment",
@@ -437,6 +449,7 @@ class TutorTopicApprovalReviewView(APIView):
             actor=request.user,
             notes=feedback,
         )
+        sync_batch_topic_completion(progress.assignment, progress.topic, actor=request.user)
         log_audit(
             action=f"COURSE_TOPIC_{decision}",
             target_type="StudentTopicProgress",
@@ -454,16 +467,40 @@ def _calculate_student_course_stats(
     student,
     assignment: BatchCourseAssignment,
     progress_rows: list[StudentTopicProgress] | None = None,
+    batch_completed_topic_ids: set | None = None,
 ) -> dict:
     topics = list(assignment.course.topics.all())
     total_topics = len(topics)
     if progress_rows is None:
         progress_rows = list(StudentTopicProgress.objects.filter(student=student, assignment=assignment))
+    if batch_completed_topic_ids is None:
+        batch_completed_topic_ids = set(
+            BatchTopicCompletion.objects.filter(
+                assignment=assignment, status=BatchTopicCompletion.Status.COMPLETED
+            ).values_list("topic_id", flat=True)
+        )
     status_map = {p.topic_id: p for p in progress_rows}
 
-    approved = sum(1 for t in topics if t.id in status_map and status_map[t.id].status == StudentTopicProgress.Status.COMPLETED)
-    pending = sum(1 for t in topics if t.id in status_map and status_map[t.id].status == StudentTopicProgress.Status.PENDING_APPROVAL)
-    changes = sum(1 for t in topics if t.id in status_map and status_map[t.id].status == StudentTopicProgress.Status.CHANGES_REQUESTED)
+    approved = sum(
+        1
+        for t in topics
+        if (t.id in batch_completed_topic_ids)
+        or (t.id in status_map and status_map[t.id].status == StudentTopicProgress.Status.COMPLETED)
+    )
+    pending = sum(
+        1
+        for t in topics
+        if t.id not in batch_completed_topic_ids
+        and t.id in status_map
+        and status_map[t.id].status == StudentTopicProgress.Status.PENDING_APPROVAL
+    )
+    changes = sum(
+        1
+        for t in topics
+        if t.id not in batch_completed_topic_ids
+        and t.id in status_map
+        and status_map[t.id].status == StudentTopicProgress.Status.CHANGES_REQUESTED
+    )
     not_started = total_topics - (approved + pending + changes)
     completion_pct = round((approved / total_topics) * 100, 1) if total_topics > 0 else 0.0
 
@@ -488,6 +525,13 @@ def build_student_courses_summary(student) -> list[dict]:
     for p in StudentTopicProgress.objects.filter(student=student, assignment__in=assignments):
         progress_by_assign.setdefault(p.assignment_id, []).append(p)
 
+    batch_completed_by_assign: dict = {}
+    for assign_id, topic_id in BatchTopicCompletion.objects.filter(
+        assignment__in=assignments,
+        status=BatchTopicCompletion.Status.COMPLETED,
+    ).values_list("assignment_id", "topic_id"):
+        batch_completed_by_assign.setdefault(assign_id, set()).add(topic_id)
+
     completions_by_assign = {
         c.assignment_id: c
         for c in StudentCourseCompletion.objects.filter(student=student, assignment__in=assignments)
@@ -497,7 +541,10 @@ def build_student_courses_summary(student) -> list[dict]:
     data = []
     for assignment in assignments:
         stats = _calculate_student_course_stats(
-            student, assignment, progress_rows=progress_by_assign.get(assignment.id, [])
+            student,
+            assignment,
+            progress_rows=progress_by_assign.get(assignment.id, []),
+            batch_completed_topic_ids=batch_completed_by_assign.get(assignment.id, set()),
         )
         comp = completions_by_assign.get(assignment.id)
         data.append(
@@ -547,6 +594,13 @@ class StudentCourseDetailView(APIView):
             .prefetch_related("review_history__actor")
         )
         prog_map = {p.topic_id: p for p in progress_qs}
+        batch_topic_map = {
+            b.topic_id: b
+            for b in BatchTopicCompletion.objects.filter(assignment=assignment).select_related("approved_by")
+        }
+        batch_completed_ids = {
+            tid for tid, btc in batch_topic_map.items() if btc.status == BatchTopicCompletion.Status.COMPLETED
+        }
         completion = (
             StudentCourseCompletion.objects.filter(student=student, assignment=assignment)
             .select_related("reviewed_by", "approved_by")
@@ -557,6 +611,7 @@ class StudentCourseDetailView(APIView):
         topics_payload = []
         for topic in assignment.course.topics.all().order_by("order_index", "created_at"):
             prog = prog_map.get(topic.id)
+            btc = batch_topic_map.get(topic.id)
             topics_payload.append(
                 {
                     "id": str(topic.id),
@@ -567,6 +622,25 @@ class StudentCourseDetailView(APIView):
                     "subtopics": CourseSubtopicSerializer(
                         topic.subtopics.all().order_by("order_index", "created_at"), many=True
                     ).data,
+                    "batch_completion": (
+                        {
+                            "status": btc.status,
+                            "submitted_students_count": btc.submitted_students_count,
+                            "total_students_count": btc.total_students_count,
+                            "completion_percentage": float(btc.completion_percentage),
+                            "approved_by_name": btc.approved_by.full_name if btc.approved_by else None,
+                            "approved_at": btc.approved_at,
+                        }
+                        if btc
+                        else {
+                            "status": BatchTopicCompletion.Status.AWAITING_THRESHOLD,
+                            "submitted_students_count": 0,
+                            "total_students_count": 0,
+                            "completion_percentage": 0.0,
+                            "approved_by_name": None,
+                            "approved_at": None,
+                        }
+                    ),
                     "progress": {
                         "id": str(prog.id) if prog else None,
                         "status": prog.status if prog else StudentTopicProgress.Status.NOT_STARTED,
@@ -589,7 +663,12 @@ class StudentCourseDetailView(APIView):
                 "learning_objectives": assignment.course.learning_objectives,
                 "created_by_name": assignment.course.created_by.full_name,
                 "assigned_at": assignment.assigned_at,
-                "stats": _calculate_student_course_stats(student, assignment, progress_rows=progress_qs),
+                "stats": _calculate_student_course_stats(
+                    student,
+                    assignment,
+                    progress_rows=progress_qs,
+                    batch_completed_topic_ids=batch_completed_ids,
+                ),
                 "completion_request": (
                     {
                         "id": str(completion.id),
@@ -984,7 +1063,10 @@ class StudentTopicCompleteRequestView(APIView):
             topic=topic,
             defaults={"status": StudentTopicProgress.Status.NOT_STARTED},
         )
-        if progress.status == StudentTopicProgress.Status.COMPLETED:
+        batch_btc = BatchTopicCompletion.objects.filter(
+            assignment=assignment, topic=topic, status=BatchTopicCompletion.Status.COMPLETED
+        ).first()
+        if batch_btc is not None or progress.status == StudentTopicProgress.Status.COMPLETED:
             return Response(
                 {"error": {"code": "already_completed", "message": "This topic has already been approved.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1014,6 +1096,7 @@ class StudentTopicCompleteRequestView(APIView):
             actor=request.user,
             notes=notes,
         )
+        batch_completion = sync_batch_topic_completion(assignment, topic, actor=request.user)
         log_audit(
             action="COURSE_TOPIC_COMPLETION_REQUESTED",
             target_type="StudentTopicProgress",
@@ -1023,4 +1106,297 @@ class StudentTopicCompleteRequestView(APIView):
             after_data={"course_id": str(assignment.course_id), "topic_id": str(topic.id), "event": event_type},
             request=request,
         )
-        return Response(StudentTopicProgressSerializer(progress).data)
+        payload = StudentTopicProgressSerializer(progress).data
+        payload["batch_completion"] = BatchTopicCompletionSerializer(batch_completion).data
+        return Response(payload)
+
+
+class TutorBatchCourseCompletionListView(APIView):
+    """List assigned batch-course pairs with topic thresholds & overall completion counts."""
+
+    permission_classes = [IsTutorRole]
+
+    def get(self, request):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        assignments = list(
+            BatchCourseAssignment.objects.filter(batch_id__in=batch_ids, is_active=True)
+            .select_related("batch__department__college", "course")
+            .prefetch_related("course__topics")
+            .order_by("batch__name", "course__title")
+        )
+        student_counts = dict(
+            StudentProfile.objects.filter(batch_id__in=batch_ids, user__is_active=True)
+            .values("batch_id")
+            .annotate(cnt=Count("id"))
+            .values_list("batch_id", "cnt")
+        )
+
+        rows = []
+        for assignment in assignments:
+            records = sync_assignment_batch_topics(assignment)
+            total_topics = len(records)
+            completed_count = sum(1 for r in records if r.status == BatchTopicCompletion.Status.COMPLETED)
+            eligible_count = sum(1 for r in records if r.status == BatchTopicCompletion.Status.ELIGIBLE_FOR_APPROVAL)
+            awaiting_count = sum(1 for r in records if r.status == BatchTopicCompletion.Status.AWAITING_THRESHOLD)
+            overall_pct = round((completed_count / total_topics) * 100, 2) if total_topics > 0 else 0.0
+
+            rows.append(
+                {
+                    "assignment_id": str(assignment.id),
+                    "batch_id": str(assignment.batch_id),
+                    "batch_name": assignment.batch.name,
+                    "batch_code": assignment.batch.code,
+                    "department_name": assignment.batch.department.name,
+                    "college_name": assignment.batch.department.college.name,
+                    "course_id": str(assignment.course_id),
+                    "course_title": assignment.course.title,
+                    "course_description": assignment.course.description,
+                    "total_students": student_counts.get(assignment.batch_id, 0),
+                    "total_topics": total_topics,
+                    "topics_completed_count": completed_count,
+                    "topics_eligible_count": eligible_count,
+                    "topics_awaiting_count": awaiting_count,
+                    "overall_course_progress": overall_pct,
+                    "is_course_completed": total_topics > 0 and completed_count == total_topics,
+                    "threshold_percentage": BATCH_COMPLETION_THRESHOLD,
+                }
+            )
+        return Response(rows)
+
+
+class TutorBatchCourseCompletionDetailView(APIView):
+    """Detailed topic, subtopic, 75% threshold, and student submission breakdown for a batch course assignment."""
+
+    permission_classes = [IsTutorRole]
+
+    def get(self, request, assignment_id):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        assignment = get_object_or_404(
+            BatchCourseAssignment.objects.select_related("batch__department__college", "course").prefetch_related(
+                "course__topics__subtopics"
+            ),
+            id=assignment_id,
+            batch_id__in=batch_ids,
+            is_active=True,
+        )
+        records = sync_assignment_batch_topics(assignment)
+        record_by_topic = {
+            r.topic_id: r
+            for r in BatchTopicCompletion.objects.filter(assignment=assignment)
+            .select_related("approved_by")
+            .prefetch_related("history__actor")
+        }
+        # Preserve original synced list if any record wasn't refetched cleanly
+        if not record_by_topic:
+            record_by_topic = {r.topic_id: r for r in records}
+
+        active_students = list(
+            StudentProfile.objects.filter(batch=assignment.batch, user__is_active=True)
+            .select_related("user")
+            .order_by("registration_number")
+        )
+        progress_rows = StudentTopicProgress.objects.filter(
+            assignment=assignment, student__in=active_students
+        ).select_related("student__user")
+        progress_map = {(p.topic_id, p.student_id): p for p in progress_rows}
+
+        topics_payload = []
+        completed_topics = 0
+        eligible_topics = 0
+        awaiting_topics = 0
+
+        for topic in assignment.course.topics.all().order_by("order_index", "created_at"):
+            btc = record_by_topic[topic.id]
+            if btc.status == BatchTopicCompletion.Status.COMPLETED:
+                completed_topics += 1
+            elif btc.status == BatchTopicCompletion.Status.ELIGIBLE_FOR_APPROVAL:
+                eligible_topics += 1
+            else:
+                awaiting_topics += 1
+
+            submitted_students = []
+            pending_students = []
+            for st in active_students:
+                prog = progress_map.get((topic.id, st.id))
+                st_status = prog.status if prog else StudentTopicProgress.Status.NOT_STARTED
+                entry = {
+                    "student_id": str(st.id),
+                    "full_name": st.user.full_name,
+                    "registration_number": st.registration_number,
+                    "email": st.user.email,
+                    "status": st_status,
+                    "submitted_at": prog.submitted_at if prog else None,
+                    "student_notes": prog.student_notes if prog else "",
+                }
+                if st_status in (StudentTopicProgress.Status.PENDING_APPROVAL, StudentTopicProgress.Status.COMPLETED):
+                    submitted_students.append(entry)
+                else:
+                    pending_students.append(entry)
+
+            topics_payload.append(
+                {
+                    "topic_id": str(topic.id),
+                    "title": topic.title,
+                    "description": topic.description,
+                    "learning_content": topic.learning_content,
+                    "order_index": topic.order_index,
+                    "subtopics": CourseSubtopicSerializer(
+                        topic.subtopics.all().order_by("order_index", "created_at"), many=True
+                    ).data,
+                    "batch_completion": BatchTopicCompletionSerializer(btc).data,
+                    "submitted_students": submitted_students,
+                    "pending_students": pending_students,
+                }
+            )
+
+        total_topics = len(topics_payload)
+        return Response(
+            {
+                "assignment_id": str(assignment.id),
+                "batch_id": str(assignment.batch_id),
+                "batch_name": assignment.batch.name,
+                "batch_code": assignment.batch.code,
+                "department_name": assignment.batch.department.name,
+                "college_name": assignment.batch.department.college.name,
+                "course_id": str(assignment.course_id),
+                "course_title": assignment.course.title,
+                "course_description": assignment.course.description,
+                "total_students": len(active_students),
+                "total_topics": total_topics,
+                "topics_completed_count": completed_topics,
+                "topics_eligible_count": eligible_topics,
+                "topics_awaiting_count": awaiting_topics,
+                "overall_course_progress": round((completed_topics / total_topics) * 100, 2) if total_topics > 0 else 0.0,
+                "is_course_completed": total_topics > 0 and completed_topics == total_topics,
+                "threshold_percentage": BATCH_COMPLETION_THRESHOLD,
+                "topics": topics_payload,
+            }
+        )
+
+
+class TutorBatchTopicApproveView(APIView):
+    """Explicit tutor approval marking a batch topic COMPLETED once >= 75% of active batch students submitted."""
+
+    permission_classes = [IsTutorRole]
+
+    @transaction.atomic
+    def post(self, request, assignment_id, topic_id):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        assignment = get_object_or_404(
+            BatchCourseAssignment.objects.select_for_update().select_related("batch__department", "course"),
+            id=assignment_id,
+            batch_id__in=batch_ids,
+            is_active=True,
+        )
+        topic = get_object_or_404(CourseTopic, id=topic_id, course=assignment.course)
+
+        btc, _ = BatchTopicCompletion.objects.select_for_update().get_or_create(
+            assignment=assignment,
+            topic=topic,
+            defaults={
+                "batch": assignment.batch,
+                "course": assignment.course,
+                "status": BatchTopicCompletion.Status.AWAITING_THRESHOLD,
+            },
+        )
+        if btc.status == BatchTopicCompletion.Status.COMPLETED:
+            return Response(
+                {
+                    "error": {
+                        "code": "duplicate_approval",
+                        "message": "This topic has already been marked complete for this batch.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        total_students = StudentProfile.objects.filter(batch=assignment.batch, user__is_active=True).count()
+        submitted_count = (
+            StudentTopicProgress.objects.filter(
+                assignment=assignment,
+                topic=topic,
+                student__batch=assignment.batch,
+                student__user__is_active=True,
+                status__in=[
+                    StudentTopicProgress.Status.PENDING_APPROVAL,
+                    StudentTopicProgress.Status.COMPLETED,
+                ],
+            )
+            .values("student_id")
+            .distinct()
+            .count()
+        )
+        pct = calculate_batch_completion_percentage(submitted_count, total_students)
+
+        if not is_batch_threshold_met(submitted_count, total_students):
+            btc.submitted_students_count = submitted_count
+            btc.total_students_count = total_students
+            btc.completion_percentage = pct
+            btc.status = BatchTopicCompletion.Status.AWAITING_THRESHOLD
+            btc.save(
+                update_fields=[
+                    "submitted_students_count",
+                    "total_students_count",
+                    "completion_percentage",
+                    "status",
+                    "updated_at",
+                ]
+            )
+            return Response(
+                {
+                    "error": {
+                        "code": "threshold_not_reached",
+                        "message": (
+                            f"Batch submission threshold not met ({submitted_count}/{total_students}, {pct}%). "
+                            f"At least {BATCH_COMPLETION_THRESHOLD}% is required before tutor approval."
+                        ),
+                        "details": {
+                            "submitted_students_count": submitted_count,
+                            "total_students_count": total_students,
+                            "completion_percentage": float(pct),
+                            "required_percentage": BATCH_COMPLETION_THRESHOLD,
+                        },
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        now_utc = timezone.now()
+        notes = (request.data.get("notes") or "").strip()
+        btc.submitted_students_count = submitted_count
+        btc.total_students_count = total_students
+        btc.completion_percentage = pct
+        btc.status = BatchTopicCompletion.Status.COMPLETED
+        btc.approved_by = request.user
+        btc.approved_at = now_utc
+        btc.notes = notes
+        btc.save()
+
+        BatchTopicCompletionHistory.objects.create(
+            batch_topic=btc,
+            event_type=BatchTopicCompletionHistory.EventType.APPROVED,
+            actor=request.user,
+            submitted_students_count=submitted_count,
+            total_students_count=total_students,
+            completion_percentage=pct,
+            notes=notes or f"Approved at {pct}% ({submitted_count}/{total_students} students).",
+        )
+        log_audit(
+            action="BATCH_TOPIC_COMPLETION_APPROVED",
+            target_type="BatchTopicCompletion",
+            target_id=btc.id,
+            college_id=assignment.batch.department.college_id,
+            batch_id=assignment.batch_id,
+            before_data={"status": BatchTopicCompletion.Status.ELIGIBLE_FOR_APPROVAL},
+            after_data={
+                "status": BatchTopicCompletion.Status.COMPLETED,
+                "course_id": str(assignment.course_id),
+                "topic_id": str(topic.id),
+                "submitted_students_count": submitted_count,
+                "total_students_count": total_students,
+                "completion_percentage": float(pct),
+            },
+            request=request,
+        )
+        return Response(BatchTopicCompletionSerializer(btc).data, status=status.HTTP_200_OK)

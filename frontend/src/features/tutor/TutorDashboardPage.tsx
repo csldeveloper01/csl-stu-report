@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Award, BookOpen, CheckSquare, Code2, FolderGit2, GraduationCap, Layers } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
+import { BatchCourseCompletionTab } from '../../components/tutor/BatchCourseCompletionTab';
 import { CodingVerificationSection } from '../../components/tutor/CodingVerificationSection';
 import { CourseCompletionRequestsSection } from '../../components/tutor/CourseCompletionRequestsSection';
 import { Button } from '../../components/ui/Button';
@@ -49,6 +51,7 @@ interface TutorDashboardData {
 }
 
 export function TutorDashboardPage() {
+  const [activeTab, setActiveTab] = useState<'overview' | 'courses-completion'>('overview');
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['tutor-dashboard'],
     queryFn: async () => (await api.get<TutorDashboardData>('/tutor/dashboard/')).data,
@@ -81,7 +84,29 @@ export function TutorDashboardPage() {
         />
       ) : (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+          <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+            <Button
+              size="sm"
+              variant={activeTab === 'overview' ? 'primary' : 'outline'}
+              onClick={() => setActiveTab('overview')}
+            >
+              Overview
+            </Button>
+            <Button
+              size="sm"
+              variant={activeTab === 'courses-completion' ? 'primary' : 'outline'}
+              onClick={() => setActiveTab('courses-completion')}
+              icon={<BookOpen className="h-3.5 w-3.5" />}
+            >
+              Courses Completion
+            </Button>
+          </div>
+
+          {activeTab === 'courses-completion' ? (
+            <BatchCourseCompletionTab />
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
             <StatCard label="Assigned Batches" value={metrics.assigned_batches_count} icon={<Layers className="h-5 w-5" />} />
             <StatCard label="Total Students" value={metrics.total_students} icon={<GraduationCap className="h-5 w-5" />} />
             <StatCard
@@ -186,6 +211,8 @@ export function TutorDashboardPage() {
               )}
             </CardContent>
           </Card>
+            </>
+          )}
         </>
       )}
     </div>

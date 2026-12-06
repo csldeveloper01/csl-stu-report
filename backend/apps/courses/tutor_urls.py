@@ -2,6 +2,9 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from apps.courses.views import (
+    TutorBatchCourseCompletionDetailView,
+    TutorBatchCourseCompletionListView,
+    TutorBatchTopicApproveView,
     TutorCourseCompletionAcquireLockView,
     TutorCourseCompletionDetailView,
     TutorCourseCompletionListView,
@@ -22,6 +25,17 @@ urlpatterns = [
     path("approvals/<uuid:pk>/acquire-lock/", TutorTopicAcquireLockView.as_view(), name="tutor-topic-acquire-lock"),
     path("approvals/<uuid:pk>/release-lock/", TutorTopicReleaseLockView.as_view(), name="tutor-topic-release-lock"),
     path("approvals/<uuid:pk>/review/", TutorTopicApprovalReviewView.as_view(), name="tutor-topic-review"),
+    path("batch-completions/", TutorBatchCourseCompletionListView.as_view(), name="tutor-batch-course-completions"),
+    path(
+        "batch-completions/<uuid:assignment_id>/",
+        TutorBatchCourseCompletionDetailView.as_view(),
+        name="tutor-batch-course-completion-detail",
+    ),
+    path(
+        "batch-completions/<uuid:assignment_id>/topics/<uuid:topic_id>/approve/",
+        TutorBatchTopicApproveView.as_view(),
+        name="tutor-batch-topic-approve",
+    ),
     path("completions/", TutorCourseCompletionListView.as_view(), name="tutor-course-completions"),
     path("completions/<uuid:pk>/", TutorCourseCompletionDetailView.as_view(), name="tutor-course-completion-detail"),
     path("completions/<uuid:pk>/acquire-lock/", TutorCourseCompletionAcquireLockView.as_view(), name="tutor-course-completion-acquire-lock"),
