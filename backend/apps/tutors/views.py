@@ -12,8 +12,9 @@ from apps.accounts.models import InvitationOutbox, User
 from apps.accounts.permissions import IsSuperuserRole, IsTutorRole
 from apps.accounts.utils import (
     blacklist_user_refresh_tokens,
-    issue_password_reset_invitation,
+    enqueue_admin_password_reset,
     resend_user_invitation,
+    toggle_user_account_status,
 )
 from apps.audit.services import log_audit
 from apps.coding.models import CodingSubmission
@@ -65,8 +66,16 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
-        before = {"email": serializer.instance.email, "full_name": serializer.instance.full_name, "is_active": serializer.instance.is_active}
+        before = {
+            "email": serializer.instance.email,
+            "full_name": serializer.instance.full_name,
+            "is_active": serializer.instance.is_active,
+            "onboarding_status": serializer.instance.onboarding_status,
+        }
         tutor = serializer.save()
+        if not tutor.is_active and tutor.onboarding_status == User.OnboardingStatus.ACTIVE:
+            tutor.onboarding_status = User.OnboardingStatus.SUSPENDED
+            tutor.save(update_fields=["onboarding_status", "updated_at"])
         if not tutor.is_active:
             blacklist_user_refresh_tokens(tutor)
         log_audit(
@@ -74,7 +83,12 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
             target_type="User",
             target_id=tutor.id,
             before_data=before,
-            after_data={"email": tutor.email, "full_name": tutor.full_name, "is_active": tutor.is_active},
+            after_data={
+                "email": tutor.email,
+                "full_name": tutor.full_name,
+                "is_active": tutor.is_active,
+                "onboarding_status": tutor.onboarding_status,
+            },
             request=self.request,
         )
 
@@ -86,38 +100,18 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="toggle-active")
     def toggle_active(self, request, pk=None):
-        tutor = self.get_object()
-        before = {"is_active": tutor.is_active}
-        tutor.is_active = not tutor.is_active
-        tutor.save(update_fields=["is_active", "updated_at"])
-        if not tutor.is_active:
-            blacklist_user_refresh_tokens(tutor)
-        log_audit(
-            action="ACCOUNT_STATUS_TOGGLED",
-            target_type="User",
-            target_id=tutor.id,
-            before_data=before,
-            after_data={"is_active": tutor.is_active},
-            request=request,
-        )
-        return Response(TutorAdminSerializer(tutor).data)
+        tutor = toggle_user_account_status(self.get_object(), request=request)
+        return Response(TutorAdminSerializer(self.get_queryset().get(id=tutor.id)).data)
 
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
         tutor = self.get_object()
-        delivered = issue_password_reset_invitation(tutor, request=request)
-        if not delivered:
-            return Response(
-                {
-                    "error": {
-                        "code": "email_delivery_failed",
-                        "message": "Password was reset, but the invitation email could not be delivered. Check email server configuration.",
-                        "details": None,
-                    }
-                },
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-        return Response({"detail": "Password reset invitation email sent."})
+        outbox = enqueue_admin_password_reset(tutor, request=request)
+        tutor._latest_outbox = outbox
+        return Response(
+            {"detail": "Password reset invitation queued for delivery.", "tutor": TutorAdminSerializer(tutor).data},
+            status=status.HTTP_202_ACCEPTED,
+        )
 
     @action(detail=True, methods=["post"], url_path="resend-invitation")
     def resend_invitation(self, request, pk=None):

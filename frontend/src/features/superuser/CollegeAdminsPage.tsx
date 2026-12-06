@@ -12,7 +12,7 @@ import { Card } from '../../components/ui/Card';
 import { Input, Select } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { InvitationStatusBadge, StatusBadge } from '../../components/ui/Badge';
+import { AccountLifecycleBadge, InvitationStatusBadge } from '../../components/ui/Badge';
 import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
@@ -58,13 +58,13 @@ export function CollegeAdminsPage() {
         notify('College Admin updated.', 'success');
       } else {
         const res = await api.post<CollegeAdminRecord>('/admin/college-admins/', values);
-        const delivery = res.data.invitation_delivery_status;
-        if (delivery === 'FAILED' || res.data.invitation_email_sent === false) {
-          notify('College Admin created, but invitation email failed. Use Resend Invite once SMTP is ready.', 'error');
-        } else if (delivery === 'SENT' || res.data.invitation_email_sent === true) {
-          notify('College Admin created and setup invitation emailed.', 'success');
+        const stage = res.data.invitation_delivery_stage;
+        if (stage === 'FAILED' || stage === 'RETRY_SCHEDULED' || res.data.invitation_email_sent === false) {
+          notify('College Admin created (Pending Registration), but invitation email failed. Use Resend Invite once transport is healthy.', 'error');
+        } else if (stage === 'SENT_TO_SMTP' || res.data.invitation_email_sent === true) {
+          notify('College Admin created (Pending Registration) and setup invitation sent to SMTP.', 'success');
         } else {
-          notify('College Admin created. Setup invitation queued for delivery.', 'success');
+          notify('College Admin created (Pending Registration). Setup invitation queued for delivery.', 'success');
         }
       }
       setModalOpen(false);
@@ -86,7 +86,8 @@ export function CollegeAdminsPage() {
   const resetPwdMutation = useMutation({
     mutationFn: async (id: string) => (await api.post<{ detail: string }>(`/admin/college-admins/${id}/reset-password/`)).data,
     onSuccess: (res) => {
-      notify(res.detail || 'Password reset invitation email sent.', 'success');
+      notify(res.detail || 'Password reset invitation queued for delivery.', 'success');
+      qc.invalidateQueries({ queryKey: ['admin-college-admins'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -169,10 +170,12 @@ export function CollegeAdminsPage() {
                   header: 'Status',
                   render: (r) => (
                     <div className="flex flex-col items-start gap-1">
-                      <StatusBadge status={r.is_active ? 'ACTIVE' : 'INACTIVE'} />
+                      <AccountLifecycleBadge onboardingStatus={r.onboarding_status} isActive={r.is_active} />
                       <InvitationStatusBadge
+                        stage={r.invitation_delivery_stage}
                         status={r.invitation_delivery_status}
                         mustChangePassword={r.must_change_password}
+                        nextRetryAt={r.invitation_next_retry_at}
                         error={r.invitation_last_error}
                       />
                     </div>
@@ -182,39 +185,45 @@ export function CollegeAdminsPage() {
                   key: 'actions',
                   header: 'Actions',
                   className: 'text-right',
-                  render: (r) => (
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setEditing(r);
-                          reset({ full_name: r.full_name, email: r.email, college: r.college });
-                          setModalOpen(true);
-                        }}
-                        icon={<Pencil className="h-3.5 w-3.5" />}
-                      >
-                        Edit
-                      </Button>
-                      {r.is_active && r.must_change_password && (
+                  render: (r) => {
+                    const isPending = r.onboarding_status === 'PENDING_REGISTRATION' || r.onboarding_status === 'INVITATION_SENT';
+                    const isSuspended = r.onboarding_status === 'SUSPENDED';
+                    return (
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
                         <Button
                           size="sm"
                           variant="outline"
-                          loading={resendInviteMutation.isPending}
-                          onClick={() => resendInviteMutation.mutate(r.id)}
-                          icon={<Mail className="h-3.5 w-3.5" />}
+                          onClick={() => {
+                            setEditing(r);
+                            reset({ full_name: r.full_name, email: r.email, college: r.college });
+                            setModalOpen(true);
+                          }}
+                          icon={<Pencil className="h-3.5 w-3.5" />}
                         >
-                          Resend Invite
+                          Edit
                         </Button>
-                      )}
-                      <Button size="sm" variant="ghost" onClick={() => resetPwdMutation.mutate(r.id)} icon={<KeyRound className="h-3.5 w-3.5" />}>
-                        Reset Pwd
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => toggleMutation.mutate(r.id)} icon={<Power className="h-3.5 w-3.5" />}>
-                        {r.is_active ? 'Deactivate' : 'Activate'}
-                      </Button>
-                    </div>
-                  ),
+                        {isPending && !isSuspended && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            loading={resendInviteMutation.isPending}
+                            onClick={() => resendInviteMutation.mutate(r.id)}
+                            icon={<Mail className="h-3.5 w-3.5" />}
+                          >
+                            Resend Invite
+                          </Button>
+                        )}
+                        {r.onboarding_status === 'ACTIVE' && r.is_active && (
+                          <Button size="sm" variant="ghost" onClick={() => resetPwdMutation.mutate(r.id)} icon={<KeyRound className="h-3.5 w-3.5" />}>
+                            Reset Pwd
+                          </Button>
+                        )}
+                        <Button size="sm" variant="ghost" onClick={() => toggleMutation.mutate(r.id)} icon={<Power className="h-3.5 w-3.5" />}>
+                          {isSuspended ? 'Reactivate' : 'Suspend'}
+                        </Button>
+                      </div>
+                    );
+                  },
                 },
               ]}
             />

@@ -17,6 +17,13 @@ class UserManager(BaseUserManager):
             raise ValueError("An email address is required.")
         if not full_name:
             raise ValueError("Full name is required.")
+        if "onboarding_status" not in extra_fields:
+            if extra_fields.get("is_active") is False and not password:
+                extra_fields["onboarding_status"] = User.OnboardingStatus.PENDING_REGISTRATION
+            elif extra_fields.get("is_active") is False:
+                extra_fields["onboarding_status"] = User.OnboardingStatus.SUSPENDED
+            else:
+                extra_fields["onboarding_status"] = User.OnboardingStatus.ACTIVE
         normalized_email = self.normalize_email(email).strip().lower()
         user = self.model(
             email=normalized_email,
@@ -36,6 +43,7 @@ class UserManager(BaseUserManager):
         extra_fields.setdefault("is_superuser", True)
         extra_fields.setdefault("is_active", True)
         extra_fields.setdefault("must_change_password", False)
+        extra_fields.setdefault("onboarding_status", User.OnboardingStatus.ACTIVE)
 
         if extra_fields.get("is_staff") is not True:
             raise ValueError("Superuser must have is_staff=True.")
@@ -60,10 +68,19 @@ class User(AbstractBaseUser, PermissionsMixin):
         COLLEGE_ADMIN = "COLLEGE_ADMIN", "College Admin"
         STUDENT = "STUDENT", "Student"
 
+    class OnboardingStatus(models.TextChoices):
+        PENDING_REGISTRATION = "PENDING_REGISTRATION", "Pending Registration"
+        INVITATION_SENT = "INVITATION_SENT", "Invitation Sent"
+        ACTIVE = "ACTIVE", "Active"
+        SUSPENDED = "SUSPENDED", "Suspended"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     email = models.EmailField(unique=True, max_length=255, db_index=True)
     full_name = models.CharField(max_length=150)
     role = models.CharField(max_length=20, choices=Role.choices, db_index=True)
+    onboarding_status = models.CharField(
+        max_length=24, choices=OnboardingStatus.choices, default=OnboardingStatus.ACTIVE, db_index=True
+    )
     is_active = models.BooleanField(default=True, db_index=True)
     is_staff = models.BooleanField(default=False)
     must_change_password = models.BooleanField(default=False)

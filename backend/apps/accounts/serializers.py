@@ -18,12 +18,21 @@ class UserContextSerializer(serializers.ModelSerializer):
             "email",
             "full_name",
             "role",
+            "onboarding_status",
             "is_active",
             "must_change_password",
             "created_at",
             "organisational_context",
         ]
-        read_only_fields = ["id", "email", "role", "is_active", "must_change_password", "created_at"]
+        read_only_fields = [
+            "id",
+            "email",
+            "role",
+            "onboarding_status",
+            "is_active",
+            "must_change_password",
+            "created_at",
+        ]
 
     def get_organisational_context(self, obj: User):
         if obj.role == User.Role.STUDENT:
@@ -78,11 +87,21 @@ class LoginSerializer(serializers.Serializer):
     def validate(self, attrs):
         email = attrs["email"].strip().lower()
         password = attrs["password"]
+        existing = User.objects.filter(email=email).first()
+        if existing is not None and not existing.is_active:
+            if existing.onboarding_status in (
+                User.OnboardingStatus.PENDING_REGISTRATION,
+                User.OnboardingStatus.INVITATION_SENT,
+            ):
+                raise serializers.ValidationError(
+                    "Registration is pending. Complete password setup using your invitation link before signing in."
+                )
+            raise serializers.ValidationError("This account has been suspended. Contact an administrator.")
         user = authenticate(request=self.context.get("request"), username=email, password=password)
         if user is None:
             raise serializers.ValidationError("Invalid email or password.")
-        if not user.is_active:
-            raise serializers.ValidationError("This account has been deactivated. Contact an administrator.")
+        if not user.is_active or user.onboarding_status != User.OnboardingStatus.ACTIVE:
+            raise serializers.ValidationError("This account is not active for sign-in. Contact an administrator.")
         attrs["user"] = user
         return attrs
 
@@ -121,8 +140,8 @@ class PasswordSetupConfirmSerializer(serializers.Serializer):
         except User.DoesNotExist:
             raise serializers.ValidationError({"token": "Invalid or expired password setup link."})
 
-        if not user.is_active:
-            raise serializers.ValidationError("This account is inactive.")
+        if user.onboarding_status == User.OnboardingStatus.SUSPENDED:
+            raise serializers.ValidationError("This account has been suspended. Contact an administrator.")
 
         token_hash = PasswordSetupToken.hash_token(attrs["token"])
         now = timezone.now()
@@ -134,6 +153,9 @@ class PasswordSetupConfirmSerializer(serializers.Serializer):
         ).first()
         if token_obj is None:
             raise serializers.ValidationError({"token": "Invalid or expired password setup link."})
+
+        if token_obj.purpose == PasswordSetupToken.Purpose.RESET and not user.is_active:
+            raise serializers.ValidationError("This account is inactive.")
 
         validate_password(attrs["new_password"], user=user)
         attrs["user"] = user

@@ -26,6 +26,9 @@ class TutorAdminSerializer(serializers.ModelSerializer):
     )
     invitation_email_sent = serializers.SerializerMethodField()
     invitation_delivery_status = serializers.SerializerMethodField()
+    invitation_delivery_stage = serializers.SerializerMethodField()
+    invitation_next_retry_at = serializers.SerializerMethodField()
+    invitation_attempt_count = serializers.SerializerMethodField()
     invitation_last_error = serializers.SerializerMethodField()
     invitation_sent_at = serializers.SerializerMethodField()
 
@@ -36,23 +39,36 @@ class TutorAdminSerializer(serializers.ModelSerializer):
             "email",
             "full_name",
             "is_active",
+            "onboarding_status",
             "must_change_password",
             "assigned_batches",
             "batch_ids",
             "invitation_email_sent",
             "invitation_delivery_status",
+            "invitation_delivery_stage",
+            "invitation_next_retry_at",
+            "invitation_attempt_count",
             "invitation_last_error",
             "invitation_sent_at",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "must_change_password", "created_at", "updated_at"]
+        read_only_fields = ["id", "onboarding_status", "must_change_password", "created_at", "updated_at"]
 
     def get_invitation_email_sent(self, obj):
         return extract_latest_invitation_meta(obj)["invitation_email_sent"]
 
     def get_invitation_delivery_status(self, obj):
         return extract_latest_invitation_meta(obj)["invitation_delivery_status"]
+
+    def get_invitation_delivery_stage(self, obj):
+        return extract_latest_invitation_meta(obj)["invitation_delivery_stage"]
+
+    def get_invitation_next_retry_at(self, obj):
+        return extract_latest_invitation_meta(obj)["invitation_next_retry_at"]
+
+    def get_invitation_attempt_count(self, obj):
+        return extract_latest_invitation_meta(obj)["invitation_attempt_count"]
 
     def get_invitation_last_error(self, obj):
         return extract_latest_invitation_meta(obj)["invitation_last_error"]
@@ -81,8 +97,9 @@ class TutorAdminSerializer(serializers.ModelSerializer):
             email=validated_data["email"],
             full_name=validated_data["full_name"],
             role=User.Role.TUTOR,
-            is_active=validated_data.get("is_active", True),
+            is_active=False,
             must_change_password=True,
+            onboarding_status=User.OnboardingStatus.PENDING_REGISTRATION,
         )
         if batch_ids:
             batches = list(Batch.objects.filter(id__in=batch_ids, is_active=True))

@@ -8,7 +8,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 
-from apps.accounts.views import AdminInvitationOutboxProcessView
+from apps.accounts.views import AdminEmailDiagnosticsView, AdminInvitationOutboxProcessView
 from apps.analytics.views import SuperuserOverviewView
 
 @api_view(["GET"])
@@ -30,6 +30,7 @@ urlpatterns = [
     path("api/organisations/", include("apps.organisations.urls")),
     path("api/admin/overview/", SuperuserOverviewView.as_view(), name="admin-overview"),
     path("api/admin/invitations/outbox/", AdminInvitationOutboxProcessView.as_view(), name="admin-invitation-outbox"),
+    path("api/admin/invitations/diagnostics/", AdminEmailDiagnosticsView.as_view(), name="admin-email-diagnostics"),
     path("api/admin/", include("apps.imports.admin_urls")),
     path("api/admin/students/", include("apps.students.admin_urls")),
     path("api/admin/tutors/", include("apps.tutors.admin_urls")),

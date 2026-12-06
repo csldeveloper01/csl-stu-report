@@ -130,11 +130,15 @@ class CollegeAdminAccountSerializer(serializers.ModelSerializer):
     email = serializers.EmailField(source="user.email")
     full_name = serializers.CharField(source="user.full_name")
     is_active = serializers.BooleanField(source="user.is_active", default=True)
+    onboarding_status = serializers.CharField(source="user.onboarding_status", read_only=True)
     must_change_password = serializers.BooleanField(source="user.must_change_password", read_only=True)
     college_name = serializers.CharField(source="college.name", read_only=True)
     college_code = serializers.CharField(source="college.code", read_only=True)
     invitation_email_sent = serializers.SerializerMethodField()
     invitation_delivery_status = serializers.SerializerMethodField()
+    invitation_delivery_stage = serializers.SerializerMethodField()
+    invitation_next_retry_at = serializers.SerializerMethodField()
+    invitation_attempt_count = serializers.SerializerMethodField()
     invitation_last_error = serializers.SerializerMethodField()
     invitation_sent_at = serializers.SerializerMethodField()
 
@@ -146,24 +150,37 @@ class CollegeAdminAccountSerializer(serializers.ModelSerializer):
             "email",
             "full_name",
             "is_active",
+            "onboarding_status",
             "must_change_password",
             "college",
             "college_name",
             "college_code",
             "invitation_email_sent",
             "invitation_delivery_status",
+            "invitation_delivery_stage",
+            "invitation_next_retry_at",
+            "invitation_attempt_count",
             "invitation_last_error",
             "invitation_sent_at",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "user_id", "must_change_password", "created_at", "updated_at"]
+        read_only_fields = ["id", "user_id", "onboarding_status", "must_change_password", "created_at", "updated_at"]
 
     def get_invitation_email_sent(self, obj):
         return extract_latest_invitation_meta(obj.user)["invitation_email_sent"]
 
     def get_invitation_delivery_status(self, obj):
         return extract_latest_invitation_meta(obj.user)["invitation_delivery_status"]
+
+    def get_invitation_delivery_stage(self, obj):
+        return extract_latest_invitation_meta(obj.user)["invitation_delivery_stage"]
+
+    def get_invitation_next_retry_at(self, obj):
+        return extract_latest_invitation_meta(obj.user)["invitation_next_retry_at"]
+
+    def get_invitation_attempt_count(self, obj):
+        return extract_latest_invitation_meta(obj.user)["invitation_attempt_count"]
 
     def get_invitation_last_error(self, obj):
         return extract_latest_invitation_meta(obj.user)["invitation_last_error"]
@@ -188,8 +205,9 @@ class CollegeAdminAccountSerializer(serializers.ModelSerializer):
             email=user_data["email"],
             full_name=user_data["full_name"],
             role=User.Role.COLLEGE_ADMIN,
-            is_active=user_data.get("is_active", True),
+            is_active=False,
             must_change_password=True,
+            onboarding_status=User.OnboardingStatus.PENDING_REGISTRATION,
         )
         profile = CollegeAdminProfile.objects.create(user=user, college=college)
         user._latest_outbox = enqueue_password_setup_invitation(

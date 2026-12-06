@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -122,18 +123,23 @@ const resetRequestSchema = z.object({
 
 export function ForgotPasswordPage() {
   const { notify } = useToast();
+  const [submitted, setSubmitted] = useState(false);
   const {
     register,
     handleSubmit,
-    formState: { errors, isSubmitting, isSubmitSuccessful },
+    setError,
+    formState: { errors, isSubmitting },
   } = useForm<{ email: string }>({ resolver: zodResolver(resetRequestSchema) });
 
   const onSubmit = async (values: { email: string }) => {
     try {
       await api.post('/auth/password-reset/request/', values);
-      notify('If an active account matches that email, a reset link has been sent.', 'success');
+      setSubmitted(true);
+      notify('If an active registered account matches that email, password reset instructions have been queued for delivery.', 'success');
     } catch (err) {
-      notify(extractApiError(err), 'error');
+      const msg = extractApiError(err);
+      setError('root', { message: msg });
+      notify(msg, 'error');
     }
   };
 
@@ -146,10 +152,10 @@ export function ForgotPasswordPage() {
         </div>
         <Card>
           <CardContent className="p-6">
-            {isSubmitSuccessful ? (
+            {submitted ? (
               <div className="space-y-4 text-center">
                 <p className="text-sm text-slate-700">
-                  If an active account matches your email address, password reset instructions have been sent.
+                  If an active registered account matches your email address, password reset instructions have been queued for delivery.
                 </p>
                 <Link to="/login" className="inline-block text-sm font-medium text-[#114b9a] hover:underline">
                   Return to sign in
@@ -157,6 +163,11 @@ export function ForgotPasswordPage() {
               </div>
             ) : (
               <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+                {errors.root?.message && (
+                  <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
+                    {errors.root.message}
+                  </div>
+                )}
                 <Input label="Account Email" type="email" error={errors.email?.message} {...register('email')} />
                 <Button type="submit" className="w-full" loading={isSubmitting}>
                   Send Reset Link
@@ -188,6 +199,7 @@ const setupSchema = z
 export function SetupPasswordPage() {
   const navigate = useNavigate();
   const { notify } = useToast();
+  const [serverError, setServerError] = useState<string | null>(null);
   const params = new URLSearchParams(window.location.search);
   const uid = params.get('uid') || '';
   const token = params.get('token') || '';
@@ -199,12 +211,15 @@ export function SetupPasswordPage() {
   } = useForm<z.infer<typeof setupSchema>>({ resolver: zodResolver(setupSchema) });
 
   const onSubmit = async (values: z.infer<typeof setupSchema>) => {
+    setServerError(null);
     try {
       await api.post('/auth/setup-password/', { uid, token, ...values });
-      notify('Password set successfully. Please sign in.', 'success');
+      notify('Registration complete and account activated. Please sign in.', 'success');
       navigate('/login', { replace: true });
     } catch (err) {
-      notify(extractApiError(err, 'Invalid or expired setup link.'), 'error');
+      const msg = extractApiError(err, 'Invalid or expired setup link.');
+      setServerError(msg);
+      notify(msg, 'error');
     }
   };
 
@@ -221,10 +236,15 @@ export function SetupPasswordPage() {
               <p className="text-sm text-rose-600 text-center">Invalid password setup link. Request a new invitation from your administrator.</p>
             ) : (
               <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+                {serverError && (
+                  <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
+                    {serverError}
+                  </div>
+                )}
                 <Input label="New Password" type="password" error={errors.new_password?.message} {...register('new_password')} />
                 <Input label="Confirm Password" type="password" error={errors.confirm_password?.message} {...register('confirm_password')} />
                 <Button type="submit" className="w-full" loading={isSubmitting}>
-                  Save Password
+                  Activate Account &amp; Save Password
                 </Button>
               </form>
             )}

@@ -291,11 +291,14 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
                 id: 'tut-1',
                 email: 'failed.tutor@csl.local',
                 full_name: 'Failed Invite Tutor',
-                is_active: true,
+                is_active: false,
+                onboarding_status: 'PENDING_REGISTRATION',
                 must_change_password: true,
                 assigned_batches: [],
                 invitation_email_sent: false,
                 invitation_delivery_status: 'FAILED',
+                invitation_delivery_stage: 'FAILED',
+                invitation_attempt_count: 1,
                 invitation_last_error: 'TimeoutError: SMTP timed out',
                 created_at: '2026-12-05T00:00:00Z',
               },
@@ -311,11 +314,13 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
         id: 'tut-1',
         email: 'failed.tutor@csl.local',
         full_name: 'Failed Invite Tutor',
-        is_active: true,
+        is_active: false,
+        onboarding_status: 'PENDING_REGISTRATION',
         must_change_password: true,
         assigned_batches: [],
         invitation_email_sent: null,
         invitation_delivery_status: 'PENDING',
+        invitation_delivery_stage: 'QUEUED',
         created_at: '2026-12-05T00:00:00Z',
       },
     });
@@ -324,7 +329,8 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     render(<App />);
 
     expect(await screen.findByText('Failed Invite Tutor')).toBeInTheDocument();
-    expect(screen.getByText('Invite Failed')).toBeInTheDocument();
+    expect(screen.getByText('Pending Registration')).toBeInTheDocument();
+    expect(screen.getByText('Invitation Failed')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /resend invite/i }));
     await waitFor(() => expect(postSpy).toHaveBeenCalledWith('/admin/tutors/tut-1/resend-invitation/'));

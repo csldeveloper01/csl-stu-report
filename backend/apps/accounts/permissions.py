@@ -12,6 +12,8 @@ class IsActiveAndPasswordReady(BasePermission):
         user = request.user
         if not user or not user.is_authenticated or not user.is_active:
             return False
+        if getattr(user, "onboarding_status", User.OnboardingStatus.ACTIVE) != User.OnboardingStatus.ACTIVE:
+            return False
         if user.must_change_password:
             self.message = "You must change your password before continuing."
             return False

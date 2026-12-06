@@ -81,7 +81,7 @@ class InvitationOutboxTests(BasePlatformTestMixin, APITestCase):
         atomic_states = []
         captured_timeouts = []
 
-        def fake_get_conn(*, timeout=None, fail_silently=False):
+        def fake_get_conn(*, backend=None, timeout=None, fail_silently=False):
             captured_timeouts.append(timeout)
             return None
 
@@ -171,7 +171,12 @@ class InvitationOutboxTests(BasePlatformTestMixin, APITestCase):
     def test_management_command_and_admin_outbox_endpoint_idempotency(self):
         su = self.auth_client("super@csl.local")
         tutor = User.objects.create_user(
-            email="cmd@csl.local", full_name="Cmd Tutor", role=User.Role.TUTOR, must_change_password=True
+            email="cmd@csl.local",
+            full_name="Cmd Tutor",
+            role=User.Role.TUTOR,
+            is_active=False,
+            must_change_password=True,
+            onboarding_status=User.OnboardingStatus.PENDING_REGISTRATION,
         )
         item = InvitationOutbox.objects.create(
             user=tutor,
@@ -186,7 +191,10 @@ class InvitationOutboxTests(BasePlatformTestMixin, APITestCase):
         call_command("process_invitation_outbox", force=True, stdout=out)
         self.assertIn("sent=1", out.getvalue())
         item.refresh_from_db()
+        tutor.refresh_from_db()
         self.assertEqual(item.status, InvitationOutbox.Status.SENT)
+        self.assertEqual(tutor.onboarding_status, User.OnboardingStatus.INVITATION_SENT)
+        self.assertFalse(tutor.is_active)
         self.assertEqual(len(mail.outbox), 1)
 
         # Running again is strictly idempotent (zero duplicate emails)
@@ -194,6 +202,246 @@ class InvitationOutboxTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data["sent"], 0)
         self.assertEqual(len(mail.outbox), 1)
+
+    def test_onboarding_lifecycle_activation_and_login_guards_for_all_roles(self):
+        su = self.auth_client("super@csl.local")
+
+        with override_settings(INVITATION_ASYNC_DISPATCH=False):
+            with patch("apps.accounts.utils.dispatch_invitation_outbox"):
+                t_res = su.post("/api/admin/tutors/", {"full_name": "Pending Tutor", "email": "pend.tut@csl.local"}, format="json")
+                ca_res = su.post(
+                    "/api/admin/college-admins/",
+                    {"full_name": "Pending CA", "email": "pend.ca@csl.local", "college": str(self.college1.id)},
+                    format="json",
+                )
+                s_res = su.post(
+                    "/api/admin/students/",
+                    {
+                        "full_name": "Pending Student",
+                        "email": "pend.stu@csl.local",
+                        "registration_number": "ALPHA26777",
+                        "batch": str(self.batch1.id),
+                    },
+                    format="json",
+                )
+        self.assertEqual(t_res.status_code, 201)
+        self.assertEqual(ca_res.status_code, 201)
+        self.assertEqual(s_res.status_code, 201)
+
+        # 1-3: All created accounts start inactive + PENDING_REGISTRATION
+        for res, role in [
+            (t_res, User.Role.TUTOR),
+            (ca_res, User.Role.COLLEGE_ADMIN),
+            (s_res, User.Role.STUDENT),
+        ]:
+            self.assertFalse(res.data["is_active"])
+            self.assertEqual(res.data["onboarding_status"], User.OnboardingStatus.PENDING_REGISTRATION)
+            u = User.objects.get(email=res.data["email"])
+            self.assertFalse(u.is_active)
+            self.assertTrue(u.must_change_password)
+            self.assertEqual(u.onboarding_status, User.OnboardingStatus.PENDING_REGISTRATION)
+            self.assertEqual(u.role, role)
+
+        # 10: Pending registration user cannot log in even if password happens to be known
+        pend_tutor = User.objects.get(email="pend.tut@csl.local")
+        pend_tutor.set_password("TempKnownPass!123")
+        pend_tutor.save(update_fields=["password"])
+        anon = APIClient()
+        self.assertEqual(
+            anon.post("/api/auth/login/", {"email": "pend.tut@csl.local", "password": "TempKnownPass!123"}, format="json").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # 4: Process pending outbox -> sends invitation to inactive pending account -> INVITATION_SENT (still is_active=False)
+        mail.outbox.clear()
+        summary = process_pending_invitation_outbox(limit=20, force=True)
+        self.assertEqual(summary["sent"], 3)
+        pend_tutor.refresh_from_db()
+        self.assertEqual(pend_tutor.onboarding_status, User.OnboardingStatus.INVITATION_SENT)
+        self.assertFalse(pend_tutor.is_active)
+
+        # Still cannot log in before completing setup-password
+        self.assertEqual(
+            anon.post("/api/auth/login/", {"email": "pend.tut@csl.local", "password": "TempKnownPass!123"}, format="json").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # 9: Invalid or expired setup token must NOT activate account
+        bad_setup = anon.post(
+            "/api/auth/setup-password/",
+            {
+                "uid": str(pend_tutor.id),
+                "token": "invalid-token-value",
+                "new_password": "ActivatedPass!123",
+                "confirm_password": "ActivatedPass!123",
+            },
+            format="json",
+        )
+        self.assertEqual(bad_setup.status_code, status.HTTP_400_BAD_REQUEST)
+        pend_tutor.refresh_from_db()
+        self.assertFalse(pend_tutor.is_active)
+        self.assertEqual(pend_tutor.onboarding_status, User.OnboardingStatus.INVITATION_SENT)
+
+        # 8 & 12: Valid setup link activates account -> ACTIVE + can log in
+        tutor_msg = next(m for m in mail.outbox if "pend.tut@csl.local" in m.to)
+        q = parse_qs(urlparse(re.search(r"https?://[^\s]+/setup-password\?[^\s]+", tutor_msg.body).group(0)).query)
+        ok_setup = anon.post(
+            "/api/auth/setup-password/",
+            {
+                "uid": q["uid"][0],
+                "token": q["token"][0],
+                "new_password": "ActivatedPass!123",
+                "confirm_password": "ActivatedPass!123",
+            },
+            format="json",
+        )
+        self.assertEqual(ok_setup.status_code, status.HTTP_200_OK)
+        pend_tutor.refresh_from_db()
+        self.assertTrue(pend_tutor.is_active)
+        self.assertFalse(pend_tutor.must_change_password)
+        self.assertEqual(pend_tutor.onboarding_status, User.OnboardingStatus.ACTIVE)
+
+        login_ok = anon.post(
+            "/api/auth/login/", {"email": "pend.tut@csl.local", "password": "ActivatedPass!123"}, format="json"
+        )
+        self.assertEqual(login_ok.status_code, status.HTTP_200_OK)
+        self.assertIn("access", login_ok.data)
+
+    def test_suspended_account_guards_and_forgot_password_outbox_safety(self):
+        su = self.auth_client("super@csl.local")
+        anon = APIClient()
+
+        # 11: Suspend student2 -> cannot log in, cannot receive setup/reset invitations, cannot activate with stale token
+        _, raw_tok, _ = PasswordSetupToken.issue_for_user(self.student2_user, purpose=PasswordSetupToken.Purpose.RESET)
+        toggle_resp = su.post(f"/api/admin/students/{self.student2.id}/toggle-active/")
+        self.assertEqual(toggle_resp.status_code, 200)
+        self.student2_user.refresh_from_db()
+        self.assertFalse(self.student2_user.is_active)
+        self.assertEqual(self.student2_user.onboarding_status, User.OnboardingStatus.SUSPENDED)
+
+        self.assertEqual(
+            anon.post("/api/auth/login/", {"email": "student2@csl.local", "password": "StrongPassword!123"}, format="json").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            su.post(f"/api/admin/students/{self.student2.id}/reset-password/").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            anon.post(
+                "/api/auth/setup-password/",
+                {
+                    "uid": str(self.student2_user.id),
+                    "token": raw_tok,
+                    "new_password": "HijackPass!123",
+                    "confirm_password": "HijackPass!123",
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Suspended user posting forgot-password preserves anti-enumeration 200 without creating outbox row
+        before_cnt = InvitationOutbox.objects.filter(user=self.student2_user).count()
+        with override_settings(INVITATION_ASYNC_DISPATCH=False):
+            with self.captureOnCommitCallbacks(execute=True):
+                fp_susp = anon.post("/api/auth/password-reset/request/", {"email": "student2@csl.local"}, format="json")
+                self.assertEqual(fp_susp.status_code, 200)
+        self.assertEqual(InvitationOutbox.objects.filter(user=self.student2_user).count(), before_cnt)
+
+        # 13 & 14: Forgot password for ACTIVE user uses outbox outside atomic, and SMTP failure preserves existing password
+        in_atomic_flags = []
+
+        def fail_smtp(*args, **kwargs):
+            in_atomic_flags.append(connection.in_atomic_block)
+            raise OSError(101, "Network is unreachable")
+
+        with override_settings(INVITATION_ASYNC_DISPATCH=False):
+            with patch("apps.accounts.utils.send_mail", side_effect=fail_smtp):
+                with self.captureOnCommitCallbacks(execute=True):
+                    fp_ok = anon.post("/api/auth/password-reset/request/", {"email": "student1@csl.local"}, format="json")
+                    self.assertEqual(fp_ok.status_code, 200)
+
+        outbox_row = InvitationOutbox.objects.filter(
+            user=self.student1_user, purpose=PasswordSetupToken.Purpose.RESET
+        ).latest("created_at")
+        self.assertEqual(outbox_row.status, InvitationOutbox.Status.FAILED)
+        self.assertIsNotNone(outbox_row.next_retry_at)
+        self.assertFalse(
+            PasswordSetupToken.objects.filter(
+                user=self.student1_user, purpose=PasswordSetupToken.Purpose.RESET, used_at__isnull=True
+            ).exists()
+        )
+        # Valid password remains intact!
+        self.assertEqual(
+            anon.post("/api/auth/login/", {"email": "student1@csl.local", "password": "StrongPassword!123"}, format="json").status_code,
+            status.HTTP_200_OK,
+        )
+
+    def test_production_console_backend_guard_https_provider_and_diagnostics(self):
+        su = self.auth_client("super@csl.local")
+        tutor = User.objects.create_user(
+            email="guard.tutor@csl.local",
+            full_name="Guard Tutor",
+            role=User.Role.TUTOR,
+            is_active=False,
+            must_change_password=True,
+            onboarding_status=User.OnboardingStatus.PENDING_REGISTRATION,
+        )
+        outbox = InvitationOutbox.objects.create(
+            user=tutor,
+            purpose=PasswordSetupToken.Purpose.SETUP,
+            subject="CSL Guard",
+            body_prefix="Hello Guard",
+            status=InvitationOutbox.Status.PENDING,
+        )
+
+        # Console backend MUST fail explicitly when DEBUG=False and RUNNING_TESTS=False
+        with override_settings(
+            DEBUG=False,
+            RUNNING_TESTS=False,
+            EMAIL_PROVIDER="django",
+            EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend",
+        ):
+            status_after = process_invitation_outbox_item(outbox.id)
+        self.assertEqual(status_after, InvitationOutbox.Status.FAILED)
+        outbox.refresh_from_db()
+        self.assertIn("console.EmailBackend", outbox.last_error)
+
+        # Resend HTTPS provider sends successfully without SMTP
+        with override_settings(
+            DEBUG=False,
+            RUNNING_TESTS=False,
+            EMAIL_PROVIDER="resend",
+            EMAIL_API_KEY="re_test_dummy_12345",
+            DEFAULT_FROM_EMAIL="noreply@csl.local",
+        ):
+            class _FakeResp:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def read(self): return b'{"id":"msg_1"}'
+
+            with patch("urllib.request.urlopen", return_value=_FakeResp()) as mock_urlopen:
+                InvitationOutbox.objects.filter(id=outbox.id).update(
+                    status=InvitationOutbox.Status.PENDING, locked_at=None, next_retry_at=None
+                )
+                status_https = process_invitation_outbox_item(outbox.id)
+        self.assertEqual(status_https, InvitationOutbox.Status.SENT)
+        self.assertEqual(mock_urlopen.call_count, 1)
+
+        # Diagnostics command & API endpoint report safe config without secrets
+        cmd_out = StringIO()
+        call_command("diagnose_email", stdout=cmd_out)
+        self.assertIn("email_backend", cmd_out.getvalue())
+        self.assertNotIn("re_test_dummy_12345", cmd_out.getvalue())
+
+        diag_res = su.get("/api/admin/invitations/diagnostics/")
+        self.assertEqual(diag_res.status_code, 200)
+        self.assertIn("email_provider", diag_res.data)
+        self.assertIn("email_backend", diag_res.data)
+        self.assertIsInstance(diag_res.data["credentials_configured"]["password"], bool)
+        self.assertNotIn("re_test_dummy_12345", str(diag_res.data))
 
     def test_health_root_and_dedicated_jwt_signing_key(self):
         self.assertEqual(APIClient().get("/").status_code, status.HTTP_200_OK)
@@ -217,17 +465,14 @@ class InvitationOutboxTests(BasePlatformTestMixin, APITestCase):
 
 
 class ConcurrentOutboxTransactionTests(APITransactionTestCase):
-    def test_real_commit_transaction_leaves_smtp_outside_atomic_and_prevents_double_processing(self):
+    def test_real_commit_transaction_leaves_smtp_outside_atomic_prevents_double_send_and_recovers_stale(self):
         User.objects.create_superuser("su_tx@csl.local", "SU Tx", "Pass!12345")
         c = APIClient()
         tok = c.post("/api/auth/login/", {"email": "su_tx@csl.local", "password": "Pass!12345"}, format="json").data["access"]
         c.credentials(HTTP_AUTHORIZATION=f"Bearer {tok}")
 
         in_atomic_flags = []
-
-        def fake_send(*args, **kwargs):
-            in_atomic_flags.append(connection.in_atomic_block)
-            return 1
+        concurrent_reentry_results = []
 
         # Create tutor without spawning background thread so we test real DB commit + SKIP LOCKED claim deterministically
         with patch("apps.accounts.utils.dispatch_invitation_outbox") as mock_dispatch:
@@ -238,24 +483,39 @@ class ConcurrentOutboxTransactionTests(APITransactionTestCase):
             )
             self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
             self.assertEqual(resp.data["invitation_delivery_status"], "PENDING")
+            self.assertEqual(resp.data["onboarding_status"], User.OnboardingStatus.PENDING_REGISTRATION)
             self.assertEqual(mock_dispatch.call_count, 1)
 
         outbox = InvitationOutbox.objects.get(user__email="tx.tutor@csl.local")
 
-        # Worker 1 claims -> currently PROCESSING -> Worker 2 skips it without sending duplicate email
-        InvitationOutbox.objects.filter(id=outbox.id).update(
-            status=InvitationOutbox.Status.PROCESSING, locked_at=timezone.now()
-        )
-        self.assertIsNone(process_invitation_outbox_item(outbox.id))
+        def fake_send_while_second_worker_races(*args, **kwargs):
+            in_atomic_flags.append(connection.in_atomic_block)
+            # While Worker 1 is in SMTP I/O (PROCESSING with fresh locked_at), Worker 2 attempts same item
+            concurrent_reentry_results.append(process_invitation_outbox_item(outbox.id))
+            concurrent_reentry_results.append(process_pending_invitation_outbox(limit=20))
+            return 1
 
-        # Reset to PENDING and verify SMTP runs STRICTLY outside atomic transaction
-        InvitationOutbox.objects.filter(id=outbox.id).update(
-            status=InvitationOutbox.Status.PENDING, locked_at=None, attempt_count=0
-        )
-        with patch("apps.accounts.utils.send_mail", side_effect=fake_send):
+        # 15: Concurrent processing while in flight sends at most 1 email
+        with patch("apps.accounts.utils.send_mail", side_effect=fake_send_while_second_worker_races) as mock_send:
             status_after = process_invitation_outbox_item(outbox.id)
 
         self.assertEqual(status_after, InvitationOutbox.Status.SENT)
         self.assertEqual(in_atomic_flags, [False])
+        self.assertEqual(mock_send.call_count, 1)
+        self.assertIsNone(concurrent_reentry_results[0])
+        self.assertEqual(concurrent_reentry_results[1]["sent"], 0)
         # Calling again on SENT is a no-op
         self.assertIsNone(process_invitation_outbox_item(outbox.id))
+
+        # 16: Simulate Render restart stranding an item in PROCESSING older than stale cutoff -> auto-recovered
+        InvitationOutbox.objects.filter(id=outbox.id).update(
+            status=InvitationOutbox.Status.PROCESSING,
+            locked_at=timezone.now() - timedelta(minutes=10),
+        )
+        User.objects.filter(id=outbox.user_id).update(onboarding_status=User.OnboardingStatus.PENDING_REGISTRATION)
+        with patch("apps.accounts.utils.send_mail", return_value=1) as mock_recover_send:
+            rec_summary = process_pending_invitation_outbox(limit=20)
+        self.assertEqual(rec_summary["sent"], 1)
+        self.assertEqual(mock_recover_send.call_count, 1)
+        outbox.refresh_from_db()
+        self.assertEqual(outbox.status, InvitationOutbox.Status.SENT)

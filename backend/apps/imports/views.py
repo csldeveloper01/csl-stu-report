@@ -295,8 +295,9 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                         email=row.email,
                         full_name=row.full_name,
                         role=User.Role.STUDENT,
-                        is_active=True,
+                        is_active=False,
                         must_change_password=True,
+                        onboarding_status=User.OnboardingStatus.PENDING_REGISTRATION,
                     )
                     student = StudentProfile.objects.create(
                         user=user,

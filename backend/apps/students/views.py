@@ -7,13 +7,14 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.models import InvitationOutbox
+from apps.accounts.models import InvitationOutbox, User
 from apps.accounts.permissions import IsStudentRole, IsSuperuserRole
 from apps.accounts.serializers import UserContextSerializer
 from apps.accounts.utils import (
     blacklist_user_refresh_tokens,
-    issue_password_reset_invitation,
+    enqueue_admin_password_reset,
     resend_user_invitation,
+    toggle_user_account_status,
 )
 from apps.audit.services import log_audit
 from apps.coding.models import CodingSubmission
@@ -70,8 +71,12 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             "full_name": serializer.instance.user.full_name,
             "registration_number": serializer.instance.registration_number,
             "is_active": serializer.instance.user.is_active,
+            "onboarding_status": serializer.instance.user.onboarding_status,
         }
         student = serializer.save()
+        if not student.user.is_active and student.user.onboarding_status == User.OnboardingStatus.ACTIVE:
+            student.user.onboarding_status = User.OnboardingStatus.SUSPENDED
+            student.user.save(update_fields=["onboarding_status", "updated_at"])
         if not student.user.is_active:
             blacklist_user_refresh_tokens(student.user)
         log_audit(
@@ -86,6 +91,7 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
                 "full_name": student.user.full_name,
                 "registration_number": student.registration_number,
                 "is_active": student.user.is_active,
+                "onboarding_status": student.user.onboarding_status,
             },
             request=self.request,
         )
@@ -99,44 +105,28 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="toggle-active")
     def toggle_active(self, request, pk=None):
         student = self.get_object()
-        before = {"is_active": student.user.is_active}
-        student.user.is_active = not student.user.is_active
-        student.user.save(update_fields=["is_active", "updated_at"])
-        if not student.user.is_active:
-            blacklist_user_refresh_tokens(student.user)
-        log_audit(
-            action="ACCOUNT_STATUS_TOGGLED",
-            target_type="User",
-            target_id=student.user_id,
-            college_id=student.batch.department.college_id,
-            batch_id=student.batch_id,
-            before_data=before,
-            after_data={"is_active": student.user.is_active},
-            request=request,
-        )
-        return Response(StudentAdminSerializer(student).data)
-
-    @action(detail=True, methods=["post"], url_path="reset-password")
-    def reset_password(self, request, pk=None):
-        student = self.get_object()
-        delivered = issue_password_reset_invitation(
+        toggle_user_account_status(
             student.user,
             request=request,
             college_id=student.batch.department.college_id,
             batch_id=student.batch_id,
         )
-        if not delivered:
-            return Response(
-                {
-                    "error": {
-                        "code": "email_delivery_failed",
-                        "message": "Password was reset, but the invitation email could not be delivered. Check email server configuration.",
-                        "details": None,
-                    }
-                },
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-        return Response({"detail": "Password reset invitation email sent."})
+        return Response(StudentAdminSerializer(self.get_queryset().get(id=student.id)).data)
+
+    @action(detail=True, methods=["post"], url_path="reset-password")
+    def reset_password(self, request, pk=None):
+        student = self.get_object()
+        outbox = enqueue_admin_password_reset(
+            student.user,
+            request=request,
+            college_id=student.batch.department.college_id,
+            batch_id=student.batch_id,
+        )
+        student.user._latest_outbox = outbox
+        return Response(
+            {"detail": "Password reset invitation queued for delivery.", "student": StudentAdminSerializer(student).data},
+            status=status.HTTP_202_ACCEPTED,
+        )
 
     @action(detail=True, methods=["post"], url_path="resend-invitation")
     def resend_invitation(self, request, pk=None):

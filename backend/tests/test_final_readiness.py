@@ -409,19 +409,30 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(chg.status_code, 200)
         self.assertEqual(client.post("/api/auth/refresh/").status_code, status.HTTP_401_UNAUTHORIZED)
 
-        # Self-service password reset when email fails MUST invalidate newly issued reset token!
-        with patch("apps.accounts.views.send_mail", side_effect=RuntimeError("SMTP down")):
-            rst_fail = APIClient().post("/api/auth/password-reset/request/", {"email": "student1@csl.local"}, format="json")
-            self.assertEqual(rst_fail.status_code, 200)
+        # Self-service password reset when email fails MUST invalidate newly issued reset token without breaking password!
+        with self.settings(INVITATION_ASYNC_DISPATCH=False):
+            with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP down")):
+                with self.captureOnCommitCallbacks(execute=True):
+                    rst_fail = APIClient().post(
+                        "/api/auth/password-reset/request/", {"email": "student1@csl.local"}, format="json"
+                    )
+                    self.assertEqual(rst_fail.status_code, 200)
         self.assertFalse(
             PasswordSetupToken.objects.filter(
                 user=self.student1_user, purpose=PasswordSetupToken.Purpose.RESET, used_at__isnull=True
             ).exists()
         )
 
-        # Self-service password reset succeeds when email works; expired token rejected
+        # Self-service password reset succeeds when outbox delivers email; expired token rejected
         mail.outbox.clear()
-        self.assertEqual(APIClient().post("/api/auth/password-reset/request/", {"email": "student1@csl.local"}, format="json").status_code, 200)
+        with self.settings(INVITATION_ASYNC_DISPATCH=False):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(
+                    APIClient()
+                    .post("/api/auth/password-reset/request/", {"email": "student1@csl.local"}, format="json")
+                    .status_code,
+                    200,
+                )
         self.assertEqual(len(mail.outbox), 1)
         tok_obj = PasswordSetupToken.objects.filter(
             user=self.student1_user, purpose=PasswordSetupToken.Purpose.RESET, used_at__isnull=True

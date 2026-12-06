@@ -243,15 +243,25 @@ MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
 # Email configuration
 EMAIL_BACKEND = os.getenv("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")
-EMAIL_HOST = os.getenv("EMAIL_HOST", "")
+EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "django").strip().lower()
+EMAIL_API_KEY = os.getenv("EMAIL_API_KEY", "").strip()
+EMAIL_HOST = os.getenv("EMAIL_HOST", "").strip()
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() in ("1", "true", "yes")
 EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "False").lower() in ("1", "true", "yes")
+EMAIL_FORCE_IPV4 = os.getenv("EMAIL_FORCE_IPV4", "True").lower() in ("1", "true", "yes")
 EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "10"))
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "noreply@csl-platform.local")
 INVITATION_ASYNC_DISPATCH = os.getenv("INVITATION_ASYNC_DISPATCH", "True").lower() in ("1", "true", "yes")
+
+if not DEBUG and not RUNNING_TESTS and EMAIL_PROVIDER == "django" and EMAIL_BACKEND.endswith("console.EmailBackend"):
+    warnings.warn(
+        "EMAIL_BACKEND is set to console.EmailBackend in production (DEBUG=False); invitation emails will fail until SMTP or HTTPS provider is configured.",
+        UserWarning,
+        stacklevel=1,
+    )
 
 LOGGING = {
     "version": 1,

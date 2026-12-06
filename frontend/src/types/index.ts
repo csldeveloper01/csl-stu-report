@@ -1,4 +1,6 @@
 export type UserRole = 'SUPERUSER' | 'TUTOR' | 'COLLEGE_ADMIN' | 'STUDENT';
+export type OnboardingStatus = 'PENDING_REGISTRATION' | 'INVITATION_SENT' | 'ACTIVE' | 'SUSPENDED';
+export type InvitationDeliveryStage = 'QUEUED' | 'PROCESSING' | 'SENT_TO_SMTP' | 'RETRY_SCHEDULED' | 'FAILED' | null;
 
 export interface StudentOrgContext {
   student_profile_id: string;
@@ -35,6 +37,7 @@ export interface AuthUser {
   email: string;
   full_name: string;
   role: UserRole;
+  onboarding_status?: OnboardingStatus;
   is_active: boolean;
   must_change_password: boolean;
   created_at: string;
@@ -107,9 +110,13 @@ export interface StudentRecord {
   college_id: string;
   college_name: string;
   is_active: boolean;
+  onboarding_status: OnboardingStatus;
   must_change_password: boolean;
   invitation_email_sent?: boolean | null;
   invitation_delivery_status?: InvitationDeliveryStatus;
+  invitation_delivery_stage?: InvitationDeliveryStage;
+  invitation_next_retry_at?: string | null;
+  invitation_attempt_count?: number;
   invitation_last_error?: string | null;
   invitation_sent_at?: string | null;
   created_at: string;
@@ -120,6 +127,7 @@ export interface TutorRecord {
   email: string;
   full_name: string;
   is_active: boolean;
+  onboarding_status: OnboardingStatus;
   must_change_password: boolean;
   assigned_batches: Array<{
     batch_id: string;
@@ -131,6 +139,9 @@ export interface TutorRecord {
   }>;
   invitation_email_sent?: boolean | null;
   invitation_delivery_status?: InvitationDeliveryStatus;
+  invitation_delivery_stage?: InvitationDeliveryStage;
+  invitation_next_retry_at?: string | null;
+  invitation_attempt_count?: number;
   invitation_last_error?: string | null;
   invitation_sent_at?: string | null;
   created_at: string;
@@ -142,12 +153,16 @@ export interface CollegeAdminRecord {
   email: string;
   full_name: string;
   is_active: boolean;
+  onboarding_status: OnboardingStatus;
   must_change_password: boolean;
   college: string;
   college_name: string;
   college_code: string;
   invitation_email_sent?: boolean | null;
   invitation_delivery_status?: InvitationDeliveryStatus;
+  invitation_delivery_stage?: InvitationDeliveryStage;
+  invitation_next_retry_at?: string | null;
+  invitation_attempt_count?: number;
   invitation_last_error?: string | null;
   invitation_sent_at?: string | null;
   created_at: string;

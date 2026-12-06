@@ -1,7 +1,6 @@
 import logging
 
 from django.conf import settings
-from django.core.mail import get_connection, send_mail
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
@@ -11,6 +10,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from apps.accounts.email_diagnostics import diagnose_email_configuration
 from apps.accounts.models import InvitationOutbox, PasswordSetupToken, User
 from apps.accounts.permissions import IsSuperuserRole
 from apps.accounts.serializers import (
@@ -20,7 +20,11 @@ from apps.accounts.serializers import (
     PasswordSetupConfirmSerializer,
     UserContextSerializer,
 )
-from apps.accounts.utils import blacklist_user_refresh_tokens, process_pending_invitation_outbox
+from apps.accounts.utils import (
+    blacklist_user_refresh_tokens,
+    enqueue_password_setup_invitation,
+    process_pending_invitation_outbox,
+)
 from apps.audit.services import log_audit
 
 logger = logging.getLogger(__name__)
@@ -94,7 +98,9 @@ class RefreshTokenView(APIView):
         try:
             old_refresh = RefreshToken(raw_refresh)
             user_id = old_refresh.get("user_id")
-            user = User.objects.get(id=user_id, is_active=True)
+            user = User.objects.get(
+                id=user_id, is_active=True, onboarding_status=User.OnboardingStatus.ACTIVE
+            )
         except (TokenError, User.DoesNotExist):
             resp = Response(
                 {"error": {"code": "invalid_refresh_token", "message": "Session expired. Please log in again.", "details": None}},
@@ -202,22 +208,42 @@ class PasswordSetupConfirmView(APIView):
         token_obj = serializer.validated_data["token_obj"]
 
         with transaction.atomic():
-            user.set_password(serializer.validated_data["new_password"])
-            user.must_change_password = False
-            user.save(update_fields=["password", "must_change_password", "updated_at"])
-            token_obj.used_at = timezone.now()
-            token_obj.save(update_fields=["used_at"])
-            blacklist_user_refresh_tokens(user)
+            now = timezone.now()
+            locked_user = User.objects.select_for_update().get(id=user.id)
+            locked_token = (
+                PasswordSetupToken.objects.select_for_update()
+                .filter(id=token_obj.id, used_at__isnull=True, expires_at__gt=now)
+                .first()
+            )
+            if locked_token is None or locked_user.onboarding_status == User.OnboardingStatus.SUSPENDED:
+                return Response(
+                    {"error": {"code": "invalid_token", "message": "Invalid or expired password setup link.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            locked_user.set_password(serializer.validated_data["new_password"])
+            locked_user.must_change_password = False
+            locked_user.is_active = True
+            locked_user.onboarding_status = User.OnboardingStatus.ACTIVE
+            locked_user.save(
+                update_fields=["password", "must_change_password", "is_active", "onboarding_status", "updated_at"]
+            )
+            locked_token.used_at = now
+            locked_token.save(update_fields=["used_at"])
+            blacklist_user_refresh_tokens(locked_user)
             log_audit(
-                actor=user,
+                actor=locked_user,
                 action="USER_PASSWORD_SETUP_COMPLETED",
                 target_type="User",
-                target_id=user.id,
-                after_data={"purpose": token_obj.purpose},
+                target_id=locked_user.id,
+                after_data={"purpose": locked_token.purpose, "onboarding_status": locked_user.onboarding_status},
                 request=request,
             )
 
-        return Response({"detail": "Password has been set. You may now sign in."}, status=status.HTTP_200_OK)
+        return Response(
+            {"detail": "Password has been set and your account is now active. You may now sign in."},
+            status=status.HTTP_200_OK,
+        )
 
 
 class PasswordResetRequestView(APIView):
@@ -228,46 +254,41 @@ class PasswordResetRequestView(APIView):
         serializer = PasswordResetRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         email = serializer.validated_data["email"].strip().lower()
-        user = User.objects.filter(email=email, is_active=True).first()
-        if user:
-            token_obj, _, setup_url = PasswordSetupToken.issue_for_user(
-                user, purpose=PasswordSetupToken.Purpose.RESET, valid_hours=2
-            )
-            delivered = False
-            try:
-                conn = get_connection(timeout=getattr(settings, "EMAIL_TIMEOUT", 10), fail_silently=False)
-                sent_count = send_mail(
+        with transaction.atomic():
+            user = User.objects.filter(
+                email=email, is_active=True, onboarding_status=User.OnboardingStatus.ACTIVE
+            ).first()
+            if user:
+                outbox = enqueue_password_setup_invitation(
+                    user,
                     subject="CSL Platform — Password Reset Request",
-                    message=(
-                        f"Hello {user.full_name},\n\n"
-                        f"Use the secure one-time link below to reset your CSL Platform password (valid for 2 hours):\n"
-                        f"{setup_url}\n\n"
-                        "If you did not request this, you can safely ignore this email."
-                    ),
-                    from_email=settings.DEFAULT_FROM_EMAIL,
-                    recipient_list=[user.email],
-                    connection=conn,
-                    fail_silently=False,
+                    body_prefix=f"Hello {user.full_name},\n\nA password reset was requested for your CSL Platform account.",
+                    purpose=PasswordSetupToken.Purpose.RESET,
+                    valid_hours=2,
+                    dispatch=True,
                 )
-                delivered = sent_count > 0
-            except Exception:
-                delivered = False
-                logger.warning("Failed to deliver self-service password reset email to user_id=%s", user.id)
-            if not delivered:
-                token_obj.used_at = timezone.now()
-                token_obj.save(update_fields=["used_at"])
-            log_audit(
-                actor=user,
-                action="USER_PASSWORD_RESET_REQUESTED",
-                target_type="User",
-                target_id=user.id,
-                after_data={"email_delivered": delivered},
-                request=request,
-            )
+                log_audit(
+                    actor=user,
+                    action="USER_PASSWORD_RESET_REQUESTED",
+                    target_type="User",
+                    target_id=user.id,
+                    after_data={"outbox_id": str(outbox.id), "status": outbox.status},
+                    request=request,
+                )
         return Response(
-            {"detail": "If an active account matches that email, a password reset link has been sent."},
+            {"detail": "If an active account matches that email, password reset instructions have been queued for delivery."},
             status=status.HTTP_200_OK,
         )
+
+
+class AdminEmailDiagnosticsView(APIView):
+    """Superuser diagnostics endpoint for runtime email transport inspection without exposing secrets."""
+
+    permission_classes = [IsSuperuserRole]
+
+    def get(self, request):
+        live_probe = request.query_params.get("probe", "").lower() in ("1", "true", "yes")
+        return Response(diagnose_email_configuration(live_probe=live_probe), status=status.HTTP_200_OK)
 
 
 class AdminInvitationOutboxProcessView(APIView):
@@ -276,17 +297,38 @@ class AdminInvitationOutboxProcessView(APIView):
     permission_classes = [IsSuperuserRole]
 
     def get(self, request):
+        recent = list(
+            InvitationOutbox.objects.select_related("user")
+            .order_by("-created_at")[:25]
+            .values(
+                "id",
+                "user__email",
+                "user__role",
+                "user__onboarding_status",
+                "purpose",
+                "status",
+                "attempt_count",
+                "next_retry_at",
+                "sent_at",
+                "last_error",
+                "created_at",
+            )
+        )
         return Response(
             {
                 "pending": InvitationOutbox.objects.filter(status=InvitationOutbox.Status.PENDING).count(),
                 "processing": InvitationOutbox.objects.filter(status=InvitationOutbox.Status.PROCESSING).count(),
                 "sent": InvitationOutbox.objects.filter(status=InvitationOutbox.Status.SENT).count(),
                 "failed": InvitationOutbox.objects.filter(status=InvitationOutbox.Status.FAILED).count(),
+                "recent": recent,
             }
         )
 
     def post(self, request):
         force = bool(request.data.get("force", True))
-        limit = min(max(int(request.data.get("limit", 50)), 1), 200)
+        try:
+            limit = min(max(int(request.data.get("limit", 50)), 1), 200)
+        except (TypeError, ValueError):
+            limit = 50
         summary = process_pending_invitation_outbox(limit=limit, force=force)
         return Response(summary, status=status.HTTP_200_OK)

@@ -12,8 +12,9 @@ from apps.accounts.models import InvitationOutbox, User
 from apps.accounts.permissions import IsSuperuserRole
 from apps.accounts.utils import (
     blacklist_user_refresh_tokens,
-    issue_password_reset_invitation,
+    enqueue_admin_password_reset,
     resend_user_invitation,
+    toggle_user_account_status,
 )
 from apps.audit.services import log_audit
 from apps.organisations.models import Batch, College, CollegeAdminProfile, Department, TutorBatchAssignment
@@ -362,8 +363,16 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
-        before = {"full_name": serializer.instance.user.full_name, "college_id": str(serializer.instance.college_id), "is_active": serializer.instance.user.is_active}
+        before = {
+            "full_name": serializer.instance.user.full_name,
+            "college_id": str(serializer.instance.college_id),
+            "is_active": serializer.instance.user.is_active,
+            "onboarding_status": serializer.instance.user.onboarding_status,
+        }
         profile = serializer.save()
+        if not profile.user.is_active and profile.user.onboarding_status == User.OnboardingStatus.ACTIVE:
+            profile.user.onboarding_status = User.OnboardingStatus.SUSPENDED
+            profile.user.save(update_fields=["onboarding_status", "updated_at"])
         if not profile.user.is_active:
             blacklist_user_refresh_tokens(profile.user)
         log_audit(
@@ -372,7 +381,12 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
             target_id=profile.id,
             college_id=profile.college_id,
             before_data=before,
-            after_data={"full_name": profile.user.full_name, "college_id": str(profile.college_id), "is_active": profile.user.is_active},
+            after_data={
+                "full_name": profile.user.full_name,
+                "college_id": str(profile.college_id),
+                "is_active": profile.user.is_active,
+                "onboarding_status": profile.user.onboarding_status,
+            },
             request=self.request,
         )
 
@@ -385,40 +399,20 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="toggle-active")
     def toggle_active(self, request, pk=None):
         profile = self.get_object()
-        before = {"is_active": profile.user.is_active}
-        profile.user.is_active = not profile.user.is_active
-        profile.user.save(update_fields=["is_active", "updated_at"])
-        if not profile.user.is_active:
-            blacklist_user_refresh_tokens(profile.user)
-        log_audit(
-            action="ACCOUNT_STATUS_TOGGLED",
-            target_type="User",
-            target_id=profile.user_id,
-            college_id=profile.college_id,
-            before_data=before,
-            after_data={"is_active": profile.user.is_active},
-            request=request,
-        )
-        return Response(CollegeAdminAccountSerializer(profile).data)
+        toggle_user_account_status(profile.user, request=request, college_id=profile.college_id)
+        return Response(CollegeAdminAccountSerializer(self.get_queryset().get(id=profile.id)).data)
 
     @action(detail=True, methods=["post"], url_path="reset-password")
     def reset_password(self, request, pk=None):
         profile = self.get_object()
-        delivered = issue_password_reset_invitation(
+        outbox = enqueue_admin_password_reset(
             profile.user, request=request, college_id=profile.college_id
         )
-        if not delivered:
-            return Response(
-                {
-                    "error": {
-                        "code": "email_delivery_failed",
-                        "message": "Password was reset, but the invitation email could not be delivered. Check email server configuration.",
-                        "details": None,
-                    }
-                },
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-        return Response({"detail": "Password reset invitation email sent."})
+        profile.user._latest_outbox = outbox
+        return Response(
+            {"detail": "Password reset invitation queued for delivery.", "college_admin": CollegeAdminAccountSerializer(profile).data},
+            status=status.HTTP_202_ACCEPTED,
+        )
 
     @action(detail=True, methods=["post"], url_path="resend-invitation")
     def resend_invitation(self, request, pk=None):

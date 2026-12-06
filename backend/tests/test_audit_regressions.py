@@ -202,10 +202,19 @@ class AuditRegressionTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(s_resp.data["invitation_delivery_status"], "PENDING")
         self.assertIsNone(s_resp.data["invitation_email_sent"])
 
-        # 2. Email delivery failure is reported explicitly on reset-password (502), never masked as 200
-        with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP down")):
-            fail_reset = su_client.post(f"/api/admin/students/{self.student1.id}/reset-password/")
-            self.assertEqual(fail_reset.status_code, status.HTTP_502_BAD_GATEWAY)
+        # 2. Email delivery failure is queued cleanly via outbox (202), recorded as FAILED on dispatch, never corrupts password
+        with self.settings(INVITATION_ASYNC_DISPATCH=False):
+            with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP down")):
+                with self.captureOnCommitCallbacks(execute=True):
+                    fail_reset = su_client.post(f"/api/admin/students/{self.student1.id}/reset-password/")
+                    self.assertEqual(fail_reset.status_code, status.HTTP_202_ACCEPTED)
+                    self.assertNotIn("setup_url", fail_reset.data)
+        self.assertEqual(
+            APIClient()
+            .post("/api/auth/login/", {"email": "student1@csl.local", "password": "StrongPassword!123"}, format="json")
+            .status_code,
+            status.HTTP_200_OK,
+        )
 
         # 3. Deactivating a user blacklists their refresh cookie
         s1_client = APIClient()

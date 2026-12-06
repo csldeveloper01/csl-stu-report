@@ -7,8 +7,14 @@ const STATUS_STYLES: Record<string, string> = {
   VALID: 'bg-emerald-50 text-emerald-800 border-emerald-200',
 
   SENT: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  SENT_TO_SMTP: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   PENDING: 'bg-amber-50 text-amber-800 border-amber-200',
+  QUEUED: 'bg-amber-50 text-amber-800 border-amber-200',
   PROCESSING: 'bg-sky-50 text-sky-800 border-sky-200',
+  RETRY_SCHEDULED: 'bg-orange-50 text-orange-800 border-orange-200',
+  PENDING_REGISTRATION: 'bg-amber-50 text-amber-800 border-amber-200',
+  INVITATION_SENT: 'bg-sky-50 text-sky-800 border-sky-200',
+  SUSPENDED: 'bg-rose-50 text-rose-800 border-rose-200',
 
   PENDING_REVIEW: 'bg-amber-50 text-amber-800 border-amber-200',
   PENDING_APPROVAL: 'bg-amber-50 text-amber-800 border-amber-200',
@@ -46,30 +52,72 @@ export function StatusBadge({ status, label }: { status: string; label?: string 
   );
 }
 
+export function AccountLifecycleBadge({
+  onboardingStatus,
+  isActive,
+}: {
+  onboardingStatus?: 'PENDING_REGISTRATION' | 'INVITATION_SENT' | 'ACTIVE' | 'SUSPENDED';
+  isActive: boolean;
+}) {
+  const resolved = onboardingStatus || (isActive ? 'ACTIVE' : 'SUSPENDED');
+  const labelMap: Record<string, string> = {
+    PENDING_REGISTRATION: 'Pending Registration',
+    INVITATION_SENT: 'Invitation Sent',
+    ACTIVE: 'Active',
+    SUSPENDED: 'Suspended',
+  };
+  return <StatusBadge status={resolved} label={labelMap[resolved] || resolved} />;
+}
+
 export function InvitationStatusBadge({
+  stage,
   status,
   mustChangePassword,
+  nextRetryAt,
   error,
 }: {
+  stage?: 'QUEUED' | 'PROCESSING' | 'SENT_TO_SMTP' | 'RETRY_SCHEDULED' | 'FAILED' | null;
   status?: 'PENDING' | 'PROCESSING' | 'SENT' | 'FAILED' | null;
   mustChangePassword: boolean;
+  nextRetryAt?: string | null;
   error?: string | null;
 }) {
-  if (!mustChangePassword) {
-    return <StatusBadge status="ACTIVE" label="Password Set" />;
+  if (!mustChangePassword && !stage) {
+    return null;
   }
-  if (!status) {
-    return <StatusBadge status="PENDING" label="Setup Pending" />;
+  const effective =
+    stage ||
+    (status === 'PENDING'
+      ? 'QUEUED'
+      : status === 'PROCESSING'
+        ? 'PROCESSING'
+        : status === 'SENT'
+          ? 'SENT_TO_SMTP'
+          : status === 'FAILED'
+            ? nextRetryAt
+              ? 'RETRY_SCHEDULED'
+              : 'FAILED'
+            : null);
+  if (!effective) {
+    return <StatusBadge status="PENDING" label="Invitation Pending" />;
   }
   const labelMap: Record<string, string> = {
-    PENDING: 'Invite Pending',
-    PROCESSING: 'Sending Invite',
-    SENT: 'Invite Sent',
-    FAILED: 'Invite Failed',
+    QUEUED: 'Invitation Pending',
+    PROCESSING: 'Processing',
+    SENT_TO_SMTP: 'Sent to SMTP',
+    RETRY_SCHEDULED: 'Retry Scheduled',
+    FAILED: 'Invitation Failed',
   };
+  const tooltip = [
+    error || '',
+    nextRetryAt && effective === 'RETRY_SCHEDULED' ? `Next retry: ${new Date(nextRetryAt).toLocaleString()}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
-    <span title={error || undefined}>
-      <StatusBadge status={status} label={labelMap[status] || status} />
+    <span title={tooltip || undefined}>
+      <StatusBadge status={effective} label={labelMap[effective] || effective} />
     </span>
   );
 }
