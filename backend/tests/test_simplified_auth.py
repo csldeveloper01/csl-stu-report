@@ -340,3 +340,102 @@ class SimplifiedAuthAndPasswordTests(BasePlatformTestMixin, APITestCase):
             ).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
+
+    def test_bulk_csv_import_ten_and_fifty_students_is_query_bounded_and_integrity_safe(self):
+        su = self.auth_client("super@csl.local")
+
+        # 1. Empty CSV rejected at parse stage
+        empty_parse = su.post(
+            "/api/admin/imports/parse/",
+            {"file": SimpleUploadedFile("empty.csv", b"   \n", content_type="text/csv")},
+            format="multipart",
+        )
+        self.assertEqual(empty_parse.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 2. 50-student valid CSV verifies bounded query count via bulk_create & bulk_update (O(1) queries, not O(N)*5)
+        rows = ["full_name,registration_number,email,mobile_number"]
+        for i in range(1, 51):
+            rows.append(f"Student {i},26CSE{i:04d},bulk{i}@example.com,987650{i:04d}")
+        csv_bytes = "\n".join(rows).encode("utf-8")
+
+        p = su.post(
+            "/api/admin/imports/parse/",
+            {"file": SimpleUploadedFile("bulk50.csv", csv_bytes, content_type="text/csv")},
+            format="multipart",
+        )
+        self.assertEqual(p.status_code, status.HTTP_201_CREATED)
+        job_id = p.data["job"]["id"]
+
+        # Missing required column mapping fails validation cleanly
+        bad_map = su.post(
+            f"/api/admin/imports/{job_id}/validate/",
+            {
+                "column_mapping": {"full_name": "full_name", "registration_number": "registration_number", "email": "email"},
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "batch_id": str(self.batch1.id),
+            },
+            format="json",
+        )
+        self.assertEqual(bad_map.status_code, status.HTTP_400_BAD_REQUEST)
+
+        v = su.post(
+            f"/api/admin/imports/{job_id}/validate/",
+            {
+                "column_mapping": p.data["suggested_mapping"],
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "batch_id": str(self.batch1.id),
+            },
+            format="json",
+        )
+        self.assertEqual(v.status_code, status.HTTP_200_OK)
+        self.assertEqual(v.data["summary"]["valid_rows"], 50)
+
+        from django.db import connection as db_conn
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(db_conn) as qctx:
+            conf = su.post(f"/api/admin/imports/{job_id}/confirm/")
+        self.assertEqual(conf.status_code, status.HTTP_200_OK)
+        self.assertEqual(conf.data["job"]["created_count"], 50)
+        self.assertLessEqual(len(qctx), 25)
+        self.assertEqual(self._login("bulk1@example.com", "0001-0001")[0].status_code, status.HTTP_200_OK)
+        self.assertEqual(self._login("bulk50@example.com", "0050-0050")[0].status_code, status.HTTP_200_OK)
+
+        # 3. Conflict inserted between validate & confirm does not abort valid rows or leave orphan User without StudentProfile
+        csv2 = (
+            "full_name,registration_number,email,mobile_number\n"
+            "Conflict Late,26CSE0901,lateconflict@example.com,9876540901\n"
+            "Healthy Late,26CSE0902,latehealthy@example.com,9876540902\n"
+        ).encode("utf-8")
+        p2 = su.post(
+            "/api/admin/imports/parse/",
+            {"file": SimpleUploadedFile("race.csv", csv2, content_type="text/csv")},
+            format="multipart",
+        )
+        job2_id = p2.data["job"]["id"]
+        su.post(
+            f"/api/admin/imports/{job2_id}/validate/",
+            {
+                "column_mapping": p2.data["suggested_mapping"],
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "batch_id": str(self.batch1.id),
+            },
+            format="json",
+        )
+        # Simulate another request creating Conflict Late's email right before confirm
+        User.objects.create_user(
+            email="lateconflict@example.com",
+            full_name="Pre Existing",
+            role=User.Role.STUDENT,
+            password="PrePassword!123",
+        )
+        conf2 = su.post(f"/api/admin/imports/{job2_id}/confirm/")
+        self.assertEqual(conf2.status_code, status.HTTP_200_OK)
+        self.assertEqual(conf2.data["job"]["created_count"], 1)
+        self.assertEqual(conf2.data["job"]["failed_count"], 1)
+        self.assertEqual(User.objects.filter(email="latehealthy@example.com").count(), 1)
+        self.assertEqual(StudentProfile.objects.filter(registration_number="26CSE0902").count(), 1)
+        self.assertEqual(User.objects.filter(role=User.Role.STUDENT, student_profile__isnull=True).count(), 1)  # only the manual User above without profile

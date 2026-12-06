@@ -1,9 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { AxiosError } from 'axios';
 import App from '../App';
-import { api } from '../api/client';
+import { api, IMPORT_REQUEST_TIMEOUT_MS } from '../api/client';
 import * as apiClient from '../api/client';
+import { buildSampleCsvContent, SAMPLE_CSV_ROWS } from '../features/superuser/csvImportTemplate';
 
 vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client');
@@ -337,5 +339,179 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     render(<App />);
     expect(await screen.findByText(/self-service email password reset is currently disabled/i)).toBeInTheDocument();
     expect(screen.getByText(/super admin/i)).toBeInTheDocument();
+  });
+
+  it('validates drag-and-drop CSV upload, prevents duplicate submissions, downloads sample CSV, and reconciles slow import timeout', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(apiClient, 'refreshAccessToken').mockResolvedValue('mock-token');
+
+    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/auth/me/') {
+        return {
+          data: {
+            id: 'su1',
+            email: 'root@csl.local',
+            full_name: 'Root Admin',
+            role: 'SUPERUSER',
+            is_active: true,
+            must_change_password: false,
+            created_at: '2026-12-01T00:00:00Z',
+            organisational_context: {},
+          },
+        };
+      }
+      if (url === '/organisations/colleges/') {
+        return { data: { count: 1, results: [{ id: 'col1', name: 'Alpha', code: 'ALP', is_active: true }] } };
+      }
+      if (url === '/organisations/departments/') {
+        return { data: { count: 1, results: [{ id: 'dep1', name: 'CSE', code: 'CS', is_active: true }] } };
+      }
+      if (url === '/organisations/batches/') {
+        return { data: { count: 1, results: [{ id: 'bat1', name: 'Batch A', code: 'ALP-CS-1', is_active: true }] } };
+      }
+      if (url === '/admin/imports/') {
+        return { data: { count: 0, results: [] } };
+      }
+      if (url === '/admin/imports/job-1/') {
+        return {
+          data: {
+            job: {
+              id: 'job-1',
+              original_filename: 'template.csv',
+              batch_name: 'Batch A',
+              batch_code: 'ALP-CS-1',
+              status: 'COMPLETED',
+              total_rows: 10,
+              valid_rows: 10,
+              created_count: 10,
+              failed_count: 0,
+              skipped_count: 0,
+              created_at: '2026-12-07T00:00:00Z',
+            },
+            rows: [],
+          },
+        };
+      }
+      return { data: {} };
+    });
+
+    // 1. Sample CSV generator produces exact 10 records with expected headers
+    const sampleCsv = buildSampleCsvContent();
+    expect(SAMPLE_CSV_ROWS).toHaveLength(10);
+    expect(sampleCsv.startsWith('full_name,registration_number,email,mobile_number\n')).toBe(true);
+    expect(sampleCsv).toContain('26CSE0001');
+    expect(sampleCsv).toContain('0987650003');
+
+    const createObjSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample');
+    const revokeObjSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    window.history.pushState({}, '', '/admin/imports');
+    render(<App />);
+
+    expect(await screen.findByText(/csv column requirements/i)).toBeInTheDocument();
+    expect(screen.getByText(/0001-0001/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/windows-1252/i).length).toBeGreaterThanOrEqual(1);
+
+    await user.click(screen.getByRole('button', { name: /download sample csv/i }));
+    expect(createObjSpy).toHaveBeenCalledTimes(1);
+    revokeObjSpy.mockRestore();
+    createObjSpy.mockRestore();
+
+    // 2. Reject unsupported file and empty CSV before any API call
+    const dropzone = screen.getByRole('button', { name: /csv file upload dropzone/i });
+    const pdfFile = new File(['%PDF-1.4'], 'bad.pdf', { type: 'application/pdf' });
+    fireEvent.drop(dropzone, { dataTransfer: { files: [pdfFile] } });
+    expect(await screen.findByText(/unsupported file format/i)).toBeInTheDocument();
+
+    const emptyCsv = new File([''], 'empty.csv', { type: 'text/csv' });
+    fireEvent.drop(dropzone, { dataTransfer: { files: [emptyCsv] } });
+    expect(await screen.findByText(/empty \(0 bytes\)/i)).toBeInTheDocument();
+
+    // 3. Valid drag-and-drop stages file cleanly without uploading until explicitly clicked
+    const validFile = new File([sampleCsv], 'template.csv', { type: 'text/csv' });
+    fireEvent.drop(dropzone, { dataTransfer: { files: [validFile] } });
+    expect(await screen.findByText('template.csv')).toBeInTheDocument();
+    expect(screen.getByText(/ready to upload/i)).toBeInTheDocument();
+
+    const postSpy = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/admin/imports/parse/') {
+        return {
+          data: {
+            job: {
+              id: 'job-1',
+              original_filename: 'template.csv',
+              file_type: 'CSV',
+              detected_encoding: 'utf-8',
+              detected_delimiter: ',',
+              available_sheets: [],
+              selected_sheet: '',
+              headers: ['full_name', 'registration_number', 'email', 'mobile_number'],
+              column_mapping: {
+                full_name: 'full_name',
+                registration_number: 'registration_number',
+                email: 'email',
+                mobile_number: 'mobile_number',
+              },
+              total_rows: 10,
+              valid_rows: 0,
+              created_count: 0,
+              failed_count: 0,
+              skipped_count: 0,
+              status: 'PARSED',
+              created_at: '2026-12-07T00:00:00Z',
+            },
+            suggested_mapping: {
+              full_name: 'full_name',
+              registration_number: 'registration_number',
+              email: 'email',
+              mobile_number: 'mobile_number',
+            },
+            sample_rows: SAMPLE_CSV_ROWS.slice(0, 5),
+          },
+        };
+      }
+      if (url === '/admin/imports/job-1/validate/') {
+        return {
+          data: {
+            job: { id: 'job-1', status: 'VALIDATED', total_rows: 10, valid_rows: 10, created_count: 0, failed_count: 0, skipped_count: 0 },
+            summary: { total_rows: 10, valid_rows: 10, invalid_rows: 0, duplicate_rows: 0 },
+            rows: [
+              { id: 'r1', row_number: 2, full_name: 'Arun Kumar', registration_number: '26CSE0001', email: 'arun.kumar@example.com', status: 'VALID', error_message: '' },
+            ],
+          },
+        };
+      }
+      if (url === '/admin/imports/job-1/confirm/') {
+        throw new AxiosError('timeout of 120000ms exceeded', 'ECONNABORTED');
+      }
+      return { data: {} };
+    });
+
+    // Double-clicking Upload & Parse sends strictly ONE parse request with IMPORT_REQUEST_TIMEOUT_MS
+    const uploadBtn = screen.getByRole('button', { name: /upload & parse file/i });
+    fireEvent.click(uploadBtn);
+    fireEvent.click(uploadBtn);
+
+    expect(await screen.findByText(/step 2 — map columns/i)).toBeInTheDocument();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(postSpy).toHaveBeenCalledWith(
+      '/admin/imports/parse/',
+      expect.any(FormData),
+      { timeout: IMPORT_REQUEST_TIMEOUT_MS }
+    );
+
+    // Choose org target & validate
+    await user.selectOptions(screen.getByLabelText(/target college/i), 'col1');
+    await user.selectOptions(await screen.findByLabelText(/target department/i), 'dep1');
+    await user.selectOptions(await screen.findByLabelText(/select existing batch/i), 'bat1');
+    await user.click(screen.getByRole('button', { name: /validate & preview records/i }));
+
+    expect(await screen.findByText(/step 3 — validation preview/i)).toBeInTheDocument();
+
+    // Confirm hits simulated timeout -> reconciles cleanly via GET /admin/imports/job-1/ and shows SUMMARY
+    await user.click(screen.getByRole('button', { name: /confirm & import 10 valid students/i }));
+    expect(await screen.findByText(/step 4 — import results/i)).toBeInTheDocument();
+    expect(screen.getByText(/successfully imported/i)).toBeInTheDocument();
+    expect(getSpy).toHaveBeenCalledWith('/admin/imports/job-1/', { timeout: IMPORT_REQUEST_TIMEOUT_MS });
   });
 });

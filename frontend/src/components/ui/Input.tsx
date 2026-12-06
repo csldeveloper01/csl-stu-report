@@ -8,7 +8,8 @@ interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
 
 export const Input = React.forwardRef<HTMLInputElement, InputProps>(
   ({ label, error, helperText, id, className = '', ...props }, ref) => {
-    const inputId = id || props.name;
+    const autoId = React.useId();
+    const inputId = id || props.name || autoId;
     return (
       <div className="space-y-1.5">
         {label && (
@@ -42,7 +43,8 @@ interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement
 
 export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
   ({ label, error, id, className = '', ...props }, ref) => {
-    const inputId = id || props.name;
+    const autoId = React.useId();
+    const inputId = id || props.name || autoId;
     return (
       <div className="space-y-1.5">
         {label && (
@@ -74,7 +76,8 @@ interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
 
 export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
   ({ label, error, options, placeholder, id, className = '', ...props }, ref) => {
-    const selectId = id || props.name;
+    const autoId = React.useId();
+    const selectId = id || props.name || autoId;
     return (
       <div className="space-y-1.5">
         {label && (

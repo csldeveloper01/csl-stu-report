@@ -18,11 +18,19 @@ export function registerSessionExpiredHandler(cb: () => void) {
   onSessionExpiredCallback = cb;
 }
 
+export const DEFAULT_API_TIMEOUT_MS = 20_000;
+export const IMPORT_REQUEST_TIMEOUT_MS = Number(import.meta.env.VITE_IMPORT_TIMEOUT_MS) || 120_000;
+
 export const api = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
-  timeout: 20000,
+  timeout: DEFAULT_API_TIMEOUT_MS,
 });
+
+export function isRequestTimeoutError(err: unknown): boolean {
+  if (!axios.isAxiosError(err)) return false;
+  return err.code === 'ECONNABORTED' || (err.message || '').toLowerCase().includes('timeout');
+}
 
 api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   if (accessToken && config.headers) {
@@ -75,6 +83,9 @@ api.interceptors.response.use(
 );
 
 export function extractApiError(err: unknown, fallback = 'An unexpected error occurred.'): string {
+  if (isRequestTimeoutError(err)) {
+    return 'The request timed out while waiting for the server. Please check the current status before retrying.';
+  }
   if (axios.isAxiosError(err)) {
     const data = err.response?.data as
       | { error?: { message?: string }; detail?: string; message?: string }

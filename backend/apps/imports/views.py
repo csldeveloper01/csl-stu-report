@@ -3,6 +3,7 @@ import io
 from pathlib import Path
 
 from django.conf import settings
+from django.contrib.auth.hashers import make_password
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -185,7 +186,8 @@ class ImportValidateView(APIView):
                     error_message=r["error_message"],
                 )
                 for r in validated_rows
-            ]
+            ],
+            batch_size=500,
         )
 
         valid_count = sum(1 for r in validated_rows if r["status"] == "VALID")
@@ -278,52 +280,141 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
     skipped_count = 0
     mobile_col = (job.column_mapping or {}).get("mobile_number", "")
 
+    def _persist_row_individually(row_obj: ImportRow, initial_password: str) -> bool:
+        nonlocal created_count, failed_count
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    email=row_obj.email,
+                    full_name=row_obj.full_name,
+                    role=User.Role.STUDENT,
+                    password=initial_password,
+                    is_active=True,
+                    must_change_password=False,
+                    onboarding_status=User.OnboardingStatus.ACTIVE,
+                )
+                student = StudentProfile.objects.create(
+                    user=user,
+                    batch=target_batch,
+                    registration_number=row_obj.registration_number,
+                )
+                row_obj.status = ImportRow.Status.CREATED
+                row_obj.created_student = student
+                row_obj.error_message = ""
+                row_obj.save(update_fields=["status", "created_student", "error_message"])
+                created_count += 1
+                return True
+        except IntegrityError:
+            row_obj.status = ImportRow.Status.FAILED
+            row_obj.error_message = "Duplicate email or registration number conflict at persistence."
+            row_obj.save(update_fields=["status", "error_message"])
+            failed_count += 1
+            return False
+        except Exception as exc:
+            row_obj.status = ImportRow.Status.FAILED
+            row_obj.error_message = str(exc)[:300]
+            row_obj.save(update_fields=["status", "error_message"])
+            failed_count += 1
+            return False
+
     try:
-        for row in job.rows.all().order_by("row_number"):
+        all_rows = list(job.rows.all().order_by("row_number"))
+        skip_updates = []
+        pending_rows = []
+
+        for row in all_rows:
             if row.status == ImportRow.Status.CREATED:
                 created_count += 1
-                continue
-            if row.status in (ImportRow.Status.INVALID, ImportRow.Status.DUPLICATE, ImportRow.Status.SKIPPED):
+            elif row.status in (ImportRow.Status.INVALID, ImportRow.Status.DUPLICATE, ImportRow.Status.SKIPPED):
                 if row.status != ImportRow.Status.SKIPPED:
                     row.status = ImportRow.Status.SKIPPED
-                    row.save(update_fields=["status"])
+                    skip_updates.append(row)
                 skipped_count += 1
-                continue
+            else:
+                pending_rows.append(row)
 
-            # Process VALID rows (or FAILED rows during explicit retry)
-            try:
-                mobile_raw = (row.raw_data or {}).get(mobile_col, "") if mobile_col else ""
-                initial_password = generate_student_import_password(row.registration_number, mobile_raw)
-                with transaction.atomic():
-                    user = User.objects.create_user(
-                        email=row.email,
-                        full_name=row.full_name,
+        if skip_updates:
+            ImportRow.objects.bulk_update(skip_updates, ["status"], batch_size=500)
+
+        if pending_rows:
+            candidate_emails = {r.email.strip().lower() for r in pending_rows if r.email}
+            candidate_regs = {r.registration_number.strip().upper() for r in pending_rows if r.registration_number}
+            existing_emails = set(User.objects.filter(email__in=candidate_emails).values_list("email", flat=True))
+            existing_regs = set(
+                StudentProfile.objects.filter(registration_number__in=candidate_regs).values_list("registration_number", flat=True)
+            )
+            seen_emails = set()
+            seen_regs = set()
+
+            prepared = []  # (row, raw_password, user_obj, profile_obj)
+            failed_updates = []
+
+            for row in pending_rows:
+                email_norm = row.email.strip().lower()
+                reg_norm = row.registration_number.strip().upper()
+                if (
+                    email_norm in existing_emails
+                    or email_norm in seen_emails
+                    or reg_norm in existing_regs
+                    or reg_norm in seen_regs
+                ):
+                    row.status = ImportRow.Status.FAILED
+                    row.error_message = "Duplicate email or registration number conflict at persistence."
+                    failed_updates.append(row)
+                    failed_count += 1
+                    continue
+
+                try:
+                    mobile_raw = (row.raw_data or {}).get(mobile_col, "") if mobile_col else ""
+                    initial_password = generate_student_import_password(reg_norm, mobile_raw)
+                    hashed_password = make_password(initial_password)
+                    user = User(
+                        email=email_norm,
+                        full_name=row.full_name.strip(),
                         role=User.Role.STUDENT,
-                        password=initial_password,
+                        password=hashed_password,
                         is_active=True,
                         must_change_password=False,
                         onboarding_status=User.OnboardingStatus.ACTIVE,
                     )
-                    student = StudentProfile.objects.create(
+                    profile = StudentProfile(
                         user=user,
                         batch=target_batch,
-                        registration_number=row.registration_number,
+                        registration_number=reg_norm,
                     )
-                    row.status = ImportRow.Status.CREATED
-                    row.created_student = student
-                    row.error_message = ""
-                    row.save(update_fields=["status", "created_student", "error_message"])
-                    created_count += 1
-            except IntegrityError:
-                row.status = ImportRow.Status.FAILED
-                row.error_message = "Duplicate email or registration number conflict at persistence."
-                row.save(update_fields=["status", "error_message"])
-                failed_count += 1
-            except Exception as exc:
-                row.status = ImportRow.Status.FAILED
-                row.error_message = str(exc)[:300]
-                row.save(update_fields=["status", "error_message"])
-                failed_count += 1
+                    seen_emails.add(email_norm)
+                    seen_regs.add(reg_norm)
+                    prepared.append((row, initial_password, user, profile))
+                except Exception as exc:
+                    row.status = ImportRow.Status.FAILED
+                    row.error_message = str(exc)[:300]
+                    failed_updates.append(row)
+                    failed_count += 1
+
+            if failed_updates:
+                ImportRow.objects.bulk_update(failed_updates, ["status", "error_message"], batch_size=500)
+
+            chunk_size = 100
+            for idx in range(0, len(prepared), chunk_size):
+                chunk = prepared[idx : idx + chunk_size]
+                chunk_users = [item[2] for item in chunk]
+                chunk_profiles = [item[3] for item in chunk]
+                chunk_rows = [item[0] for item in chunk]
+                try:
+                    with transaction.atomic():
+                        User.objects.bulk_create(chunk_users, batch_size=chunk_size)
+                        StudentProfile.objects.bulk_create(chunk_profiles, batch_size=chunk_size)
+                        for row_obj, _, _, profile_obj in chunk:
+                            row_obj.status = ImportRow.Status.CREATED
+                            row_obj.created_student = profile_obj
+                            row_obj.error_message = ""
+                        ImportRow.objects.bulk_update(
+                            chunk_rows, ["status", "created_student", "error_message"], batch_size=chunk_size
+                        )
+                    created_count += len(chunk)
+                except IntegrityError:
+                    for row_obj, raw_pw, _, _ in chunk:
+                        _persist_row_individually(row_obj, raw_pw)
     except Exception:
         job.created_count = job.rows.filter(status=ImportRow.Status.CREATED).count()
         job.failed_count = job.rows.filter(status=ImportRow.Status.FAILED).count()

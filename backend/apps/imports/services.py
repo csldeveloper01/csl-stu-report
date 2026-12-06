@@ -171,8 +171,26 @@ def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
             "Column mapping must specify full_name, registration_number, email, and mobile_number."
         )
 
-    existing_emails = set(User.objects.values_list("email", flat=True))
-    existing_regs = set(StudentProfile.objects.values_list("registration_number", flat=True))
+    candidate_emails = {
+        _stringify_cell(raw.get(email_col, "")).lower()
+        for raw in rows
+        if _stringify_cell(raw.get(email_col, ""))
+    }
+    candidate_regs = {
+        _stringify_cell(raw.get(reg_col, "")).upper()
+        for raw in rows
+        if _stringify_cell(raw.get(reg_col, ""))
+    }
+    existing_emails = (
+        set(User.objects.filter(email__in=candidate_emails).values_list("email", flat=True))
+        if candidate_emails
+        else set()
+    )
+    existing_regs = (
+        set(StudentProfile.objects.filter(registration_number__in=candidate_regs).values_list("registration_number", flat=True))
+        if candidate_regs
+        else set()
+    )
     seen_emails = set()
     seen_regs = set()
 

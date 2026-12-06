@@ -1,7 +1,23 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, FileSpreadsheet, RotateCcw, Upload } from 'lucide-react';
-import { api, extractApiError } from '../../api/client';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Info,
+  RotateCcw,
+  ShieldCheck,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  extractApiError,
+  IMPORT_REQUEST_TIMEOUT_MS,
+  isRequestTimeoutError,
+} from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { Batch, College, Department, PaginatedResponse } from '../../types';
 import { Button } from '../../components/ui/Button';
@@ -11,6 +27,12 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/Badge';
 import { DataTable, Pagination } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
+import {
+  buildSampleCsvContent,
+  formatFileSize,
+  MAX_IMPORT_FILE_SIZE_MB,
+  validateImportFile,
+} from './csvImportTemplate';
 
 interface ImportJob {
   id: string;
@@ -50,12 +72,28 @@ interface ImportRow {
   error_message: string;
 }
 
+const REQUIRED_COLUMNS_DOC = [
+  { column: 'full_name', description: "Student's full name", example: 'Arun Kumar' },
+  { column: 'registration_number', description: 'College registration number (min 4 chars)', example: '26CSE0001' },
+  { column: 'email', description: 'Student email address', example: 'arun@example.com' },
+  { column: 'mobile_number', description: 'Student mobile number (8–15 digits)', example: '9876500001' },
+];
+
 export function StudentImportPage() {
   const { notify } = useToast();
   const qc = useQueryClient();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const inFlightRef = useRef(false);
 
   const [step, setStep] = useState<'UPLOAD' | 'MAP_AND_ORG' | 'PREVIEW' | 'SUMMARY'>('UPLOAD');
   const [busy, setBusy] = useState(false);
+  const [processingLabel, setProcessingLabel] = useState<string | null>(null);
+  const [slowOperation, setSlowOperation] = useState(false);
+
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
   const [activeJob, setActiveJob] = useState<ImportJob | null>(null);
   const [sampleRows, setSampleRows] = useState<Array<Record<string, string>>>([]);
   const [mapping, setMapping] = useState<{
@@ -81,7 +119,17 @@ export function StudentImportPage() {
     invalid_rows: number;
     duplicate_rows: number;
   } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
+
+  useEffect(() => {
+    if (!busy) return;
+    const timer = window.setTimeout(() => setSlowOperation(true), 4000);
+    return () => {
+      window.clearTimeout(timer);
+      setSlowOperation(false);
+    };
+  }, [busy]);
 
   const collegesQuery = useQuery({
     queryKey: ['colleges-all'],
@@ -102,17 +150,55 @@ export function StudentImportPage() {
     queryFn: async () => (await api.get<PaginatedResponse<ImportJob>>('/admin/imports/', { params: { page: historyPage } })).data,
   });
 
-  const handleFileUpload = async (file: File | null) => {
-    if (!file) return;
+  const handleDownloadSampleCsv = () => {
+    const csvContent = buildSampleCsvContent();
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'csl_student_import_template.csv';
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSelectCandidateFile = async (file: File | null) => {
+    setActionError(null);
+    setFileError(null);
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+    const validationErr = await validateImportFile(file);
+    if (validationErr) {
+      setSelectedFile(null);
+      setFileError(validationErr);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    setSelectedFile(file);
+  };
+
+  const clearSelectedFile = () => {
+    setSelectedFile(null);
+    setFileError(null);
+    setActionError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleFileUpload = async () => {
+    if (!selectedFile || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true);
+    setActionError(null);
+    setProcessingLabel('Uploading and parsing file headers...');
     try {
       const formData = new FormData();
-      formData.append('file', file);
+      formData.append('file', selectedFile);
       const res = await api.post<{
         job: ImportJob;
         suggested_mapping: { full_name: string; registration_number: string; email: string; mobile_number: string };
         sample_rows: Array<Record<string, string>>;
-      }>('/admin/imports/parse/', formData);
+      }>('/admin/imports/parse/', formData, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
       setActiveJob(res.data.job);
       setMapping({
         full_name: res.data.suggested_mapping.full_name || '',
@@ -122,23 +208,30 @@ export function StudentImportPage() {
       });
       setSampleRows(res.data.sample_rows || []);
       setStep('MAP_AND_ORG');
-      notify('File parsed. Map columns and choose target batch.', 'success');
+      notify('File parsed. Review column mapping and target batch.', 'success');
     } catch (err) {
-      notify(extractApiError(err), 'error');
+      const msg = extractApiError(err, 'Unable to parse uploaded file.');
+      setActionError(msg);
+      notify(msg, 'error');
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
+      setProcessingLabel(null);
     }
   };
 
   const handleSheetChange = async (sheetName: string) => {
-    if (!activeJob) return;
+    if (!activeJob || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true);
+    setActionError(null);
+    setProcessingLabel('Loading selected worksheet...');
     try {
       const res = await api.post<{
         job: ImportJob;
         suggested_mapping: { full_name: string; registration_number: string; email: string; mobile_number: string };
         sample_rows: Array<Record<string, string>>;
-      }>(`/admin/imports/${activeJob.id}/select-sheet/`, { sheet_name: sheetName });
+      }>(`/admin/imports/${activeJob.id}/select-sheet/`, { sheet_name: sheetName }, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
       setActiveJob(res.data.job);
       setMapping({
         full_name: res.data.suggested_mapping.full_name || '',
@@ -148,15 +241,22 @@ export function StudentImportPage() {
       });
       setSampleRows(res.data.sample_rows || []);
     } catch (err) {
-      notify(extractApiError(err), 'error');
+      const msg = extractApiError(err);
+      setActionError(msg);
+      notify(msg, 'error');
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
+      setProcessingLabel(null);
     }
   };
 
   const handleValidate = async () => {
-    if (!activeJob) return;
+    if (!activeJob || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true);
+    setActionError(null);
+    setProcessingLabel('Validating rows, checking duplicates, and verifying registration & mobile numbers...');
     try {
       const payload = {
         sheet_name: activeJob.selected_sheet,
@@ -170,26 +270,64 @@ export function StudentImportPage() {
         job: ImportJob;
         summary: { total_rows: number; valid_rows: number; invalid_rows: number; duplicate_rows: number };
         rows: ImportRow[];
-      }>(`/admin/imports/${activeJob.id}/validate/`, payload);
+      }>(`/admin/imports/${activeJob.id}/validate/`, payload, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
       setActiveJob(res.data.job);
       setValidationSummary(res.data.summary);
       setPreviewRows(res.data.rows);
       setStep('PREVIEW');
     } catch (err) {
-      notify(extractApiError(err), 'error');
+      const msg = extractApiError(err);
+      setActionError(msg);
+      notify(msg, 'error');
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
+      setProcessingLabel(null);
     }
   };
 
+  const reconcileTimedOutJob = async (jobId: string): Promise<boolean> => {
+    try {
+      const detail = await api.get<{ job: ImportJob; rows: ImportRow[] }>(`/admin/imports/${jobId}/`, {
+        timeout: IMPORT_REQUEST_TIMEOUT_MS,
+      });
+      setActiveJob(detail.data.job);
+      setPreviewRows(detail.data.rows);
+      qc.invalidateQueries({ queryKey: ['import-history'] });
+      qc.invalidateQueries({ queryKey: ['admin-students'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+
+      if (detail.data.job.status === 'COMPLETED' || detail.data.job.status === 'PARTIAL') {
+        setStep('SUMMARY');
+        notify(
+          `Import finished on the server: ${detail.data.job.created_count} created, ${detail.data.job.skipped_count} skipped, ${detail.data.job.failed_count} failed.`,
+          'success'
+        );
+        return true;
+      }
+      if (detail.data.job.status === 'PROCESSING') {
+        setActionError(
+          'Import is still running on the server. Check Import History shortly or use Retry once processing settles.'
+        );
+        return true;
+      }
+    } catch {
+      // Fall through to generic timeout error message
+    }
+    return false;
+  };
+
   const handleConfirmImport = async () => {
-    if (!activeJob) return;
+    if (!activeJob || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true);
+    setActionError(null);
+    setProcessingLabel('Creating active student accounts and securely hashing initial passwords...');
     try {
       const res = await api.post<{
         job: ImportJob;
         rows: ImportRow[];
-      }>(`/admin/imports/${activeJob.id}/confirm/`);
+      }>(`/admin/imports/${activeJob.id}/confirm/`, undefined, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
       setActiveJob(res.data.job);
       setPreviewRows(res.data.rows);
       setStep('SUMMARY');
@@ -205,33 +343,58 @@ export function StudentImportPage() {
       qc.invalidateQueries({ queryKey: ['admin-students'] });
       qc.invalidateQueries({ queryKey: ['batches'] });
     } catch (err) {
-      notify(extractApiError(err), 'error');
+      if (isRequestTimeoutError(err) && (await reconcileTimedOutJob(activeJob.id))) {
+        return;
+      }
+      const msg = extractApiError(err);
+      setActionError(msg);
+      notify(msg, 'error');
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
+      setProcessingLabel(null);
     }
   };
 
   const handleRetryJob = async (jobId: string) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true);
+    setActionError(null);
+    setProcessingLabel('Retrying failed rows safely without duplicating existing accounts...');
     try {
       const res = await api.post<{
         job: ImportJob;
-        email_delivery: { sent: number; failed: number };
         rows: ImportRow[];
-      }>(`/admin/imports/${jobId}/retry/`);
+      }>(`/admin/imports/${jobId}/retry/`, undefined, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
       notify(`Retry complete: ${res.data.job.created_count} total created.`, 'success');
+      if (activeJob?.id === jobId) {
+        setActiveJob(res.data.job);
+        setPreviewRows(res.data.rows);
+      }
       qc.invalidateQueries({ queryKey: ['import-history'] });
       qc.invalidateQueries({ queryKey: ['admin-students'] });
     } catch (err) {
-      notify(extractApiError(err), 'error');
+      if (isRequestTimeoutError(err)) {
+        await reconcileTimedOutJob(jobId);
+      } else {
+        const msg = extractApiError(err);
+        setActionError(msg);
+        notify(msg, 'error');
+      }
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
+      setProcessingLabel(null);
     }
   };
 
   const downloadErrorsCsv = async (jobId: string) => {
     try {
-      const res = await api.get<Blob>(`/admin/imports/${jobId}/errors-csv/`, { responseType: 'blob' });
+      const res = await api.get<Blob>(`/admin/imports/${jobId}/errors-csv/`, {
+        responseType: 'blob',
+        timeout: IMPORT_REQUEST_TIMEOUT_MS,
+      });
       const url = URL.createObjectURL(res.data);
       const a = document.createElement('a');
       a.href = url;
@@ -245,10 +408,14 @@ export function StudentImportPage() {
 
   const resetWizard = () => {
     setStep('UPLOAD');
+    setSelectedFile(null);
+    setFileError(null);
+    setActionError(null);
     setActiveJob(null);
     setSampleRows([]);
     setPreviewRows([]);
     setValidationSummary(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const headerOptions = (activeJob?.headers || []).map((h) => ({ value: h, label: h }));
@@ -257,53 +424,225 @@ export function StudentImportPage() {
     <div className="space-y-6">
       <PageHeader
         title="Student Import & History"
-        description="Upload CSV or XLSX rosters, map columns, preview row-level validation, and import valid accounts safely."
+        description="Import student rosters via CSV or XLSX with automatic initial password generation and row-level validation."
         actions={
-          step !== 'UPLOAD' ? (
-            <Button variant="outline" onClick={resetWizard}>
-              Start New Import
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" icon={<Download className="h-4 w-4" />} onClick={handleDownloadSampleCsv}>
+              Download Sample CSV
             </Button>
-          ) : undefined
+            {step !== 'UPLOAD' && (
+              <Button variant="outline" disabled={busy} onClick={resetWizard}>
+                Start New Import
+              </Button>
+            )}
+          </div>
         }
       />
+
+      {step === 'UPLOAD' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <Card className="lg:col-span-2">
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Info className="h-4 w-4 text-[#114b9a]" />
+                CSV Column Requirements
+              </CardTitle>
+              <CardDescription>
+                Include these required fields (common column header aliases are auto-mapped in Step 2). Keep leading zeros intact as text.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-0">
+              <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200">
+                      <th className="px-3.5 py-2 font-semibold text-slate-700">Column</th>
+                      <th className="px-3.5 py-2 font-semibold text-slate-700">Description</th>
+                      <th className="px-3.5 py-2 font-semibold text-slate-700">Example</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {REQUIRED_COLUMNS_DOC.map((col) => (
+                      <tr key={col.column}>
+                        <td className="px-3.5 py-2 font-mono font-semibold text-slate-900">{col.column}</td>
+                        <td className="px-3.5 py-2 text-slate-600">{col.description}</td>
+                        <td className="px-3.5 py-2 font-mono text-slate-700">{col.example}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                <span className="font-semibold text-slate-800">Supported formats &amp; encodings:</span>
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 font-mono">.csv</span>
+                <span className="px-2 py-0.5 rounded-md bg-slate-100">UTF-8</span>
+                <span className="px-2 py-0.5 rounded-md bg-slate-100">UTF-8 with BOM</span>
+                <span className="px-2 py-0.5 rounded-md bg-slate-100">UTF-16</span>
+                <span className="px-2 py-0.5 rounded-md bg-slate-100">Windows-1252</span>
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 font-mono">.xlsx / .xlsm</span>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="border-blue-200 bg-blue-50/40">
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center gap-2 text-base text-blue-950">
+                <ShieldCheck className="h-4 w-4 text-[#114b9a]" />
+                Initial Password Formula
+              </CardTitle>
+              <CardDescription className="text-blue-900/80">
+                Generated and securely hashed automatically on the backend.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-0 space-y-3 text-xs text-blue-950">
+              <div className="p-2.5 rounded-lg bg-white border border-blue-200 font-mono text-[11px] font-semibold text-slate-900">
+                Last 4 digits of Register No + &quot;-&quot; + Last 4 digits of Mobile No
+              </div>
+              <div className="text-[11px] space-y-0.5 text-blue-900">
+                <p>
+                  Example: <span className="font-mono font-semibold">26CSE0001</span> &amp;{' '}
+                  <span className="font-mono font-semibold">9876500001</span> →{' '}
+                  <span className="font-mono font-semibold text-slate-900">0001-0001</span>
+                </p>
+              </div>
+              <ul className="space-y-1 text-[11px] text-blue-900/90 list-disc pl-4">
+                <li>Registration number &amp; mobile number are mandatory (4+ characters / 8–15 digits).</li>
+                <li>Leading zeros are preserved cleanly as strings.</li>
+                <li>Passwords are Argon2-hashed; never shown in API responses or logs.</li>
+                <li>Accounts activate immediately with no forced password change or email required.</li>
+              </ul>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       <Card>
         <CardHeader>
           <CardTitle>
-            {step === 'UPLOAD' && 'Step 1 — Upload CSV or XLSX File'}
+            {step === 'UPLOAD' && 'Step 1 — Select or Drop CSV File'}
             {step === 'MAP_AND_ORG' && 'Step 2 — Map Columns & Organisational Target'}
-            {step === 'PREVIEW' && 'Step 3 — Validation Preview'}
-            {step === 'SUMMARY' && 'Step 4 — Import Summary'}
+            {step === 'PREVIEW' && 'Step 3 — Validation Preview & Confirmation'}
+            {step === 'SUMMARY' && 'Step 4 — Import Results'}
           </CardTitle>
           <CardDescription>
-            Supports UTF-8, UTF-8 BOM, UTF-16, Windows-1252, ISO-8859-1 CSVs and multi-sheet XLSX workbooks.
+            {step === 'UPLOAD'
+              ? `Maximum file size ${MAX_IMPORT_FILE_SIZE_MB} MB. Files are validated before upload and imported only after your review.`
+              : 'Review detected records carefully before confirming student account creation.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
+          {busy && processingLabel && (
+            <div role="status" className="p-3.5 rounded-xl bg-slate-900 text-white text-xs space-y-1">
+              <div className="flex items-center gap-2 font-medium">
+                <span className="inline-block h-3.5 w-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                <span>{processingLabel}</span>
+              </div>
+              {slowOperation && (
+                <p className="text-slate-300 pl-5">
+                  This batch is taking a few moments to process on the server. Please wait and do not refresh or re-submit.
+                </p>
+              )}
+            </div>
+          )}
+
+          {actionError && (
+            <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
           {step === 'UPLOAD' && (
             <div className="space-y-4">
-              <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 space-y-1">
-                <p className="font-semibold">Automatic Initial Password Generation</p>
-                <p>
-                  Imported student accounts are activated immediately without email verification. Each student&apos;s initial password is generated automatically as{' '}
-                  <code className="font-mono font-semibold bg-white/80 px-1.5 py-0.5 rounded border border-blue-200">
-                    Last 4 chars of Register No + &quot;-&quot; + Last 4 digits of Mobile No
-                  </code>{' '}
-                  (for example, <span className="font-mono">23CS1045</span> &amp; <span className="font-mono">9876543210</span> → <span className="font-mono">1045-3210</span>) and securely hashed.
+              <div
+                role="button"
+                tabIndex={0}
+                aria-label="CSV file upload dropzone"
+                onClick={() => !busy && fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ' ') && !busy) {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                onDragEnter={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDragging(true);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!isDragging) setIsDragging(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (e.currentTarget === e.target) setIsDragging(false);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDragging(false);
+                  if (busy) return;
+                  const dropped = e.dataTransfer?.files?.[0] || null;
+                  void handleSelectCandidateFile(dropped);
+                }}
+                className={`flex flex-col items-center justify-center border-2 border-dashed rounded-2xl p-9 text-center transition cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-slate-900 ${
+                  isDragging
+                    ? 'border-[#114b9a] bg-blue-50/70'
+                    : fileError
+                      ? 'border-rose-300 bg-rose-50/30 hover:border-rose-400'
+                      : 'border-slate-300 bg-slate-50/50 hover:border-slate-500'
+                }`}
+              >
+                <Upload className={`h-8 w-8 mb-3 ${isDragging ? 'text-[#114b9a]' : 'text-slate-500'}`} />
+                <p className="text-sm font-semibold text-slate-900">Drag and drop your CSV file here.</p>
+                <p className="text-xs text-slate-600 mt-1">
+                  or <span className="font-semibold text-[#114b9a] underline">browse files</span>
                 </p>
-              </div>
-              <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-2xl p-10 text-center hover:border-slate-500 transition cursor-pointer bg-slate-50/50">
-                <Upload className="h-8 w-8 text-slate-500 mb-3" />
-                <p className="text-sm font-semibold text-slate-900">Select a CSV or XLSX file to parse</p>
-                <p className="text-xs text-slate-500 mt-1">Include columns for Full Name, Registration Number, Email, and Mobile Number (max 10 MB)</p>
+                <p className="text-[11px] text-slate-500 mt-2">
+                  Accepts .csv files (UTF-8, UTF-8 BOM, UTF-16, Windows-1252) and .xlsx workbooks up to {MAX_IMPORT_FILE_SIZE_MB} MB.
+                </p>
                 <input
+                  ref={fileInputRef}
                   type="file"
-                  accept=".csv,.xlsx,.xlsm"
+                  accept=".csv,.xlsx,.xlsm,text/csv"
+                  aria-label="Browse CSV file"
                   className="hidden"
                   disabled={busy}
-                  onChange={(e) => handleFileUpload(e.target.files?.[0] || null)}
+                  onChange={(e) => void handleSelectCandidateFile(e.target.files?.[0] || null)}
                 />
-              </label>
+              </div>
+
+              {fileError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800 flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{fileError}</span>
+                </div>
+              )}
+
+              {selectedFile && (
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="h-9 w-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0">
+                      <FileText className="h-4 w-4 text-slate-700" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 truncate">{selectedFile.name}</p>
+                      <p className="text-xs text-slate-500">{formatFileSize(selectedFile.size)} · Ready to upload</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={clearSelectedFile} icon={<X className="h-3.5 w-3.5" />}>
+                      Remove File
+                    </Button>
+                    <Button type="button" loading={busy} onClick={handleFileUpload}>
+                      Upload &amp; Parse File
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -314,7 +653,8 @@ export function StudentImportPage() {
                 <span>Type: <strong>{activeJob.file_type}</strong></span>
                 <span>Encoding: <strong>{activeJob.detected_encoding}</strong></span>
                 {activeJob.detected_delimiter && <span>Delimiter: <strong>{JSON.stringify(activeJob.detected_delimiter)}</strong></span>}
-                <span>Rows detected: <strong>{activeJob.total_rows}</strong></span>
+                <span>Headers: <strong>{activeJob.headers.length}</strong></span>
+                <span>Records detected: <strong>{activeJob.total_rows}</strong></span>
               </div>
 
               {activeJob.file_type === 'XLSX' && activeJob.available_sheets.length > 0 && (
@@ -328,28 +668,28 @@ export function StudentImportPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <Select
-                  label="Full Name Column"
+                  label="Full Name Column (full_name)"
                   placeholder="Select column"
                   value={mapping.full_name}
                   onChange={(e) => setMapping({ ...mapping, full_name: e.target.value })}
                   options={headerOptions}
                 />
                 <Select
-                  label="Registration Number Column"
+                  label="Register No Column (registration_number)"
                   placeholder="Select column"
                   value={mapping.registration_number}
                   onChange={(e) => setMapping({ ...mapping, registration_number: e.target.value })}
                   options={headerOptions}
                 />
                 <Select
-                  label="Email Column"
+                  label="Email Column (email)"
                   placeholder="Select column"
                   value={mapping.email}
                   onChange={(e) => setMapping({ ...mapping, email: e.target.value })}
                   options={headerOptions}
                 />
                 <Select
-                  label="Mobile Number Column"
+                  label="Mobile Number Column (mobile_number)"
                   placeholder="Select column"
                   value={mapping.mobile_number}
                   onChange={(e) => setMapping({ ...mapping, mobile_number: e.target.value })}
@@ -358,25 +698,28 @@ export function StudentImportPage() {
               </div>
 
               {sampleRows.length > 0 && (
-                <div className="border border-slate-200 rounded-xl overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200">
-                        {activeJob.headers.map((h) => (
-                          <th key={h} className="px-3 py-2 font-semibold text-slate-600">{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {sampleRows.slice(0, 5).map((r, i) => (
-                        <tr key={i}>
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-slate-700">Detected Sample Rows (first {Math.min(5, sampleRows.length)})</p>
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200">
                           {activeJob.headers.map((h) => (
-                            <td key={h} className="px-3 py-2 text-slate-700">{r[h] || '—'}</td>
+                            <th key={h} className="px-3 py-2 font-semibold text-slate-600">{h}</th>
                           ))}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {sampleRows.slice(0, 5).map((r, i) => (
+                          <tr key={i}>
+                            {activeJob.headers.map((h) => (
+                              <td key={h} className="px-3 py-2 text-slate-700 font-mono">{r[h] || '—'}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 
@@ -437,10 +780,19 @@ export function StudentImportPage() {
               </div>
 
               <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={resetWizard}>Cancel</Button>
+                <Button variant="outline" disabled={busy} onClick={resetWizard}>Cancel</Button>
                 <Button
                   loading={busy}
-                  disabled={!mapping.full_name || !mapping.registration_number || !mapping.email || !mapping.mobile_number || !collegeId || !departmentId || (batchMode === 'EXISTING' ? !batchId : !newBatchName.trim())}
+                  disabled={
+                    busy ||
+                    !mapping.full_name ||
+                    !mapping.registration_number ||
+                    !mapping.email ||
+                    !mapping.mobile_number ||
+                    !collegeId ||
+                    !departmentId ||
+                    (batchMode === 'EXISTING' ? !batchId : !newBatchName.trim())
+                  }
                   onClick={handleValidate}
                 >
                   Validate &amp; Preview Records
@@ -453,7 +805,7 @@ export function StudentImportPage() {
             <div className="space-y-4">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                  <p className="text-xs text-slate-500">Total Rows</p>
+                  <p className="text-xs text-slate-500">Total Detected</p>
                   <p className="text-lg font-bold text-slate-900">{validationSummary.total_rows}</p>
                 </div>
                 <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
@@ -486,8 +838,10 @@ export function StudentImportPage() {
               </div>
 
               <div className="flex justify-between items-center pt-2">
-                <Button variant="outline" onClick={() => setStep('MAP_AND_ORG')}>Back to Mapping</Button>
-                <Button loading={busy} disabled={validationSummary.valid_rows === 0} onClick={handleConfirmImport}>
+                <Button variant="outline" disabled={busy} onClick={() => setStep('MAP_AND_ORG')}>
+                  Back to Mapping
+                </Button>
+                <Button loading={busy} disabled={busy || validationSummary.valid_rows === 0} onClick={handleConfirmImport}>
                   Confirm &amp; Import {validationSummary.valid_rows} Valid Students
                 </Button>
               </div>
@@ -496,27 +850,69 @@ export function StudentImportPage() {
 
           {step === 'SUMMARY' && activeJob && (
             <div className="space-y-4">
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1 text-sm">
-                  <p className="font-semibold text-slate-900">
-                    Batch: {activeJob.batch_name} ({activeJob.batch_code})
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    Created: <strong>{activeJob.created_count}</strong> · Skipped: <strong>{activeJob.skipped_count}</strong> · Failed: <strong>{activeJob.failed_count}</strong>
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    Passwords were automatically generated using <span className="font-mono">RegNoLast4-MobileLast4</span> and securely hashed.
-                  </p>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-start gap-2.5">
+                    <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                    <div className="space-y-1 text-sm">
+                      <p className="font-semibold text-slate-900">
+                        Batch: {activeJob.batch_name} ({activeJob.batch_code})
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Passwords were generated as <span className="font-mono">RegNoLast4-MobileLast4</span> and securely hashed without logging plaintext values.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <StatusBadge status={activeJob.status} />
+                    {(activeJob.failed_count > 0 || activeJob.status === 'FAILED') && (
+                      <Button size="sm" variant="outline" loading={busy} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => handleRetryJob(activeJob.id)}>
+                        Retry Failed Rows
+                      </Button>
+                    )}
+                    {(activeJob.skipped_count > 0 || activeJob.failed_count > 0) && (
+                      <Button size="sm" variant="outline" icon={<Download className="h-3.5 w-3.5" />} onClick={() => downloadErrorsCsv(activeJob.id)}>
+                        Download Error Report
+                      </Button>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <StatusBadge status={activeJob.status} />
-                  {(activeJob.skipped_count > 0 || activeJob.failed_count > 0) && (
-                    <Button size="sm" variant="outline" icon={<Download className="h-3.5 w-3.5" />} onClick={() => downloadErrorsCsv(activeJob.id)}>
-                      Download Error Report
-                    </Button>
-                  )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-3 rounded-lg bg-white border border-slate-200 text-center">
+                    <p className="text-xs text-slate-500">Total Processed</p>
+                    <p className="text-lg font-bold text-slate-900">{activeJob.total_rows}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-center">
+                    <p className="text-xs text-emerald-700">Successfully Imported</p>
+                    <p className="text-lg font-bold text-emerald-900">{activeJob.created_count}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-center">
+                    <p className="text-xs text-amber-700">Skipped / Duplicates</p>
+                    <p className="text-lg font-bold text-amber-900">{activeJob.skipped_count}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-center">
+                    <p className="text-xs text-rose-700">Failed</p>
+                    <p className="text-lg font-bold text-rose-900">{activeJob.failed_count}</p>
+                  </div>
                 </div>
               </div>
+
+              {previewRows.some((r) => r.status !== 'CREATED') && (
+                <div className="border border-slate-200 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
+                  <DataTable
+                    rowKey={(r) => r.id}
+                    data={previewRows.filter((r) => r.status !== 'CREATED')}
+                    columns={[
+                      { key: 'row', header: 'Row', render: (r) => <span className="font-mono text-xs">{r.row_number}</span> },
+                      { key: 'name', header: 'Name', render: (r) => r.full_name || '—' },
+                      { key: 'reg', header: 'Reg. No', render: (r) => <span className="font-mono text-xs">{r.registration_number || '—'}</span> },
+                      { key: 'status', header: 'Outcome', render: (r) => <StatusBadge status={r.status} /> },
+                      { key: 'err', header: 'Reason', render: (r) => <span className="text-xs text-rose-700">{r.error_message || 'Skipped during validation'}</span> },
+                    ]}
+                  />
+                </div>
+              )}
 
               <Button onClick={resetWizard}>Finish</Button>
             </div>
@@ -543,7 +939,7 @@ export function StudentImportPage() {
               emptyTitle="No past imports"
               columns={[
                 { key: 'file', header: 'File', render: (r) => <span className="font-medium text-slate-900">{r.original_filename}</span> },
-                { key: 'target', header: 'Target Batch', render: (r) => r.batch_name ? `${r.batch_name} (${r.batch_code})` : '—' },
+                { key: 'target', header: 'Target Batch', render: (r) => (r.batch_name ? `${r.batch_name} (${r.batch_code})` : '—') },
                 {
                   key: 'counts',
                   header: 'Outcome',
@@ -562,7 +958,7 @@ export function StudentImportPage() {
                   render: (r) => (
                     <div className="flex items-center justify-end gap-1.5">
                       {(r.failed_count > 0 || r.status === 'FAILED' || r.status === 'PROCESSING') && (
-                        <Button size="sm" variant="outline" loading={busy} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => handleRetryJob(r.id)}>
+                        <Button size="sm" variant="outline" loading={busy} disabled={busy} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => handleRetryJob(r.id)}>
                           Retry
                         </Button>
                       )}
