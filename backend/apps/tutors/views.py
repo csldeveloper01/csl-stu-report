@@ -19,14 +19,13 @@ from apps.accounts.utils import (
 from apps.audit.services import log_audit
 from apps.coding.models import CodingSubmission
 from apps.coding.serializers import CodingSubmissionSerializer
-from apps.coding.services import get_batch_local_today, get_student_day_detail, get_student_lifetime_coding_stats
-from apps.courses.models import StudentTopicProgress
-from apps.courses.serializers import StudentTopicProgressSerializer
-from apps.courses.views import build_student_courses_summary
+from apps.courses.models import BatchCourseAssignment, StudentCourseCompletion, StudentTopicProgress
+from apps.courses.serializers import StudentCourseCompletionSerializer, StudentTopicProgressSerializer
 from apps.organisations.models import Batch, TutorBatchAssignment
 from apps.projects.models import ProjectAssignment, ProjectSubmission
 from apps.projects.serializers import ProjectAssignmentSerializer
 from apps.students.models import StudentProfile
+from apps.students.services import build_student_full_profile_payload, extract_assigned_courses_for_student
 from apps.tutors.serializers import TutorAdminSerializer
 from apps.tutors.utils import get_tutor_active_batch_ids, release_tutor_batch_review_locks
 
@@ -224,6 +223,10 @@ class TutorDashboardView(APIView):
 
         topic_qs = StudentTopicProgress.objects.filter(assignment__batch_id__in=batch_ids)
         pending_topics = topic_qs.filter(status=StudentTopicProgress.Status.PENDING_APPROVAL).count()
+        pending_course_completions = StudentCourseCompletion.objects.filter(
+            assignment__batch_id__in=batch_ids,
+            status=StudentCourseCompletion.Status.PENDING_TUTOR_APPROVAL,
+        ).count()
 
         # Recent academic activity
         recent_coding = [
@@ -293,6 +296,7 @@ class TutorDashboardView(APIView):
                     "pending_coding_reviews": pending_coding,
                     "pending_project_reviews": pending_projects,
                     "pending_course_approvals": pending_topics,
+                    "pending_course_completions": pending_course_completions,
                     "coding_verification_rate": round((verified_coding / total_coding) * 100, 1) if total_coding > 0 else 0.0,
                     "project_approval_rate": round((approved_projects / total_projects) * 100, 1) if total_projects > 0 else 0.0,
                 },
@@ -349,7 +353,7 @@ class TutorStudentListView(generics.ListAPIView):
     permission_classes = [IsTutorRole]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ["batch", "user__is_active"]
-    search_fields = ["user__full_name", "registration_number", "user__email"]
+    search_fields = ["user__full_name", "registration_number", "user__email", "mobile_number"]
     ordering_fields = ["registration_number", "user__full_name"]
 
     def get_queryset(self):
@@ -357,6 +361,12 @@ class TutorStudentListView(generics.ListAPIView):
         return (
             StudentProfile.objects.filter(batch_id__in=batch_ids)
             .select_related("user", "batch__department__college")
+            .prefetch_related(
+                Prefetch(
+                    "batch__course_assignments",
+                    queryset=BatchCourseAssignment.objects.filter(is_active=True).select_related("course"),
+                )
+            )
             .annotate(
                 verified_coding=Count("coding_submissions", filter=Q(coding_submissions__status=CodingSubmission.Status.VERIFIED), distinct=True),
                 pending_coding=Count("coding_submissions", filter=Q(coding_submissions__status=CodingSubmission.Status.PENDING_REVIEW), distinct=True),
@@ -376,12 +386,16 @@ class TutorStudentListView(generics.ListAPIView):
                 "full_name": s.user.full_name,
                 "email": s.user.email,
                 "registration_number": s.registration_number,
+                "mobile_number": s.mobile_number,
                 "is_active": s.user.is_active,
+                "onboarding_status": s.user.onboarding_status,
+                "created_at": s.user.created_at,
                 "batch_id": str(s.batch_id),
                 "batch_name": s.batch.name,
                 "batch_code": s.batch.code,
                 "department_name": s.batch.department.name,
                 "college_name": s.batch.department.college.name,
+                "assigned_courses": extract_assigned_courses_for_student(s),
                 "verified_coding": s.verified_coding,
                 "pending_coding": s.pending_coding,
                 "approved_topics": s.approved_topics,
@@ -404,43 +418,7 @@ class TutorStudentDetailView(APIView):
             id=student_id,
             batch_id__in=batch_ids,
         )
-        now_utc = timezone.now()
-        today_local = get_batch_local_today(student.batch, now_utc)
-        today_coding = get_student_day_detail(student, today_local, now_utc=now_utc)
-        coding_stats = get_student_lifetime_coding_stats(student, now_utc=now_utc)
-        recent_submissions = CodingSubmission.objects.filter(student=student).select_related(
-            "student__user", "batch", "verified_by", "locked_by"
-        ).prefetch_related("review_history__actor")[:15]
-
-        courses = build_student_courses_summary(student)
-
-        projects = ProjectAssignment.objects.filter(student=student).select_related(
-            "project", "student__user", "batch", "assigned_by"
-        ).prefetch_related("submissions__reviewed_by", "submissions__review_history__actor")
-
-        return Response(
-            {
-                "student": {
-                    "id": str(student.id),
-                    "full_name": student.user.full_name,
-                    "email": student.user.email,
-                    "registration_number": student.registration_number,
-                    "is_active": student.user.is_active,
-                    "batch_id": str(student.batch_id),
-                    "batch_name": student.batch.name,
-                    "batch_code": student.batch.code,
-                    "department_name": student.batch.department.name,
-                    "college_name": student.batch.department.college.name,
-                },
-                "today_coding": today_coding,
-                "coding_stats": coding_stats,
-                "recent_coding_submissions": CodingSubmissionSerializer(
-                    recent_submissions, many=True, context={"now_utc": now_utc}
-                ).data,
-                "courses": courses,
-                "projects": ProjectAssignmentSerializer(projects, many=True).data,
-            }
-        )
+        return Response(build_student_full_profile_payload(student))
 
 
 class TutorReviewsHubView(APIView):
@@ -477,11 +455,28 @@ class TutorReviewsHubView(APIView):
             .prefetch_related("submissions__reviewed_by", "submissions__locked_by", "submissions__review_history__actor")
             .order_by("assigned_at")[:50]
         )
+        pending_completions = (
+            StudentCourseCompletion.objects.filter(
+                assignment__batch_id__in=batch_ids,
+                status=StudentCourseCompletion.Status.PENDING_TUTOR_APPROVAL,
+            )
+            .select_related(
+                "student__user",
+                "assignment__batch",
+                "assignment__course",
+                "reviewed_by",
+                "approved_by",
+                "locked_by",
+            )
+            .prefetch_related("assignment__course__topics", "history__actor")
+            .order_by("submitted_at")[:50]
+        )
         now_utc = timezone.now()
         return Response(
             {
                 "coding": CodingSubmissionSerializer(pending_coding, many=True, context={"now_utc": now_utc}).data,
                 "topics": StudentTopicProgressSerializer(pending_topics, many=True).data,
+                "course_completions": StudentCourseCompletionSerializer(pending_completions, many=True).data,
                 "projects": ProjectAssignmentSerializer(pending_projects, many=True).data,
             }
         )

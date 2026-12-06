@@ -3,12 +3,13 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, Eye } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
-import type { PaginatedResponse } from '../../types';
+import type { PaginatedResponse, StudentProfileDetailsPayload } from '../../types';
 import { Button } from '../../components/ui/Button';
-import { Card, CardContent, CardHeader, CardTitle, StatCard } from '../../components/ui/Card';
+import { Card } from '../../components/ui/Card';
 import { Select } from '../../components/ui/Input';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { StatusBadge } from '../../components/ui/Badge';
+import { AccountLifecycleBadge, StatusBadge } from '../../components/ui/Badge';
+import { StudentDetailsView } from '../../components/shared/StudentDetailsView';
 import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
@@ -162,9 +163,12 @@ interface CaStudentRow {
   full_name: string;
   email: string;
   registration_number: string;
+  mobile_number?: string;
   is_active: boolean;
+  onboarding_status?: 'PENDING_REGISTRATION' | 'INVITATION_SENT' | 'ACTIVE' | 'SUSPENDED';
   batch_name: string;
   department_name: string;
+  assigned_courses?: Array<{ assignment_id: string; course_id: string; title: string }>;
   verified_coding: number;
   pending_coding: number;
   approved_topics: number;
@@ -235,29 +239,35 @@ export function CollegeAdminStudentsPage() {
                       <p className="text-xs text-slate-500">
                         <span className="font-mono">{r.registration_number}</span> · {r.email}
                       </p>
+                      <p className="text-xs font-mono text-slate-600 mt-0.5">
+                        {r.mobile_number ? `Mob: ${r.mobile_number}` : <span className="text-slate-400 font-sans">No mobile</span>}
+                      </p>
                     </div>
                   ),
                 },
                 {
                   key: 'org',
-                  header: 'Department & Batch',
+                  header: 'Batch & Courses',
                   render: (r) => (
                     <div className="text-xs">
                       <p className="font-medium text-slate-800">{r.batch_name}</p>
                       <p className="text-slate-500">{r.department_name}</p>
+                      {r.assigned_courses && r.assigned_courses.length > 0 && (
+                        <p className="text-slate-600">{r.assigned_courses.map((c) => c.title).join(', ')}</p>
+                      )}
                     </div>
                   ),
                 },
                 { key: 'coding', header: 'Coding Verified', render: (r) => <span className="tabular-nums">{r.verified_coding}</span> },
                 { key: 'topics', header: 'Approved Topics', render: (r) => <span className="tabular-nums">{r.approved_topics}</span> },
-                { key: 'projects', header: 'Approved Projects', render: (r) => <span className="tabular-nums">{r.approved_projects}</span> },
+                { key: 'status', header: 'Status', render: (r) => <AccountLifecycleBadge onboardingStatus={r.onboarding_status} isActive={r.is_active} /> },
                 {
                   key: 'view',
                   header: 'Profile',
                   className: 'text-right',
                   render: (r) => (
                     <Link to={`/college-admin/students/${r.id}`}>
-                      <Button size="sm" variant="outline" icon={<Eye className="h-3.5 w-3.5" />}>View</Button>
+                      <Button size="sm" variant="outline" icon={<Eye className="h-3.5 w-3.5" />}>View Details</Button>
                     </Link>
                   ),
                 },
@@ -275,15 +285,7 @@ export function CollegeAdminStudentDetailPage() {
   const { studentId } = useParams();
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['ca-student-detail', studentId],
-    queryFn: async () =>
-      (
-        await api.get<{
-          student: { full_name: string; registration_number: string; email: string; department_name: string; batch_name: string; batch_code: string };
-          coding_stats: { lifetime_verified: number; active_verified: number; decayed_verified: number; missed_days: number };
-          courses: Array<{ assignment_id: string; title: string; approved_topics: number; total_topics: number; official_completion_percentage: number }>;
-          projects: Array<{ id: string; project_title: string; status: string; attempts: number }>;
-        }>(`/college-admin/students/${studentId}/`)
-      ).data,
+    queryFn: async () => (await api.get<StudentProfileDetailsPayload>(`/college-admin/students/${studentId}/`)).data,
   });
 
   if (isLoading) return <LoadingState />;
@@ -302,45 +304,7 @@ export function CollegeAdminStudentDetailPage() {
         />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <StatCard label="Active Verified (45d)" value={data.coding_stats.active_verified} />
-        <StatCard label="Lifetime Verified" value={data.coding_stats.lifetime_verified} />
-        <StatCard label="Decayed (>45d)" value={data.coding_stats.decayed_verified} />
-        <StatCard label="Missed Working Days" value={data.coding_stats.missed_days} />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card>
-          <CardHeader><CardTitle>Course Progress</CardTitle></CardHeader>
-          <CardContent className="space-y-3">
-            {data.courses.length === 0 ? (
-              <p className="text-sm text-slate-500">No assigned courses.</p>
-            ) : (
-              data.courses.map((c) => (
-                <div key={c.assignment_id} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between text-sm">
-                  <span>{c.title} ({c.approved_topics}/{c.total_topics})</span>
-                  <strong className="tabular-nums">{c.official_completion_percentage}%</strong>
-                </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader><CardTitle>Projects</CardTitle></CardHeader>
-          <CardContent className="space-y-3">
-            {data.projects.length === 0 ? (
-              <p className="text-sm text-slate-500">No assigned projects.</p>
-            ) : (
-              data.projects.map((p) => (
-                <div key={p.id} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between text-sm">
-                  <span>{p.project_title} ({p.attempts} attempts)</span>
-                  <StatusBadge status={p.status} />
-                </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
-      </div>
+      <StudentDetailsView data={data} />
     </div>
   );
 }

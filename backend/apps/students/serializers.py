@@ -4,8 +4,10 @@ from rest_framework import serializers
 from apps.accounts.models import User
 from apps.accounts.serializers import validate_initial_password_pair
 from apps.accounts.utils import extract_latest_invitation_meta
+from apps.imports.services import extract_mobile_digits
 from apps.organisations.models import Batch
 from apps.students.models import StudentProfile
+from apps.students.services import extract_assigned_courses_for_student
 
 
 class StudentAdminSerializer(serializers.ModelSerializer):
@@ -14,6 +16,7 @@ class StudentAdminSerializer(serializers.ModelSerializer):
     is_active = serializers.BooleanField(source="user.is_active", default=True)
     onboarding_status = serializers.CharField(source="user.onboarding_status", read_only=True)
     must_change_password = serializers.BooleanField(source="user.must_change_password", read_only=True)
+    mobile_number = serializers.CharField(required=False, allow_blank=True, default="", max_length=24)
     password = serializers.CharField(write_only=True, trim_whitespace=False, required=False)
     confirm_password = serializers.CharField(write_only=True, trim_whitespace=False, required=False)
     batch_name = serializers.CharField(source="batch.name", read_only=True)
@@ -22,6 +25,7 @@ class StudentAdminSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(source="batch.department.name", read_only=True)
     college_id = serializers.UUIDField(source="batch.department.college_id", read_only=True)
     college_name = serializers.CharField(source="batch.department.college.name", read_only=True)
+    assigned_courses = serializers.SerializerMethodField()
     invitation_email_sent = serializers.SerializerMethodField()
     invitation_delivery_status = serializers.SerializerMethodField()
     invitation_delivery_stage = serializers.SerializerMethodField()
@@ -38,6 +42,7 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "email",
             "full_name",
             "registration_number",
+            "mobile_number",
             "password",
             "confirm_password",
             "batch",
@@ -47,6 +52,7 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "department_name",
             "college_id",
             "college_name",
+            "assigned_courses",
             "is_active",
             "onboarding_status",
             "must_change_password",
@@ -61,6 +67,18 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "user_id", "onboarding_status", "must_change_password", "created_at", "updated_at"]
+
+    def get_assigned_courses(self, obj):
+        return extract_assigned_courses_for_student(obj)
+
+    def validate_mobile_number(self, value: str) -> str:
+        clean = (value or "").strip()
+        if not clean:
+            return ""
+        _, err = extract_mobile_digits(clean)
+        if err:
+            raise serializers.ValidationError(err)
+        return clean
 
     def get_invitation_email_sent(self, obj):
         return extract_latest_invitation_meta(obj.user)["invitation_email_sent"]
@@ -141,6 +159,7 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             user=user,
             batch=batch,
             registration_number=validated_data["registration_number"],
+            mobile_number=validated_data.get("mobile_number", ""),
         )
         return profile
 
@@ -158,9 +177,16 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             user.is_active = user_data["is_active"]
         user.save()
 
+        update_fields = []
         if "registration_number" in validated_data:
             instance.registration_number = validated_data["registration_number"]
-            instance.save(update_fields=["registration_number", "updated_at"])
+            update_fields.append("registration_number")
+        if "mobile_number" in validated_data:
+            instance.mobile_number = validated_data["mobile_number"]
+            update_fields.append("mobile_number")
+        if update_fields:
+            update_fields.append("updated_at")
+            instance.save(update_fields=update_fields)
         return instance
 
 

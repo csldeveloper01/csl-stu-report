@@ -159,3 +159,80 @@ class TopicReviewHistory(models.Model):
 
     class Meta:
         ordering = ["created_at"]
+
+
+class StudentCourseCompletion(models.Model):
+    """Tracks course-level completion request and tutor approval for a student's assigned course."""
+
+    class Status(models.TextChoices):
+        IN_PROGRESS = "IN_PROGRESS", "In Progress"
+        PENDING_TUTOR_APPROVAL = "PENDING_TUTOR_APPROVAL", "Pending Tutor Approval"
+        CHANGES_REQUESTED = "CHANGES_REQUESTED", "Changes Requested"
+        COMPLETED = "COMPLETED", "Completed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student = models.ForeignKey(StudentProfile, on_delete=models.PROTECT, related_name="course_completions")
+    assignment = models.ForeignKey(BatchCourseAssignment, on_delete=models.PROTECT, related_name="course_completions")
+    status = models.CharField(max_length=32, choices=Status.choices, default=Status.IN_PROGRESS, db_index=True)
+    student_notes = models.TextField(blank=True, default="")
+    submitted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reviewed_course_completions",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="approved_course_completions",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    tutor_feedback = models.TextField(blank=True, default="")
+
+    locked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="locked_course_completions",
+    )
+    locked_at = models.DateTimeField(null=True, blank=True)
+    lock_expires_at = models.DateTimeField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-submitted_at", "-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["student", "assignment"], name="uniq_student_course_completion"),
+        ]
+        indexes = [
+            models.Index(fields=["assignment", "status"]),
+            models.Index(fields=["student", "status"]),
+        ]
+
+
+class CourseCompletionHistory(models.Model):
+    """Immutable audit trail for course-level completion requests and tutor decisions."""
+
+    class EventType(models.TextChoices):
+        REQUESTED = "REQUESTED", "Completion Requested"
+        RESUBMITTED = "RESUBMITTED", "Resubmitted"
+        APPROVED = "APPROVED", "Approved"
+        REJECTED = "REJECTED", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    completion = models.ForeignKey(StudentCourseCompletion, on_delete=models.PROTECT, related_name="history")
+    event_type = models.CharField(max_length=24, choices=EventType.choices)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="course_completion_events")
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]

@@ -104,6 +104,7 @@ class CodingSubmission(models.Model):
     date = models.DateField(db_index=True)
     platform = models.CharField(max_length=16, choices=Platform.choices, db_index=True)
     slot_number = models.PositiveSmallIntegerField()
+    problem_title = models.CharField(max_length=255, blank=True, default="")
     submission_url = models.URLField(max_length=500)
     submitted_at = models.DateTimeField(default=timezone.now, db_index=True)
     status = models.CharField(max_length=24, choices=Status.choices, default=Status.PENDING_REVIEW, db_index=True)
@@ -156,6 +157,20 @@ class CodingSubmission(models.Model):
             models.Index(fields=["batch", "status", "date"]),
             models.Index(fields=["student", "status", "verified_at"]),
         ]
+
+    def display_problem_title(self) -> str:
+        """Return explicit problem title or derive a readable slug from the submission URL."""
+        if self.problem_title.strip():
+            return self.problem_title.strip()
+        from urllib.parse import urlparse
+
+        path_parts = [p for p in urlparse(self.submission_url).path.split("/") if p]
+        for marker in ("problems", "challenges"):
+            if marker in path_parts:
+                idx = path_parts.index(marker)
+                if idx + 1 < len(path_parts):
+                    return path_parts[idx + 1].replace("-", " ").title()
+        return f"{self.get_platform_display()} Slot #{self.slot_number}"
 
     def __str__(self):
         return f"{self.student.registration_number} {self.date} {self.platform}#{self.slot_number} ({self.status})"

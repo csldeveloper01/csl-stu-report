@@ -160,6 +160,8 @@ class StudentCodingSubmitView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             existing.submission_url = submission_url
+            if serializer.validated_data.get("problem_title"):
+                existing.problem_title = serializer.validated_data["problem_title"]
             existing.submitted_at = now_utc
             existing.status = CodingSubmission.Status.PENDING_REVIEW
             existing.locked_by = None
@@ -211,6 +213,7 @@ class StudentCodingSubmitView(APIView):
                 date=target_date,
                 platform=platform,
                 slot_number=slot_number,
+                problem_title=serializer.validated_data.get("problem_title", ""),
                 submission_url=submission_url,
                 submitted_at=now_utc,
                 status=CodingSubmission.Status.PENDING_REVIEW,
@@ -286,17 +289,25 @@ class TutorCodingSubmissionListView(generics.ListAPIView):
     permission_classes = [IsTutorRole]
     serializer_class = CodingSubmissionSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["batch", "platform", "status", "date", "student"]
-    search_fields = ["student__user__full_name", "student__registration_number", "submission_url"]
+    filterset_fields = ["batch", "platform", "date", "student"]
+    search_fields = ["student__user__full_name", "student__registration_number", "problem_title", "submission_url"]
     ordering_fields = ["submitted_at", "date", "status"]
 
     def get_queryset(self):
         batch_ids = get_tutor_active_batch_ids(self.request.user)
-        return (
+        qs = (
             CodingSubmission.objects.filter(batch_id__in=batch_ids)
-            .select_related("student__user", "batch", "verified_by", "locked_by")
+            .select_related("student__user", "batch", "verified_by", "reviewed_by", "locked_by")
             .prefetch_related("review_history__actor")
         )
+        raw_status = (self.request.query_params.get("status") or "").strip().upper()
+        if raw_status:
+            status_map = {
+                "PENDING": CodingSubmission.Status.PENDING_REVIEW,
+                "REJECTED": CodingSubmission.Status.CHANGES_REQUESTED,
+            }
+            qs = qs.filter(status=status_map.get(raw_status, raw_status))
+        return qs
 
     def get_serializer_context(self):
         ctx = super().get_serializer_context()
@@ -312,7 +323,7 @@ class TutorCodingSubmissionDetailView(generics.RetrieveAPIView):
         batch_ids = get_tutor_active_batch_ids(self.request.user)
         return (
             CodingSubmission.objects.filter(batch_id__in=batch_ids)
-            .select_related("student__user", "batch", "verified_by", "locked_by")
+            .select_related("student__user", "batch", "verified_by", "reviewed_by", "locked_by")
             .prefetch_related("review_history__actor")
         )
 

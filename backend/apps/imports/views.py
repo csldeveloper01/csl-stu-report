@@ -280,7 +280,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
     skipped_count = 0
     mobile_col = (job.column_mapping or {}).get("mobile_number", "")
 
-    def _persist_row_individually(row_obj: ImportRow, initial_password: str) -> bool:
+    def _persist_row_individually(row_obj: ImportRow, initial_password: str, mobile_clean: str = "") -> bool:
         nonlocal created_count, failed_count
         try:
             with transaction.atomic():
@@ -297,6 +297,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                     user=user,
                     batch=target_batch,
                     registration_number=row_obj.registration_number,
+                    mobile_number=mobile_clean[:24],
                 )
                 row_obj.status = ImportRow.Status.CREATED
                 row_obj.created_student = student
@@ -366,7 +367,10 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
 
                 try:
                     mobile_raw = (row.raw_data or {}).get(mobile_col, "") if mobile_col else ""
-                    initial_password = generate_student_import_password(reg_norm, mobile_raw)
+                    mobile_clean = str(mobile_raw or "").strip()
+                    if mobile_clean.startswith("'"):
+                        mobile_clean = mobile_clean[1:].strip()
+                    initial_password = generate_student_import_password(reg_norm, mobile_clean)
                     hashed_password = make_password(initial_password)
                     user = User(
                         email=email_norm,
@@ -381,10 +385,11 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                         user=user,
                         batch=target_batch,
                         registration_number=reg_norm,
+                        mobile_number=mobile_clean[:24],
                     )
                     seen_emails.add(email_norm)
                     seen_regs.add(reg_norm)
-                    prepared.append((row, initial_password, user, profile))
+                    prepared.append((row, initial_password, mobile_clean, user, profile))
                 except Exception as exc:
                     row.status = ImportRow.Status.FAILED
                     row.error_message = str(exc)[:300]
@@ -397,14 +402,14 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
             chunk_size = 100
             for idx in range(0, len(prepared), chunk_size):
                 chunk = prepared[idx : idx + chunk_size]
-                chunk_users = [item[2] for item in chunk]
-                chunk_profiles = [item[3] for item in chunk]
+                chunk_users = [item[3] for item in chunk]
+                chunk_profiles = [item[4] for item in chunk]
                 chunk_rows = [item[0] for item in chunk]
                 try:
                     with transaction.atomic():
                         User.objects.bulk_create(chunk_users, batch_size=chunk_size)
                         StudentProfile.objects.bulk_create(chunk_profiles, batch_size=chunk_size)
-                        for row_obj, _, _, profile_obj in chunk:
+                        for row_obj, _, _, _, profile_obj in chunk:
                             row_obj.status = ImportRow.Status.CREATED
                             row_obj.created_student = profile_obj
                             row_obj.error_message = ""
@@ -413,8 +418,8 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                         )
                     created_count += len(chunk)
                 except IntegrityError:
-                    for row_obj, raw_pw, _, _ in chunk:
-                        _persist_row_individually(row_obj, raw_pw)
+                    for row_obj, raw_pw, mobile_clean, _, _ in chunk:
+                        _persist_row_individually(row_obj, raw_pw, mobile_clean)
     except Exception:
         job.created_count = job.rows.filter(status=ImportRow.Status.CREATED).count()
         job.failed_count = job.rows.filter(status=ImportRow.Status.FAILED).count()

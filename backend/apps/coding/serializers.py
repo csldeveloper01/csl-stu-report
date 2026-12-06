@@ -26,20 +26,26 @@ class CodingSubmissionCreateSerializer(serializers.Serializer):
     date = serializers.DateField(required=False)
     platform = serializers.ChoiceField(choices=CodingSubmission.Platform.choices)
     slot_number = serializers.IntegerField(min_value=1, max_value=10)
+    problem_title = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
     submission_url = serializers.URLField(max_length=500)
 
     def validate(self, attrs):
         attrs["submission_url"] = validate_platform_url(attrs["platform"], attrs["submission_url"])
+        attrs["problem_title"] = (attrs.get("problem_title") or "").strip()
         return attrs
 
 
 class CodingSubmissionSerializer(serializers.ModelSerializer):
     student_id = serializers.UUIDField(source="student.id", read_only=True)
     student_name = serializers.CharField(source="student.user.full_name", read_only=True)
+    student_email = serializers.EmailField(source="student.user.email", read_only=True)
+    student_mobile_number = serializers.CharField(source="student.mobile_number", read_only=True)
     registration_number = serializers.CharField(source="student.registration_number", read_only=True)
     batch_name = serializers.CharField(source="batch.name", read_only=True)
     batch_code = serializers.CharField(source="batch.code", read_only=True)
+    problem_title = serializers.SerializerMethodField()
     verified_by_name = serializers.CharField(source="verified_by.full_name", read_only=True, default=None)
+    reviewed_by_name = serializers.CharField(source="reviewed_by.full_name", read_only=True, default=None)
     locked_by_name = serializers.CharField(source="locked_by.full_name", read_only=True, default=None)
     review_history = CodingReviewHistorySerializer(many=True, read_only=True)
     effective_status = serializers.SerializerMethodField()
@@ -52,6 +58,8 @@ class CodingSubmissionSerializer(serializers.ModelSerializer):
             "id",
             "student_id",
             "student_name",
+            "student_email",
+            "student_mobile_number",
             "registration_number",
             "batch",
             "batch_name",
@@ -59,6 +67,7 @@ class CodingSubmissionSerializer(serializers.ModelSerializer):
             "date",
             "platform",
             "slot_number",
+            "problem_title",
             "submission_url",
             "submitted_at",
             "status",
@@ -69,6 +78,7 @@ class CodingSubmissionSerializer(serializers.ModelSerializer):
             "verified_by_name",
             "verified_at",
             "reviewed_by",
+            "reviewed_by_name",
             "reviewed_at",
             "tutor_feedback",
             "locked_by",
@@ -77,6 +87,9 @@ class CodingSubmissionSerializer(serializers.ModelSerializer):
             "lock_expires_at",
             "review_history",
         ]
+
+    def get_problem_title(self, obj: CodingSubmission) -> str:
+        return obj.display_problem_title()
 
     def _get_now(self):
         now = self.context.get("now_utc")
@@ -99,13 +112,15 @@ class CodingSubmissionSerializer(serializers.ModelSerializer):
 
 class CodingReviewDecisionSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(
-        choices=[CodingSubmission.Status.VERIFIED, CodingSubmission.Status.CHANGES_REQUESTED]
+        choices=[CodingSubmission.Status.VERIFIED, CodingSubmission.Status.CHANGES_REQUESTED, "REJECTED"]
     )
     feedback = serializers.CharField(required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
+        if attrs["decision"] == "REJECTED":
+            attrs["decision"] = CodingSubmission.Status.CHANGES_REQUESTED
         if attrs["decision"] == CodingSubmission.Status.CHANGES_REQUESTED and not attrs["feedback"].strip():
-            raise serializers.ValidationError({"feedback": "Feedback is required when requesting changes."})
+            raise serializers.ValidationError({"feedback": "Feedback is required when rejecting or requesting changes."})
         return attrs
 
 

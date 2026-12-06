@@ -3,8 +3,10 @@ from rest_framework import serializers
 from apps.courses.models import (
     BatchCourseAssignment,
     Course,
+    CourseCompletionHistory,
     CourseSubtopic,
     CourseTopic,
+    StudentCourseCompletion,
     StudentTopicProgress,
     TopicReviewHistory,
 )
@@ -146,4 +148,96 @@ class TopicApprovalDecisionSerializer(serializers.Serializer):
     def validate(self, attrs):
         if attrs["decision"] == StudentTopicProgress.Status.CHANGES_REQUESTED and not attrs["feedback"].strip():
             raise serializers.ValidationError({"feedback": "Feedback is required when requesting changes."})
+        return attrs
+
+
+class CourseCompletionHistorySerializer(serializers.ModelSerializer):
+    actor_name = serializers.CharField(source="actor.full_name", read_only=True)
+    actor_role = serializers.CharField(source="actor.role", read_only=True)
+
+    class Meta:
+        model = CourseCompletionHistory
+        fields = ["id", "event_type", "actor_name", "actor_role", "notes", "created_at"]
+
+
+class StudentCourseCompletionSerializer(serializers.ModelSerializer):
+    student_id = serializers.UUIDField(source="student.id", read_only=True)
+    student_name = serializers.CharField(source="student.user.full_name", read_only=True)
+    student_email = serializers.EmailField(source="student.user.email", read_only=True)
+    student_mobile_number = serializers.CharField(source="student.mobile_number", read_only=True)
+    registration_number = serializers.CharField(source="student.registration_number", read_only=True)
+    batch_id = serializers.UUIDField(source="assignment.batch_id", read_only=True)
+    batch_name = serializers.CharField(source="assignment.batch.name", read_only=True)
+    batch_code = serializers.CharField(source="assignment.batch.code", read_only=True)
+    course_id = serializers.UUIDField(source="assignment.course_id", read_only=True)
+    course_title = serializers.CharField(source="assignment.course.title", read_only=True)
+    reviewed_by_name = serializers.CharField(source="reviewed_by.full_name", read_only=True, default=None)
+    approved_by_name = serializers.CharField(source="approved_by.full_name", read_only=True, default=None)
+    locked_by_name = serializers.CharField(source="locked_by.full_name", read_only=True, default=None)
+    history = CourseCompletionHistorySerializer(many=True, read_only=True)
+    course_progress = serializers.SerializerMethodField()
+
+    class Meta:
+        model = StudentCourseCompletion
+        fields = [
+            "id",
+            "assignment",
+            "student_id",
+            "student_name",
+            "student_email",
+            "student_mobile_number",
+            "registration_number",
+            "batch_id",
+            "batch_name",
+            "batch_code",
+            "course_id",
+            "course_title",
+            "status",
+            "student_notes",
+            "submitted_at",
+            "reviewed_by",
+            "reviewed_by_name",
+            "reviewed_at",
+            "approved_by",
+            "approved_by_name",
+            "approved_at",
+            "tutor_feedback",
+            "locked_by",
+            "locked_by_name",
+            "lock_expires_at",
+            "course_progress",
+            "history",
+        ]
+
+    def get_course_progress(self, obj: StudentCourseCompletion) -> dict:
+        topics = list(obj.assignment.course.topics.all())
+        total = len(topics)
+        progress_rows = self.context.get("progress_map", {}).get((obj.student_id, obj.assignment_id))
+        if progress_rows is None:
+            progress_rows = list(StudentTopicProgress.objects.filter(student_id=obj.student_id, assignment_id=obj.assignment_id))
+        approved = sum(1 for p in progress_rows if p.status == StudentTopicProgress.Status.COMPLETED)
+        pending = sum(1 for p in progress_rows if p.status == StudentTopicProgress.Status.PENDING_APPROVAL)
+        return {
+            "total_topics": total,
+            "approved_topics": approved,
+            "pending_topics": pending,
+            "official_completion_percentage": round((approved / total) * 100, 1) if total > 0 else 0.0,
+        }
+
+
+class CourseCompletionDecisionSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(
+        choices=[
+            StudentCourseCompletion.Status.COMPLETED,
+            StudentCourseCompletion.Status.CHANGES_REQUESTED,
+            "REJECTED",
+        ]
+    )
+    feedback = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if attrs["decision"] == "REJECTED":
+            attrs["decision"] = StudentCourseCompletion.Status.CHANGES_REQUESTED
+        if attrs["decision"] == StudentCourseCompletion.Status.CHANGES_REQUESTED and not attrs["feedback"].strip():
+            raise serializers.ValidationError({"feedback": "A rejection reason is required when returning a course completion request."})
         return attrs

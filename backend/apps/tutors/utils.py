@@ -1,5 +1,5 @@
 from apps.coding.models import CodingSubmission
-from apps.courses.models import StudentTopicProgress
+from apps.courses.models import StudentCourseCompletion, StudentTopicProgress
 from apps.organisations.models import TutorBatchAssignment
 from apps.projects.models import ProjectSubmission
 
@@ -15,6 +15,9 @@ def release_tutor_batch_review_locks(tutor, batch_id) -> None:
         locked_by=None, locked_at=None, lock_expires_at=None
     )
     StudentTopicProgress.objects.filter(assignment__batch_id=batch_id, locked_by=tutor).update(
+        locked_by=None, locked_at=None, lock_expires_at=None
+    )
+    StudentCourseCompletion.objects.filter(assignment__batch_id=batch_id, locked_by=tutor).update(
         locked_by=None, locked_at=None, lock_expires_at=None
     )
     ProjectSubmission.objects.filter(assignment__batch_id=batch_id, locked_by=tutor).update(

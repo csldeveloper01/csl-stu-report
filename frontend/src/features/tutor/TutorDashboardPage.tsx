@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, BookOpen, CheckSquare, Code2, FolderGit2, GraduationCap, Layers } from 'lucide-react';
+import { AlertTriangle, Award, BookOpen, CheckSquare, Code2, FolderGit2, GraduationCap, Layers } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
+import { CodingVerificationSection } from '../../components/tutor/CodingVerificationSection';
+import { CourseCompletionRequestsSection } from '../../components/tutor/CourseCompletionRequestsSection';
 import { Button } from '../../components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle, StatCard } from '../../components/ui/Card';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -23,6 +25,7 @@ interface TutorDashboardData {
     pending_coding_reviews: number;
     pending_project_reviews: number;
     pending_course_approvals: number;
+    pending_course_completions?: number;
     coding_verification_rate: number;
     project_approval_rate: number;
   };
@@ -78,7 +81,7 @@ export function TutorDashboardPage() {
         />
       ) : (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
             <StatCard label="Assigned Batches" value={metrics.assigned_batches_count} icon={<Layers className="h-5 w-5" />} />
             <StatCard label="Total Students" value={metrics.total_students} icon={<GraduationCap className="h-5 w-5" />} />
             <StatCard
@@ -94,7 +97,16 @@ export function TutorDashboardPage() {
               icon={<FolderGit2 className="h-5 w-5" />}
             />
             <StatCard label="Pending Topics" value={metrics.pending_course_approvals} icon={<BookOpen className="h-5 w-5" />} />
+            <StatCard
+              label="Course Completions"
+              value={metrics.pending_course_completions ?? 0}
+              icon={<Award className="h-5 w-5" />}
+            />
           </div>
+
+          <CourseCompletionRequestsSection />
+
+          <CodingVerificationSection />
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card>

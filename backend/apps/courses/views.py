@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
@@ -18,17 +18,22 @@ from apps.coding.views import validate_active_review_lock
 from apps.courses.models import (
     BatchCourseAssignment,
     Course,
+    CourseCompletionHistory,
     CourseSubtopic,
     CourseTopic,
+    StudentCourseCompletion,
     StudentTopicProgress,
     TopicReviewHistory,
 )
 from apps.courses.serializers import (
     BatchCourseAssignmentSummarySerializer,
+    CourseCompletionDecisionSerializer,
+    CourseCompletionHistorySerializer,
     CourseListSerializer,
     CourseSerializer,
     CourseSubtopicSerializer,
     CourseTopicSerializer,
+    StudentCourseCompletionSerializer,
     StudentTopicProgressSerializer,
     TopicApprovalDecisionSerializer,
     TopicReviewHistorySerializer,
@@ -473,7 +478,7 @@ def _calculate_student_course_stats(
 
 
 def build_student_courses_summary(student) -> list[dict]:
-    """Batch-load student course assignments and topic progress without N+1 queries."""
+    """Batch-load student course assignments, topic progress, and course completion approvals without N+1 queries."""
     assignments = list(
         BatchCourseAssignment.objects.filter(batch=student.batch, is_active=True)
         .select_related("course__created_by", "assigned_by")
@@ -483,11 +488,18 @@ def build_student_courses_summary(student) -> list[dict]:
     for p in StudentTopicProgress.objects.filter(student=student, assignment__in=assignments):
         progress_by_assign.setdefault(p.assignment_id, []).append(p)
 
+    completions_by_assign = {
+        c.assignment_id: c
+        for c in StudentCourseCompletion.objects.filter(student=student, assignment__in=assignments)
+        .select_related("reviewed_by", "approved_by")
+    }
+
     data = []
     for assignment in assignments:
         stats = _calculate_student_course_stats(
             student, assignment, progress_rows=progress_by_assign.get(assignment.id, [])
         )
+        comp = completions_by_assign.get(assignment.id)
         data.append(
             {
                 "assignment_id": str(assignment.id),
@@ -497,6 +509,12 @@ def build_student_courses_summary(student) -> list[dict]:
                 "learning_objectives": assignment.course.learning_objectives,
                 "created_by_name": assignment.course.created_by.full_name,
                 "assigned_at": assignment.assigned_at,
+                "completion_status": comp.status if comp else StudentCourseCompletion.Status.IN_PROGRESS,
+                "completion_request_id": str(comp.id) if comp else None,
+                "completion_submitted_at": comp.submitted_at if comp else None,
+                "completion_approved_at": comp.approved_at if comp else None,
+                "completion_approved_by_name": comp.approved_by.full_name if (comp and comp.approved_by) else None,
+                "completion_feedback": comp.tutor_feedback if comp else "",
                 **stats,
             }
         )
@@ -529,6 +547,12 @@ class StudentCourseDetailView(APIView):
             .prefetch_related("review_history__actor")
         )
         prog_map = {p.topic_id: p for p in progress_qs}
+        completion = (
+            StudentCourseCompletion.objects.filter(student=student, assignment=assignment)
+            .select_related("reviewed_by", "approved_by")
+            .prefetch_related("history__actor")
+            .first()
+        )
 
         topics_payload = []
         for topic in assignment.course.topics.all().order_by("order_index", "created_at"):
@@ -566,9 +590,377 @@ class StudentCourseDetailView(APIView):
                 "created_by_name": assignment.course.created_by.full_name,
                 "assigned_at": assignment.assigned_at,
                 "stats": _calculate_student_course_stats(student, assignment, progress_rows=progress_qs),
+                "completion_request": (
+                    {
+                        "id": str(completion.id),
+                        "status": completion.status,
+                        "student_notes": completion.student_notes,
+                        "submitted_at": completion.submitted_at,
+                        "reviewed_at": completion.reviewed_at,
+                        "reviewed_by_name": completion.reviewed_by.full_name if completion.reviewed_by else None,
+                        "approved_at": completion.approved_at,
+                        "approved_by_name": completion.approved_by.full_name if completion.approved_by else None,
+                        "tutor_feedback": completion.tutor_feedback,
+                        "history": CourseCompletionHistorySerializer(completion.history.all(), many=True).data,
+                    }
+                    if completion
+                    else {
+                        "id": None,
+                        "status": StudentCourseCompletion.Status.IN_PROGRESS,
+                        "student_notes": "",
+                        "submitted_at": None,
+                        "reviewed_at": None,
+                        "reviewed_by_name": None,
+                        "approved_at": None,
+                        "approved_by_name": None,
+                        "tutor_feedback": "",
+                        "history": [],
+                    }
+                ),
                 "topics": topics_payload,
             }
         )
+
+
+class StudentCourseCompletionRequestView(APIView):
+    """Submit or resubmit an overall course completion request once all topics are completed or submitted."""
+
+    permission_classes = [IsStudentRole]
+
+    @transaction.atomic
+    def post(self, request, assignment_id):
+        student = request.user.student_profile
+        assignment = get_object_or_404(
+            BatchCourseAssignment.objects.select_related("batch__department", "course").prefetch_related("course__topics"),
+            id=assignment_id,
+            batch=student.batch,
+            is_active=True,
+        )
+        progress_rows = list(StudentTopicProgress.objects.filter(student=student, assignment=assignment))
+        stats = _calculate_student_course_stats(student, assignment, progress_rows=progress_rows)
+        if stats["total_topics"] == 0:
+            return Response(
+                {"error": {"code": "empty_course", "message": "Course has no topics configured.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if stats["not_started_topics"] > 0 or stats["changes_requested"] > 0:
+            return Response(
+                {
+                    "error": {
+                        "code": "incomplete_topics",
+                        "message": "Complete all required course topics before submitting a course completion request.",
+                        "details": stats,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        completion, _ = StudentCourseCompletion.objects.select_for_update().get_or_create(
+            student=student,
+            assignment=assignment,
+            defaults={"status": StudentCourseCompletion.Status.IN_PROGRESS},
+        )
+        if completion.status == StudentCourseCompletion.Status.COMPLETED:
+            return Response(
+                {"error": {"code": "already_completed", "message": "This course has already been approved and completed.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if completion.status == StudentCourseCompletion.Status.PENDING_TUTOR_APPROVAL:
+            return Response(
+                {"error": {"code": "already_pending", "message": "Course completion request is already awaiting tutor approval.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        notes = (request.data.get("student_notes") or "").strip()
+        event_type = (
+            CourseCompletionHistory.EventType.RESUBMITTED
+            if completion.status == StudentCourseCompletion.Status.CHANGES_REQUESTED
+            else CourseCompletionHistory.EventType.REQUESTED
+        )
+        now_utc = timezone.now()
+        completion.status = StudentCourseCompletion.Status.PENDING_TUTOR_APPROVAL
+        completion.student_notes = notes
+        completion.submitted_at = now_utc
+        completion.locked_by = None
+        completion.locked_at = None
+        completion.lock_expires_at = None
+        completion.save()
+
+        CourseCompletionHistory.objects.create(
+            completion=completion,
+            event_type=event_type,
+            actor=request.user,
+            notes=notes,
+        )
+        log_audit(
+            action="COURSE_COMPLETION_REQUESTED",
+            target_type="StudentCourseCompletion",
+            target_id=completion.id,
+            college_id=student.batch.department.college_id,
+            batch_id=student.batch_id,
+            after_data={"course_id": str(assignment.course_id), "event": event_type, "status": completion.status},
+            request=request,
+        )
+        return Response(StudentCourseCompletionSerializer(completion).data, status=status.HTTP_200_OK)
+
+
+class TutorCourseCompletionListView(generics.ListAPIView):
+    """List course-level completion requests scoped strictly to the tutor's active batches."""
+
+    permission_classes = [IsTutorRole]
+    serializer_class = StudentCourseCompletionSerializer
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ["status", "assignment__batch", "assignment__course", "student"]
+    search_fields = ["student__user__full_name", "student__registration_number", "assignment__course__title"]
+    ordering_fields = ["submitted_at", "status"]
+
+    def get_queryset(self):
+        batch_ids = get_tutor_active_batch_ids(self.request.user)
+        return (
+            StudentCourseCompletion.objects.filter(assignment__batch_id__in=batch_ids)
+            .select_related(
+                "student__user",
+                "assignment__batch",
+                "assignment__course",
+                "reviewed_by",
+                "approved_by",
+                "locked_by",
+            )
+            .prefetch_related("assignment__course__topics", "history__actor")
+            .order_by("-submitted_at")
+        )
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        batch_ids = get_tutor_active_batch_ids(self.request.user)
+        progress_map: dict = {}
+        for p in StudentTopicProgress.objects.filter(assignment__batch_id__in=batch_ids):
+            progress_map.setdefault((p.student_id, p.assignment_id), []).append(p)
+        ctx["progress_map"] = progress_map
+        return ctx
+
+
+class TutorCourseCompletionDetailView(APIView):
+    """Detailed course completion review view with completed/pending topics and history."""
+
+    permission_classes = [IsTutorRole]
+
+    def get(self, request, pk):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        completion = get_object_or_404(
+            StudentCourseCompletion.objects.select_related(
+                "student__user",
+                "assignment__batch__department__college",
+                "assignment__course",
+                "reviewed_by",
+                "approved_by",
+                "locked_by",
+            ).prefetch_related("assignment__course__topics", "history__actor"),
+            id=pk,
+            assignment__batch_id__in=batch_ids,
+        )
+        progress_rows = list(
+            StudentTopicProgress.objects.filter(student=completion.student, assignment=completion.assignment)
+            .select_related("topic", "reviewed_by")
+        )
+        prog_by_topic = {p.topic_id: p for p in progress_rows}
+
+        completed_topics = []
+        pending_topics = []
+        changes_topics = []
+        not_started_topics = []
+
+        for topic in completion.assignment.course.topics.all().order_by("order_index", "created_at"):
+            prog = prog_by_topic.get(topic.id)
+            item = {
+                "topic_id": str(topic.id),
+                "title": topic.title,
+                "status": prog.status if prog else StudentTopicProgress.Status.NOT_STARTED,
+                "submitted_at": prog.submitted_at if prog else None,
+                "reviewed_at": prog.reviewed_at if prog else None,
+            }
+            if prog and prog.status == StudentTopicProgress.Status.COMPLETED:
+                completed_topics.append(item)
+            elif prog and prog.status == StudentTopicProgress.Status.PENDING_APPROVAL:
+                pending_topics.append(item)
+            elif prog and prog.status == StudentTopicProgress.Status.CHANGES_REQUESTED:
+                changes_topics.append(item)
+            else:
+                not_started_topics.append(item)
+
+        stats = _calculate_student_course_stats(
+            completion.student, completion.assignment, progress_rows=progress_rows
+        )
+        serialized = StudentCourseCompletionSerializer(completion).data
+        return Response(
+            {
+                **serialized,
+                "completed_topics": completed_topics,
+                "pending_topics": pending_topics,
+                "changes_requested_topics": changes_topics,
+                "not_started_topics": not_started_topics,
+                "overall_completion_percentage": (
+                    100.0 if completion.status == StudentCourseCompletion.Status.COMPLETED else stats["official_completion_percentage"]
+                ),
+                "stats": stats,
+            }
+        )
+
+
+class TutorCourseCompletionAcquireLockView(APIView):
+    permission_classes = [IsTutorRole]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        completion = get_object_or_404(
+            StudentCourseCompletion.objects.select_for_update(),
+            id=pk,
+            assignment__batch_id__in=batch_ids,
+        )
+        if completion.status != StudentCourseCompletion.Status.PENDING_TUTOR_APPROVAL:
+            return Response(
+                {"error": {"code": "not_pending", "message": f"Course completion request is already {completion.status}.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
+            )
+        now_utc = timezone.now()
+        if (
+            completion.locked_by_id
+            and completion.locked_by_id != request.user.id
+            and completion.lock_expires_at
+            and completion.lock_expires_at > now_utc
+        ):
+            return Response(
+                {
+                    "error": {
+                        "code": "review_locked",
+                        "message": f"Currently being reviewed by {completion.locked_by.full_name}.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        completion.locked_by = request.user
+        completion.locked_at = now_utc
+        completion.lock_expires_at = now_utc + timedelta(minutes=settings.REVIEW_LOCK_MINUTES)
+        completion.save(update_fields=["locked_by", "locked_at", "lock_expires_at", "updated_at"])
+        return Response(StudentCourseCompletionSerializer(completion).data)
+
+
+class TutorCourseCompletionReleaseLockView(APIView):
+    permission_classes = [IsTutorRole]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        completion = get_object_or_404(
+            StudentCourseCompletion.objects.select_for_update(),
+            id=pk,
+            assignment__batch_id__in=batch_ids,
+        )
+        if completion.locked_by_id == request.user.id:
+            completion.locked_by = None
+            completion.locked_at = None
+            completion.lock_expires_at = None
+            completion.save(update_fields=["locked_by", "locked_at", "lock_expires_at", "updated_at"])
+        return Response(StudentCourseCompletionSerializer(completion).data)
+
+
+class TutorCourseCompletionReviewView(APIView):
+    permission_classes = [IsTutorRole]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        batch_ids = get_tutor_active_batch_ids(request.user)
+        completion = get_object_or_404(
+            StudentCourseCompletion.objects.select_for_update().select_related(
+                "assignment__batch__department", "assignment__course", "student"
+            ),
+            id=pk,
+            assignment__batch_id__in=batch_ids,
+        )
+        serializer = CourseCompletionDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        decision = serializer.validated_data["decision"]
+        feedback = serializer.validated_data.get("feedback", "").strip()
+
+        if completion.status != StudentCourseCompletion.Status.PENDING_TUTOR_APPROVAL:
+            return Response(
+                {
+                    "error": {
+                        "code": "already_reviewed",
+                        "message": f"Cannot review course completion in {completion.status} state.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        now_utc = timezone.now()
+        lock_err = validate_active_review_lock(completion, request.user, now_utc)
+        if lock_err is not None:
+            return lock_err
+
+        completion.status = decision
+        completion.reviewed_by = request.user
+        completion.reviewed_at = now_utc
+        completion.tutor_feedback = feedback
+        if decision == StudentCourseCompletion.Status.COMPLETED:
+            completion.approved_by = request.user
+            completion.approved_at = now_utc
+            # Approve any remaining pending topic approvals cleanly when the course itself is approved
+            pending_topics = list(
+                StudentTopicProgress.objects.select_for_update().filter(
+                    student=completion.student,
+                    assignment=completion.assignment,
+                    status=StudentTopicProgress.Status.PENDING_APPROVAL,
+                )
+            )
+            for p in pending_topics:
+                p.status = StudentTopicProgress.Status.COMPLETED
+                p.reviewed_by = request.user
+                p.reviewed_at = now_utc
+                p.locked_by = None
+                p.locked_at = None
+                p.lock_expires_at = None
+                p.save()
+                TopicReviewHistory.objects.create(
+                    progress=p,
+                    event_type=TopicReviewHistory.EventType.APPROVED,
+                    actor=request.user,
+                    notes=feedback or "Approved via overall course completion.",
+                )
+
+        completion.locked_by = None
+        completion.locked_at = None
+        completion.lock_expires_at = None
+        completion.save()
+
+        CourseCompletionHistory.objects.create(
+            completion=completion,
+            event_type=(
+                CourseCompletionHistory.EventType.APPROVED
+                if decision == StudentCourseCompletion.Status.COMPLETED
+                else CourseCompletionHistory.EventType.REJECTED
+            ),
+            actor=request.user,
+            notes=feedback,
+        )
+        log_audit(
+            action=(
+                "COURSE_COMPLETION_APPROVED"
+                if decision == StudentCourseCompletion.Status.COMPLETED
+                else "COURSE_COMPLETION_REJECTED"
+            ),
+            target_type="StudentCourseCompletion",
+            target_id=completion.id,
+            college_id=completion.assignment.batch.department.college_id,
+            batch_id=completion.assignment.batch_id,
+            before_data={"status": StudentCourseCompletion.Status.PENDING_TUTOR_APPROVAL},
+            after_data={"status": decision, "course_id": str(completion.assignment.course_id), "feedback": feedback},
+            request=request,
+        )
+        return Response(StudentCourseCompletionSerializer(completion).data)
 
 
 class StudentTopicCompleteRequestView(APIView):

@@ -3,7 +3,7 @@ import io
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.db.models.functions import TruncDate
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -26,6 +26,7 @@ from apps.imports.serializers import ImportJobSerializer
 from apps.organisations.models import Batch, College, CollegeAdminProfile, Department
 from apps.projects.models import ProjectAssignment
 from apps.students.models import StudentProfile
+from apps.students.services import build_student_full_profile_payload, extract_assigned_courses_for_student
 
 
 class SuperuserOverviewView(APIView):
@@ -302,7 +303,7 @@ class CollegeAdminStudentListView(generics.ListAPIView):
     permission_classes = [IsCollegeAdminRole]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ["batch", "batch__department", "user__is_active"]
-    search_fields = ["user__full_name", "registration_number", "user__email", "batch__name"]
+    search_fields = ["user__full_name", "registration_number", "user__email", "mobile_number", "batch__name"]
     ordering_fields = ["registration_number", "user__full_name"]
 
     def get_queryset(self):
@@ -310,6 +311,12 @@ class CollegeAdminStudentListView(generics.ListAPIView):
         return (
             StudentProfile.objects.filter(batch__department__college=college)
             .select_related("user", "batch__department")
+            .prefetch_related(
+                Prefetch(
+                    "batch__course_assignments",
+                    queryset=BatchCourseAssignment.objects.filter(is_active=True).select_related("course"),
+                )
+            )
             .annotate(
                 verified_coding=Count("coding_submissions", filter=Q(coding_submissions__status=CodingSubmission.Status.VERIFIED), distinct=True),
                 pending_coding=Count("coding_submissions", filter=Q(coding_submissions__status=CodingSubmission.Status.PENDING_REVIEW), distinct=True),
@@ -329,12 +336,16 @@ class CollegeAdminStudentListView(generics.ListAPIView):
                 "full_name": s.user.full_name,
                 "email": s.user.email,
                 "registration_number": s.registration_number,
+                "mobile_number": s.mobile_number,
                 "is_active": s.user.is_active,
+                "onboarding_status": s.user.onboarding_status,
+                "created_at": s.user.created_at,
                 "batch_id": str(s.batch_id),
                 "batch_name": s.batch.name,
                 "batch_code": s.batch.code,
                 "department_id": str(s.batch.department_id),
                 "department_name": s.batch.department.name,
+                "assigned_courses": extract_assigned_courses_for_student(s),
                 "verified_coding": s.verified_coding,
                 "pending_coding": s.pending_coding,
                 "approved_topics": s.approved_topics,
@@ -357,46 +368,7 @@ class CollegeAdminStudentDetailView(APIView):
             id=student_id,
             batch__department__college=college,
         )
-        now_utc = timezone.now()
-        today_local = get_batch_local_today(student.batch, now_utc)
-        today_coding = get_student_day_detail(student, today_local, now_utc=now_utc)
-        coding_stats = get_student_lifetime_coding_stats(student, now_utc=now_utc)
-
-        courses = build_student_courses_summary(student)
-
-        projects = [
-            {
-                "id": str(p.id),
-                "project_title": p.project.title,
-                "status": p.status,
-                "assigned_at": p.assigned_at,
-                "due_date": p.project.due_date,
-                "attempts": p.attempts_count,
-            }
-            for p in ProjectAssignment.objects.filter(student=student)
-            .select_related("project")
-            .annotate(attempts_count=Count("submissions", distinct=True))
-        ]
-
-        return Response(
-            {
-                "student": {
-                    "id": str(student.id),
-                    "full_name": student.user.full_name,
-                    "email": student.user.email,
-                    "registration_number": student.registration_number,
-                    "is_active": student.user.is_active,
-                    "batch_name": student.batch.name,
-                    "batch_code": student.batch.code,
-                    "department_name": student.batch.department.name,
-                    "college_name": student.batch.department.college.name,
-                },
-                "today_coding": today_coding,
-                "coding_stats": coding_stats,
-                "courses": courses,
-                "projects": projects,
-            }
-        )
+        return Response(build_student_full_profile_payload(student))
 
 
 class CollegeAdminCodingAnalyticsView(APIView):

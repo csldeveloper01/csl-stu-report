@@ -18,6 +18,7 @@ const STATUS_STYLES: Record<string, string> = {
 
   PENDING_REVIEW: 'bg-amber-50 text-amber-800 border-amber-200',
   PENDING_APPROVAL: 'bg-amber-50 text-amber-800 border-amber-200',
+  PENDING_TUTOR_APPROVAL: 'bg-amber-50 text-amber-800 border-amber-200',
   UNDER_REVIEW: 'bg-sky-50 text-sky-800 border-sky-200',
   SUBMITTED: 'bg-sky-50 text-sky-800 border-sky-200',
   RESUBMITTED: 'bg-sky-50 text-sky-800 border-sky-200',
@@ -25,6 +26,7 @@ const STATUS_STYLES: Record<string, string> = {
   IN_PROGRESS: 'bg-sky-50 text-sky-800 border-sky-200',
 
   CHANGES_REQUESTED: 'bg-orange-50 text-orange-800 border-orange-200',
+  REJECTED: 'bg-rose-50 text-rose-800 border-rose-200',
   MISSED: 'bg-rose-50 text-rose-800 border-rose-200',
   PARTIAL_MISSED: 'bg-rose-50 text-rose-800 border-rose-200',
   FAILED: 'bg-rose-50 text-rose-800 border-rose-200',
@@ -41,10 +43,22 @@ const STATUS_STYLES: Record<string, string> = {
   ASSIGNED: 'bg-slate-100 text-slate-700 border-slate-200',
 };
 
+const STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Pending Verification',
+  PENDING_REVIEW: 'Pending Verification',
+  VERIFIED: 'Verified',
+  REJECTED: 'Rejected',
+  CHANGES_REQUESTED: 'Rejected',
+  PENDING_APPROVAL: 'Pending Approval',
+  PENDING_TUTOR_APPROVAL: 'Awaiting Course Approval',
+  COMPLETED: 'Completed',
+  IN_PROGRESS: 'In Progress',
+};
+
 export function StatusBadge({ status, label }: { status: string; label?: string }) {
   const normalized = status.toUpperCase();
   const cls = STATUS_STYLES[normalized] || 'bg-slate-100 text-slate-700 border-slate-200';
-  const display = label || normalized.replace(/_/g, ' ');
+  const display = label || STATUS_LABELS[normalized] || normalized.replace(/_/g, ' ');
   return (
     <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${cls}`}>
       {display}

@@ -102,6 +102,7 @@ export interface StudentRecord {
   email: string;
   full_name: string;
   registration_number: string;
+  mobile_number?: string;
   batch: string;
   batch_name: string;
   batch_code: string;
@@ -109,6 +110,7 @@ export interface StudentRecord {
   department_name: string;
   college_id: string;
   college_name: string;
+  assigned_courses?: Array<{ assignment_id: string; course_id: string; title: string }>;
   is_active: boolean;
   onboarding_status: OnboardingStatus;
   must_change_password: boolean;
@@ -120,6 +122,64 @@ export interface StudentRecord {
   invitation_last_error?: string | null;
   invitation_sent_at?: string | null;
   created_at: string;
+}
+
+export interface StudentProfileDetailsPayload {
+  student: {
+    id: string;
+    user_id?: string;
+    full_name: string;
+    email: string;
+    registration_number: string;
+    mobile_number?: string;
+    is_active: boolean;
+    onboarding_status?: OnboardingStatus;
+    created_at?: string;
+    batch_id?: string;
+    batch_name: string;
+    batch_code: string;
+    department_name: string;
+    college_name: string;
+  };
+  coding_stats: {
+    lifetime_verified: number;
+    active_verified: number;
+    decayed_verified: number;
+    pending_review: number;
+    missed_days: number;
+  };
+  coding_platform_breakdown?: {
+    LEETCODE: { total: number; verified: number; pending: number; rejected: number };
+    HACKERRANK: { total: number; verified: number; pending: number; rejected: number };
+  };
+  recent_coding_submissions?: Array<{
+    id: string;
+    date: string;
+    platform: string;
+    slot_number: number;
+    problem_title?: string;
+    status: string;
+    effective_status?: string;
+    submission_url: string;
+    tutor_feedback?: string;
+  }>;
+  courses: Array<{
+    assignment_id: string;
+    course_id?: string;
+    title: string;
+    approved_topics: number;
+    total_topics: number;
+    pending_approvals?: number;
+    official_completion_percentage: number;
+    completion_status?: string;
+  }>;
+  projects: Array<{
+    id: string;
+    project_title: string;
+    status: string;
+    attempts?: number;
+    submissions?: Array<{ attempt_number: number }>;
+  }>;
 }
 
 export interface TutorRecord {

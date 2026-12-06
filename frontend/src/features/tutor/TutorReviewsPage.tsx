@@ -4,6 +4,7 @@ import { CheckCircle2, ExternalLink, Lock, MessageSquareWarning } from 'lucide-r
 import { api, extractApiError } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { CourseCompletionRequestsSection } from '../../components/tutor/CourseCompletionRequestsSection';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Textarea } from '../../components/ui/Input';
@@ -57,6 +58,7 @@ interface ReviewHubResponse {
       locked_by_name: string | null;
     }>;
   }>;
+  course_completions?: Array<{ id: string }>;
 }
 
 type ReviewTarget =
@@ -68,7 +70,7 @@ export function TutorReviewsPage() {
   const { user } = useAuth();
   const { notify } = useToast();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'coding' | 'topics' | 'projects'>('coding');
+  const [tab, setTab] = useState<'coding' | 'topics' | 'completions' | 'projects'>('coding');
   const [lockingId, setLockingId] = useState<string | null>(null);
   const [decisionTarget, setDecisionTarget] = useState<{ target: ReviewTarget; decision: string } | null>(null);
   const [feedback, setFeedback] = useState('');
@@ -158,6 +160,9 @@ export function TutorReviewsPage() {
         </Button>
         <Button size="sm" variant={tab === 'topics' ? 'primary' : 'outline'} onClick={() => setTab('topics')}>
           Course Topics ({data.topics.length})
+        </Button>
+        <Button size="sm" variant={tab === 'completions' ? 'primary' : 'outline'} onClick={() => setTab('completions')}>
+          Course Completions ({data.course_completions?.length ?? 0})
         </Button>
         <Button size="sm" variant={tab === 'projects' ? 'primary' : 'outline'} onClick={() => setTab('projects')}>
           Project Submissions ({data.projects.length})
@@ -271,6 +276,8 @@ export function TutorReviewsPage() {
           </div>
         )
       )}
+
+      {tab === 'completions' && <CourseCompletionRequestsSection />}
 
       {tab === 'projects' && (
         data.projects.length === 0 ? (

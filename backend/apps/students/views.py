@@ -18,10 +18,12 @@ from apps.accounts.utils import (
 from apps.audit.services import log_audit
 from apps.coding.models import CodingSubmission
 from apps.coding.services import get_batch_local_today, get_student_day_detail, get_student_lifetime_coding_stats
+from apps.courses.models import BatchCourseAssignment
 from apps.courses.views import build_student_courses_summary
 from apps.projects.models import ProjectAssignment
 from apps.students.models import StudentProfile
 from apps.students.serializers import ControlledBatchCorrectionSerializer, StudentAdminSerializer
+from apps.students.services import build_student_full_profile_payload
 
 
 class StudentManagementViewSet(viewsets.ModelViewSet):
@@ -31,17 +33,27 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
     serializer_class = StudentAdminSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ["batch", "batch__department", "batch__department__college", "user__is_active"]
-    search_fields = ["user__full_name", "user__email", "registration_number", "batch__code", "batch__name"]
+    search_fields = ["user__full_name", "user__email", "registration_number", "mobile_number", "batch__code", "batch__name"]
     ordering_fields = ["registration_number", "created_at", "user__full_name"]
 
     def get_queryset(self):
         return (
             StudentProfile.objects.select_related("user", "batch__department__college")
             .prefetch_related(
-                Prefetch("user__invitation_outbox_entries", queryset=InvitationOutbox.objects.order_by("-created_at"))
+                Prefetch("user__invitation_outbox_entries", queryset=InvitationOutbox.objects.order_by("-created_at")),
+                Prefetch(
+                    "batch__course_assignments",
+                    queryset=BatchCourseAssignment.objects.filter(is_active=True).select_related("course"),
+                ),
             )
             .order_by("-created_at")
         )
+
+    @action(detail=True, methods=["get"], url_path="profile-details")
+    def profile_details(self, request, pk=None):
+        """Return full Personal, Academic, Coding, Project, and Account details for a student."""
+        student = self.get_object()
+        return Response(build_student_full_profile_payload(student))
 
     @transaction.atomic
     def create(self, request, *args, **kwargs):

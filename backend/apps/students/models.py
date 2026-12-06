@@ -22,6 +22,7 @@ class StudentProfile(models.Model):
         related_name="students",
     )
     registration_number = models.CharField(max_length=64, unique=True, db_index=True)
+    mobile_number = models.CharField(max_length=24, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

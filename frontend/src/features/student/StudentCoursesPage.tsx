@@ -23,7 +23,14 @@ interface StudentCourseItem {
   approved_topics: number;
   pending_approvals: number;
   changes_requested: number;
+  not_started_topics?: number;
   official_completion_percentage: number;
+  completion_status: string;
+  completion_request_id?: string | null;
+  completion_submitted_at?: string | null;
+  completion_approved_at?: string | null;
+  completion_approved_by_name?: string | null;
+  completion_feedback?: string;
 }
 
 export function StudentCoursesPage() {
@@ -41,7 +48,7 @@ export function StudentCoursesPage() {
     <div className="space-y-6">
       <PageHeader
         title="My Courses"
-        description="Official course completion reflects only topics approved by your batch tutors."
+        description="Official course completion reflects only topics approved by your batch tutors and final course sign-off."
       />
       {courses.length === 0 ? (
         <EmptyState title="No courses assigned yet" description="Courses assigned to your batch will appear here." />
@@ -49,9 +56,12 @@ export function StudentCoursesPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {courses.map((c) => (
             <Card key={c.assignment_id} className="flex flex-col justify-between">
-              <CardHeader>
-                <CardTitle>{c.title}</CardTitle>
-                <CardDescription>Created by {c.created_by_name}</CardDescription>
+              <CardHeader className="flex flex-row items-start justify-between gap-2">
+                <div>
+                  <CardTitle>{c.title}</CardTitle>
+                  <CardDescription>Created by {c.created_by_name}</CardDescription>
+                </div>
+                <StatusBadge status={c.completion_status || 'IN_PROGRESS'} />
               </CardHeader>
               <CardContent className="space-y-4">
                 <p className="text-sm text-slate-600 line-clamp-2">{c.description}</p>
@@ -92,7 +102,27 @@ interface CourseDetailResponse {
     approved_topics: number;
     pending_approvals: number;
     changes_requested: number;
+    not_started_topics: number;
     official_completion_percentage: number;
+  };
+  completion_request: {
+    id: string | null;
+    status: string;
+    student_notes: string;
+    submitted_at: string | null;
+    reviewed_at: string | null;
+    reviewed_by_name: string | null;
+    approved_at: string | null;
+    approved_by_name: string | null;
+    tutor_feedback: string;
+    history: Array<{
+      id: string;
+      event_type: string;
+      actor_name: string;
+      actor_role: string;
+      notes: string;
+      created_at: string;
+    }>;
   };
   topics: Array<{
     id: string;
@@ -115,6 +145,8 @@ export function StudentCourseDetailPage() {
   const qc = useQueryClient();
   const [topicModal, setTopicModal] = useState<{ id: string; title: string } | null>(null);
   const [notes, setNotes] = useState('');
+  const [courseModalOpen, setCourseModalOpen] = useState(false);
+  const [courseNotes, setCourseNotes] = useState('');
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['student-course-detail', assignmentId],
@@ -137,9 +169,43 @@ export function StudentCourseDetailPage() {
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
+  const courseCompletionMutation = useMutation({
+    mutationFn: async () => {
+      return (await api.post(`/student/courses/${assignmentId}/request-completion/`, { student_notes: courseNotes })).data;
+    },
+    onSuccess: () => {
+      notify('Course completion request submitted for tutor approval.', 'success');
+      setCourseModalOpen(false);
+      setCourseNotes('');
+      qc.invalidateQueries({ queryKey: ['student-course-detail', assignmentId] });
+      qc.invalidateQueries({ queryKey: ['student-courses'] });
+      qc.invalidateQueries({ queryKey: ['student-dashboard'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
   if (isLoading) return <LoadingState message="Loading course curriculum..." />;
   if (isError) return <ErrorState message={extractApiError(error)} onRetry={refetch} />;
   if (!data) return null;
+
+  const comp = data.completion_request || {
+    id: null,
+    status: 'IN_PROGRESS',
+    student_notes: '',
+    submitted_at: null,
+    reviewed_at: null,
+    reviewed_by_name: null,
+    approved_at: null,
+    approved_by_name: null,
+    tutor_feedback: '',
+    history: [],
+  };
+  const allTopicsDoneOrPending =
+    data.stats.total_topics > 0 &&
+    data.stats.not_started_topics === 0 &&
+    data.stats.changes_requested === 0;
+  const canSubmitCourseCompletion =
+    allTopicsDoneOrPending && (comp.status === 'IN_PROGRESS' || comp.status === 'CHANGES_REQUESTED');
 
   return (
     <div className="space-y-6">
@@ -151,8 +217,11 @@ export function StudentCourseDetailPage() {
           title={data.title}
           description={data.description}
           actions={
-            <div className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-900 tabular-nums">
-              Official Completion: {data.stats.official_completion_percentage}% ({data.stats.approved_topics}/{data.stats.total_topics})
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge status={comp.status} />
+              <div className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-900 tabular-nums">
+                Official Completion: {data.stats.official_completion_percentage}% ({data.stats.approved_topics}/{data.stats.total_topics})
+              </div>
             </div>
           }
         />
@@ -164,6 +233,48 @@ export function StudentCourseDetailPage() {
           <p className="text-sm text-slate-700 mt-1 whitespace-pre-wrap">{data.learning_objectives}</p>
         </Card>
       )}
+
+      <Card>
+        <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-base">Course Completion Verification</CardTitle>
+            <CardDescription>
+              Courses require explicit tutor approval after all required topics are completed.
+            </CardDescription>
+          </div>
+          {canSubmitCourseCompletion && (
+            <Button onClick={() => setCourseModalOpen(true)} icon={<CheckCircle2 className="h-4 w-4" />}>
+              {comp.status === 'CHANGES_REQUESTED' ? 'Resubmit Course Completion' : 'Submit Course Completion Request'}
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          {comp.status === 'COMPLETED' ? (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs">
+              Approved by <strong>{comp.approved_by_name || 'Tutor'}</strong>
+              {comp.approved_at ? ` on ${new Date(comp.approved_at).toLocaleString()}` : ''}.
+              {comp.tutor_feedback ? ` Notes: ${comp.tutor_feedback}` : ''}
+            </div>
+          ) : comp.status === 'PENDING_TUTOR_APPROVAL' ? (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+              Course completion request submitted
+              {comp.submitted_at ? ` on ${new Date(comp.submitted_at).toLocaleString()}` : ''}. Awaiting tutor approval.
+            </div>
+          ) : comp.status === 'CHANGES_REQUESTED' ? (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs">
+              <strong>Returned by {comp.reviewed_by_name || 'Tutor'}:</strong> {comp.tutor_feedback || 'Please review topic requirements and resubmit.'}
+            </div>
+          ) : !allTopicsDoneOrPending ? (
+            <p className="text-xs text-slate-500">
+              Submit all required course topics ({data.stats.total_topics - data.stats.not_started_topics - data.stats.changes_requested}/{data.stats.total_topics} submitted/approved) to unlock final course completion request.
+            </p>
+          ) : (
+            <p className="text-xs text-slate-600">
+              All required topics are completed or submitted. You can now submit this course for final tutor approval.
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
       <div className="space-y-4">
         {data.topics.map((t, idx) => {
@@ -239,6 +350,33 @@ export function StudentCourseDetailPage() {
           <div className="flex justify-end gap-2">
             <Button variant="outline" type="button" onClick={() => setTopicModal(null)}>Cancel</Button>
             <Button type="submit" loading={completeMutation.isPending}>Submit for Tutor Approval</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={courseModalOpen}
+        onClose={() => setCourseModalOpen(false)}
+        title={`Submit Course Completion — ${data.title}`}
+        description="Your batch tutor will verify all topics and approve official course completion."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            courseCompletionMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <Textarea
+            label="Completion Summary (optional)"
+            rows={3}
+            placeholder="Share a summary of your overall course completion..."
+            value={courseNotes}
+            onChange={(e) => setCourseNotes(e.target.value)}
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" type="button" onClick={() => setCourseModalOpen(false)}>Cancel</Button>
+            <Button type="submit" loading={courseCompletionMutation.isPending}>Submit Course Request</Button>
           </div>
         </form>
       </Modal>

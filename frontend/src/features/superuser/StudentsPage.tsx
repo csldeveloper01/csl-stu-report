@@ -4,10 +4,10 @@ import { Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowRightLeft, FileSpreadsheet, KeyRound, Pencil, Plus, Power } from 'lucide-react';
+import { ArrowRightLeft, Eye, FileSpreadsheet, KeyRound, Pencil, Plus, Power } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
-import type { Batch, PaginatedResponse, StudentRecord } from '../../types';
+import type { Batch, PaginatedResponse, StudentProfileDetailsPayload, StudentRecord } from '../../types';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Input, Select, Textarea } from '../../components/ui/Input';
@@ -15,6 +15,7 @@ import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { AccountLifecycleBadge } from '../../components/ui/Badge';
 import { PasswordCreationFields, SetPasswordModal } from '../../components/ui/PasswordFields';
+import { StudentDetailsView } from '../../components/shared/StudentDetailsView';
 import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
@@ -23,6 +24,7 @@ const studentCreateSchema = z
     full_name: z.string().min(2, 'Student name is required.'),
     email: z.string().email('Valid email is required.'),
     registration_number: z.string().min(2, 'Registration number is required.'),
+    mobile_number: z.string().optional(),
     batch: z.string().min(1, 'Select a permanent batch.'),
     password: z.string().min(8, 'Password must be at least 8 characters.'),
     confirm_password: z.string().min(8, 'Please confirm the password.'),
@@ -36,6 +38,7 @@ const studentEditSchema = z.object({
   full_name: z.string().min(2, 'Student name is required.'),
   email: z.string().email('Valid email is required.'),
   registration_number: z.string().min(2, 'Registration number is required.'),
+  mobile_number: z.string().optional(),
 });
 
 const batchCorrectionSchema = z.object({
@@ -54,8 +57,16 @@ export function StudentsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [showCreatePwd, setShowCreatePwd] = useState(false);
   const [pwdTarget, setPwdTarget] = useState<StudentRecord | null>(null);
+  const [detailTarget, setDetailTarget] = useState<StudentRecord | null>(null);
   const [editing, setEditing] = useState<StudentRecord | null>(null);
   const [correcting, setCorrecting] = useState<StudentRecord | null>(null);
+
+  const studentDetailQuery = useQuery({
+    queryKey: ['admin-student-details', detailTarget?.id],
+    enabled: Boolean(detailTarget),
+    queryFn: async () =>
+      (await api.get<StudentProfileDetailsPayload>(`/admin/students/${detailTarget!.id}/profile-details/`)).data,
+  });
 
   const batchesQuery = useQuery({
     queryKey: ['batches-all'],
@@ -141,7 +152,7 @@ export function StudentsPage() {
             <Button
               onClick={() => {
                 setShowCreatePwd(false);
-                createForm.reset({ full_name: '', email: '', registration_number: '', batch: batchFilter || '', password: '', confirm_password: '' });
+                createForm.reset({ full_name: '', email: '', registration_number: '', mobile_number: '', batch: batchFilter || '', password: '', confirm_password: '' });
                 setCreateOpen(true);
               }}
               icon={<Plus className="h-4 w-4" />}
@@ -195,18 +206,26 @@ export function StudentsPage() {
                       <p className="text-xs text-slate-500">
                         <span className="font-mono font-medium text-slate-700">{r.registration_number}</span> · {r.email}
                       </p>
+                      <p className="text-xs font-mono text-slate-600 mt-0.5">
+                        {r.mobile_number ? `Mob: ${r.mobile_number}` : <span className="text-slate-400 font-sans">No mobile number</span>}
+                      </p>
                     </div>
                   ),
                 },
                 {
                   key: 'org',
-                  header: 'Batch Allocation',
+                  header: 'Batch & Courses',
                   render: (r) => (
                     <div>
                       <p className="text-sm font-medium text-slate-800">{r.batch_name}</p>
                       <p className="text-xs text-slate-500">
                         {r.college_name} · {r.department_name}
                       </p>
+                      {r.assigned_courses && r.assigned_courses.length > 0 && (
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          Courses: {r.assigned_courses.map((c) => c.title).join(', ')}
+                        </p>
+                      )}
                     </div>
                   ),
                 },
@@ -226,9 +245,22 @@ export function StudentsPage() {
                         <Button
                           size="sm"
                           variant="outline"
+                          onClick={() => setDetailTarget(r)}
+                          icon={<Eye className="h-3.5 w-3.5" />}
+                        >
+                          View Details
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
                           onClick={() => {
                             setEditing(r);
-                            editForm.reset({ full_name: r.full_name, email: r.email, registration_number: r.registration_number });
+                            editForm.reset({
+                              full_name: r.full_name,
+                              email: r.email,
+                              registration_number: r.registration_number,
+                              mobile_number: r.mobile_number || '',
+                            });
                           }}
                           icon={<Pencil className="h-3.5 w-3.5" />}
                         >
@@ -268,6 +300,7 @@ export function StudentsPage() {
         <form onSubmit={createForm.handleSubmit(onCreate)} className="space-y-4">
           <Input label="Full Name" error={createForm.formState.errors.full_name?.message} {...createForm.register('full_name')} />
           <Input label="Registration Number" error={createForm.formState.errors.registration_number?.message} {...createForm.register('registration_number')} />
+          <Input label="Mobile Number" placeholder="e.g. 9876543210" error={createForm.formState.errors.mobile_number?.message} {...createForm.register('mobile_number')} />
           <Input label="Email Address" type="email" error={createForm.formState.errors.email?.message} {...createForm.register('email')} />
           <Select label="Permanent Batch" placeholder="Select Batch" options={batchOptions} error={createForm.formState.errors.batch?.message} {...createForm.register('batch')} />
 
@@ -296,6 +329,7 @@ export function StudentsPage() {
         <form onSubmit={editForm.handleSubmit(onEdit)} className="space-y-4">
           <Input label="Full Name" error={editForm.formState.errors.full_name?.message} {...editForm.register('full_name')} />
           <Input label="Registration Number" error={editForm.formState.errors.registration_number?.message} {...editForm.register('registration_number')} />
+          <Input label="Mobile Number" placeholder="e.g. 9876543210" error={editForm.formState.errors.mobile_number?.message} {...editForm.register('mobile_number')} />
           <Input label="Email Address" type="email" error={editForm.formState.errors.email?.message} {...editForm.register('email')} />
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" type="button" onClick={() => setEditing(null)}>Cancel</Button>
@@ -351,6 +385,22 @@ export function StudentsPage() {
         endpoint={pwdTarget ? `/admin/students/${pwdTarget.id}/reset-password/` : ''}
         onSuccess={() => qc.invalidateQueries({ queryKey: ['admin-students'] })}
       />
+
+      <Modal
+        open={Boolean(detailTarget)}
+        onClose={() => setDetailTarget(null)}
+        title={detailTarget ? `Student Details — ${detailTarget.full_name}` : 'Student Details'}
+        description={detailTarget ? `${detailTarget.registration_number} · ${detailTarget.batch_name}` : undefined}
+        maxWidth="max-w-4xl"
+      >
+        {studentDetailQuery.isLoading ? (
+          <LoadingState message="Loading complete student profile..." />
+        ) : studentDetailQuery.isError ? (
+          <ErrorState message={extractApiError(studentDetailQuery.error)} onRetry={studentDetailQuery.refetch} />
+        ) : studentDetailQuery.data ? (
+          <StudentDetailsView data={studentDetailQuery.data} />
+        ) : null}
+      </Modal>
     </div>
   );
 }
