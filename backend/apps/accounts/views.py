@@ -15,6 +15,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from apps.accounts.email_diagnostics import diagnose_email_configuration
 from apps.accounts.models import InvitationOutbox, PasswordSetupToken, User
 from apps.accounts.permissions import IsSuperuserRole
+from apps.accounts.rls import clear_rls_context, rls_context, set_rls_context_for_user
 from apps.accounts.serializers import (
     AdminSetPasswordSerializer,
     ChangePasswordSerializer,
@@ -60,15 +61,18 @@ class LoginView(APIView):
     throttle_scope = "auth_login"
 
     def post(self, request):
-        serializer = LoginSerializer(data=request.data, context={"request": request})
-        serializer.is_valid(raise_exception=True)
-        user = serializer.validated_data["user"]
-        user.last_login = timezone.now()
-        user.save(update_fields=["last_login"])
+        with rls_context(role="AUTH_LOOKUP"):
+            serializer = LoginSerializer(data=request.data, context={"request": request})
+            serializer.is_valid(raise_exception=True)
+            user = serializer.validated_data["user"]
+            user.last_login = timezone.now()
+            user.save(update_fields=["last_login"])
 
-        refresh = RefreshToken.for_user(user)
-        access = str(refresh.access_token)
+            refresh = RefreshToken.for_user(user)
+            access = str(refresh.access_token)
+            user_payload = UserContextSerializer(user).data
 
+        set_rls_context_for_user(user)
         log_audit(
             actor=user,
             action="USER_LOGIN",
@@ -80,7 +84,7 @@ class LoginView(APIView):
         response = Response(
             {
                 "access": access,
-                "user": UserContextSerializer(user).data,
+                "user": user_payload,
             },
             status=status.HTTP_200_OK,
         )
@@ -100,19 +104,22 @@ class RefreshTokenView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        try:
-            old_refresh = RefreshToken(raw_refresh)
-            user_id = old_refresh.get("user_id")
-            user = User.objects.get(
-                id=user_id, is_active=True, onboarding_status=User.OnboardingStatus.ACTIVE
-            )
-        except (TokenError, User.DoesNotExist):
-            resp = Response(
-                {"error": {"code": "invalid_refresh_token", "message": "Session expired. Please log in again.", "details": None}},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
-            _clear_refresh_cookie(resp)
-            return resp
+        with rls_context(role="AUTH_LOOKUP"):
+            try:
+                old_refresh = RefreshToken(raw_refresh)
+                user_id = old_refresh.get("user_id")
+                user = User.objects.get(
+                    id=user_id, is_active=True, onboarding_status=User.OnboardingStatus.ACTIVE
+                )
+            except (TokenError, User.DoesNotExist):
+                resp = Response(
+                    {"error": {"code": "invalid_refresh_token", "message": "Session expired. Please log in again.", "details": None}},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+                _clear_refresh_cookie(resp)
+                return resp
+
+            user_payload = UserContextSerializer(user).data
 
         if settings.SIMPLE_JWT.get("ROTATE_REFRESH_TOKENS", True):
             if settings.SIMPLE_JWT.get("BLACKLIST_AFTER_ROTATION", True):
@@ -123,14 +130,14 @@ class RefreshTokenView(APIView):
             new_refresh = RefreshToken.for_user(user)
             access = str(new_refresh.access_token)
             response = Response(
-                {"access": access, "user": UserContextSerializer(user).data},
+                {"access": access, "user": user_payload},
                 status=status.HTTP_200_OK,
             )
             _set_refresh_cookie(response, str(new_refresh))
             return response
 
         return Response(
-            {"access": str(old_refresh.access_token), "user": UserContextSerializer(user).data},
+            {"access": str(old_refresh.access_token), "user": user_payload},
             status=status.HTTP_200_OK,
         )
 
@@ -155,6 +162,7 @@ class LogoutView(APIView):
                 request=request,
             )
         response = Response({"detail": "Logged out successfully."}, status=status.HTTP_200_OK)
+        clear_rls_context()
         _clear_refresh_cookie(response)
         return response
 
@@ -163,12 +171,12 @@ class MeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not request.user.is_active:
+        if not request.user.is_active or request.user.onboarding_status != User.OnboardingStatus.ACTIVE:
             return Response({"detail": "Account inactive."}, status=status.HTTP_403_FORBIDDEN)
         return Response(UserContextSerializer(request.user).data)
 
     def patch(self, request):
-        if not request.user.is_active:
+        if not request.user.is_active or request.user.onboarding_status != User.OnboardingStatus.ACTIVE:
             return Response({"detail": "Account inactive."}, status=status.HTTP_403_FORBIDDEN)
         serializer = UserContextSerializer(request.user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -180,7 +188,7 @@ class ChangePasswordView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        if not request.user.is_active:
+        if not request.user.is_active or request.user.onboarding_status != User.OnboardingStatus.ACTIVE:
             return Response({"detail": "Account inactive."}, status=status.HTTP_403_FORBIDDEN)
         serializer = ChangePasswordSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
@@ -191,6 +199,7 @@ class ChangePasswordView(APIView):
             user.must_change_password = False
             user.save(update_fields=["password", "must_change_password", "updated_at"])
             blacklist_user_refresh_tokens(user)
+            new_refresh = RefreshToken.for_user(user)
             log_audit(
                 actor=user,
                 action="USER_PASSWORD_CHANGED",
@@ -199,7 +208,16 @@ class ChangePasswordView(APIView):
                 request=request,
             )
 
-        return Response({"detail": "Password changed successfully."}, status=status.HTTP_200_OK)
+        response = Response(
+            {
+                "detail": "Password changed successfully.",
+                "access": str(new_refresh.access_token),
+                "user": UserContextSerializer(user).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+        _set_refresh_cookie(response, str(new_refresh))
+        return response
 
 
 class PasswordSetupConfirmView(APIView):

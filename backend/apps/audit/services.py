@@ -3,7 +3,19 @@ from typing import Any
 
 from apps.audit.models import AuditLog
 
-SENSITIVE_KEYS = {"password", "new_password", "current_password", "token", "refresh", "access", "secret"}
+SENSITIVE_KEYS = {
+    "password",
+    "new_password",
+    "confirm_password",
+    "current_password",
+    "initial_password",
+    "generated_initial_password",
+    "token",
+    "refresh",
+    "access",
+    "secret",
+    "api_key",
+}
 
 
 def _sanitize(data: Any) -> Any:
@@ -50,8 +62,8 @@ def log_audit(
 
     return AuditLog.objects.create(
         actor=actor if (actor and getattr(actor, "is_authenticated", False)) else None,
-        actor_email=getattr(actor, "email", "") if actor else "",
-        actor_role=getattr(actor, "role", "") if actor else "",
+        actor_email=(getattr(actor, "email", None) or "") if actor else "",
+        actor_role=(getattr(actor, "role", None) or "") if actor else "",
         action=action,
         target_type=target_type,
         target_id=str(target_id),

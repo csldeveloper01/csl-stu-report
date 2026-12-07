@@ -37,4 +37,35 @@
 ## 4. Known Scope & Environment Notes
 - **Cross-origin Refresh Cookie**: Because access tokens stay in memory and refresh tokens use `HttpOnly` cookies, browsers require HTTPS (`JWT_COOKIE_SECURE=True`, `JWT_COOKIE_SAMESITE=None`) when Vercel and Render sit on separate domains, or a custom domain proxy on Vercel (`/api/*` -> Render).
 - **Email Delivery**: Local development defaults to Django's console email backend. For convenience in offline/dev setups, the Superuser account creation and password reset endpoints also return the one-time setup link (never a plaintext password).
-- **Local Verification Note**: In the current development environment without PostgreSQL credentials in env, automated tests ran against SQLite (`USE_SQLITE_DEV=True` / Django test runner). Run `python manage.py migrate` and `python manage.py test tests` with `DATABASE_URL` pointing to PostgreSQL before production go-live.
+- **Local Verification Note**: In the current development environment without PostgreSQL credentials or local `psql` access, automated tests ran against SQLite (`USE_SQLITE_DEV=True`). Run `python manage.py migrate` against PostgreSQL before production go-live so `accounts.0004` (`chk_staff_requires_email`) and `accounts.0005_postgresql_rls` (`ENABLE ROW LEVEL SECURITY` / `FORCE ROW LEVEL SECURITY`) are active on your PostgreSQL database.
+
+---
+
+## PostgreSQL Row-Level Security (RLS) & Non-Owner App Role Setup
+
+Migration `backend/apps/accounts/migrations/0005_postgresql_rls.py` automatically creates and enables PostgreSQL RLS policies (`ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`) on:
+- `students_studentprofile`
+- `coding_codingsubmission`, `coding_dailycodingprogress`
+- `courses_batchcourseassignment`, `courses_studenttopicprogress`, `courses_studentcoursecompletion`, `courses_batchtopiccompletion`
+- `projects_projectbatchassignment`, `projects_projectassignment`, `projects_projectsubmission`
+
+On every HTTP request, `RLSContextMiddleware` clears all `app.current_*` session settings before and after the request (`clear_rls_context()`), and `ActiveUserJWTAuthentication` / `LoginView` / `RefreshTokenView` bind trusted DB-derived settings (`app.current_user_id`, `app.current_role`, `app.current_college_id`, `app.current_batch_id`, `app.current_student_id`) using parameterized `set_config(..., %s, false)`.
+
+### Recommended Non-Superuser Production Database Role
+
+While `FORCE ROW LEVEL SECURITY` restricts table owners as well as normal roles, PostgreSQL `SUPERUSER` and `BYPASSRLS` roles always bypass RLS. For defense-in-depth in production (when the hosting provider permits creating dedicated roles):
+
+```sql
+-- Run as DB admin during initial provisioning:
+CREATE ROLE csl_app_user WITH LOGIN PASSWORD '<STRONG_GENERATED_PASSWORD>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+GRANT CONNECT ON DATABASE <db_name> TO csl_app_user;
+GRANT USAGE ON SCHEMA public TO csl_app_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO csl_app_user;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO csl_app_user;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO csl_app_user;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO csl_app_user;
+```
+
+- Use the schema owner / migration role exclusively for `python manage.py migrate`, and set `DATABASE_URL` in the running web service to `csl_app_user`.
+- If a managed serverless PostgreSQL provider (e.g., Neon default project role) uses transaction/connection pooling with owner privileges or restricts `CREATE ROLE` permissions, `FORCE ROW LEVEL SECURITY` still enforces policies against the owner role unless `BYPASSRLS` / `SUPERUSER` is set on that role, and `RLSContextMiddleware` explicitly resets all `app.current_*` GUCs on every request enter and exit.
+- Background CLI / management commands executed outside HTTP requests should explicitly enter `with rls_context(role="SYSTEM"):` if they query RLS-protected tables directly on PostgreSQL.

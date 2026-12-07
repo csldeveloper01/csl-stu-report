@@ -1,6 +1,5 @@
+import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
 import { Link, useNavigate } from 'react-router-dom';
 import { extractApiError } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
@@ -10,12 +9,13 @@ import { Input } from '../../components/ui/Input';
 import { Card, CardContent } from '../../components/ui/Card';
 import type { UserRole } from '../../types';
 
-const loginSchema = z.object({
-  email: z.string().email('Enter a valid email address.'),
-  password: z.string().min(1, 'Password is required.'),
-});
+interface LoginFormValues {
+  registration_number: string;
+  email: string;
+  password: string;
+}
 
-type LoginForm = z.infer<typeof loginSchema>;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function getHomePathForRole(role: UserRole): string {
   switch (role) {
@@ -34,17 +34,51 @@ export function LoginPage() {
   const { login } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
+  const [loginType, setLoginType] = useState<'STUDENT' | 'STAFF'>('STUDENT');
 
   const {
     register,
     handleSubmit,
     setError,
+    clearErrors,
     formState: { errors, isSubmitting },
-  } = useForm<LoginForm>({ resolver: zodResolver(loginSchema) });
+  } = useForm<LoginFormValues>({
+    defaultValues: { registration_number: '', email: '', password: '' },
+  });
 
-  const onSubmit = async (values: LoginForm) => {
+  const onSubmit = async (values: LoginFormValues) => {
+    clearErrors();
+    if (loginType === 'STUDENT') {
+      const reg = (values.registration_number || '').trim().toUpperCase();
+      if (!reg) {
+        setError('registration_number', { message: 'Enter your registration number.' });
+        return;
+      }
+    } else {
+      const email = (values.email || '').trim();
+      if (!EMAIL_RE.test(email)) {
+        setError('email', { message: 'Enter a valid email address.' });
+        return;
+      }
+    }
+    if (!values.password) {
+      setError('password', { message: 'Password is required.' });
+      return;
+    }
+
     try {
-      const loggedInUser = await login(values.email, values.password);
+      const loggedInUser =
+        loginType === 'STUDENT'
+          ? await login({
+              login_type: 'STUDENT',
+              registration_number: values.registration_number.trim().toUpperCase(),
+              password: values.password,
+            })
+          : await login({
+              login_type: 'STAFF',
+              email: values.email.trim(),
+              password: values.password,
+            });
       if (loggedInUser.must_change_password) {
         navigate('/change-password-required', { replace: true });
       } else {
@@ -68,12 +102,51 @@ export function LoginPage() {
           />
           <div>
             <h1 className="text-xl font-bold text-slate-900 tracking-tight">Academic Progress &amp; Tutor Portal</h1>
-            <p className="text-sm text-slate-500 mt-1">Sign in with your institutional CSL account</p>
+            <p className="text-sm text-slate-500 mt-1">
+              {loginType === 'STUDENT'
+                ? 'Students sign in using Registration Number and Password'
+                : 'Tutors & Administrators sign in with Institutional Email'}
+            </p>
           </div>
         </div>
 
         <Card className="shadow-sm">
-          <CardContent className="p-6">
+          <CardContent className="p-6 space-y-4">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100" role="tablist" aria-label="Sign in account type">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={loginType === 'STUDENT'}
+                onClick={() => {
+                  setLoginType('STUDENT');
+                  clearErrors();
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  loginType === 'STUDENT'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Student
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={loginType === 'STAFF'}
+                onClick={() => {
+                  setLoginType('STAFF');
+                  clearErrors();
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  loginType === 'STAFF'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Staff &amp; Admin
+              </button>
+            </div>
+
             <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
               {errors.root?.message && (
                 <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
@@ -81,14 +154,25 @@ export function LoginPage() {
                 </div>
               )}
 
-              <Input
-                label="Email Address"
-                type="email"
-                autoComplete="email"
-                placeholder="name@college.edu"
-                error={errors.email?.message}
-                {...register('email')}
-              />
+              {loginType === 'STUDENT' ? (
+                <Input
+                  label="Registration Number"
+                  type="text"
+                  autoComplete="username"
+                  placeholder="e.g. 26CS1048"
+                  error={errors.registration_number?.message}
+                  {...register('registration_number')}
+                />
+              ) : (
+                <Input
+                  label="Email Address"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="name@college.edu"
+                  error={errors.email?.message}
+                  {...register('email')}
+                />
+              )}
 
               <Input
                 label="Password"

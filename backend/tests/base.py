@@ -52,9 +52,25 @@ class BasePlatformTestMixin:
             user=self.student2_user, batch=self.batch2, registration_number="BETA26001"
         )
 
-    def auth_client(self, email: str, password: str = "StrongPassword!123") -> APIClient:
+    def auth_client(self, identifier: str, password: str = "StrongPassword!123") -> APIClient:
         client = APIClient()
-        resp = client.post("/api/auth/login/", {"email": email, "password": password}, format="json")
-        assert resp.status_code == 200, f"Login failed for {email}: {resp.data}"
+        normalized = (identifier or "").strip()
+        student_profile = StudentProfile.objects.select_related("user").filter(
+            registration_number__iexact=normalized
+        ).first()
+        if student_profile is None and "@" in normalized:
+            student_profile = StudentProfile.objects.select_related("user").filter(
+                user__email__iexact=normalized, user__role=User.Role.STUDENT
+            ).first()
+        if student_profile is not None:
+            payload = {
+                "login_type": "STUDENT",
+                "registration_number": student_profile.registration_number,
+                "password": password,
+            }
+        else:
+            payload = {"login_type": "STAFF", "email": normalized, "password": password}
+        resp = client.post("/api/auth/login/", payload, format="json")
+        assert resp.status_code == 200, f"Login failed for {identifier}: {resp.data}"
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {resp.data['access']}")
         return client

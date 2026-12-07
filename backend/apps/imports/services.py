@@ -9,6 +9,11 @@ from django.core.validators import validate_email
 from rest_framework.exceptions import ValidationError
 
 from apps.accounts.models import User
+from apps.students.credentials import (
+    generate_student_initial_password,
+    normalize_registration_number,
+    validate_student_credential_inputs,
+)
 from apps.students.models import StudentProfile
 
 SUPPORTED_ENCODINGS = ["utf-8-sig", "utf-16", "utf-8", "cp1252", "iso-8859-1"]
@@ -133,13 +138,15 @@ def guess_column_mapping(headers: list[str]) -> dict:
     return mapping
 
 
-def extract_mobile_digits(raw_mobile) -> tuple[str | None, str | None]:
-    """Validate mobile number string and return normalized digits preserving leading zeros."""
+def extract_mobile_digits(raw_mobile, *, required: bool = False) -> tuple[str | None, str | None]:
+    """Validate optional/required mobile number string and return normalized digits preserving leading zeros."""
     mobile_str = _stringify_cell(raw_mobile)
     if mobile_str.startswith("'"):
         mobile_str = mobile_str[1:].strip()
     if not mobile_str:
-        return None, "Mobile number is required."
+        if required:
+            return None, "Mobile number is required."
+        return "", None
     if not re.fullmatch(r"[\d\s\-\+\(\)]+", mobile_str):
         return None, "Mobile number contains invalid characters."
     digits = "".join(ch for ch in mobile_str if ch.isdigit())
@@ -148,36 +155,30 @@ def extract_mobile_digits(raw_mobile) -> tuple[str | None, str | None]:
     return digits, None
 
 
-def generate_student_import_password(registration_number: str, mobile_number) -> str:
-    """Generate initial student password: last 4 chars of RegNo + '-' + last 4 digits of Mobile."""
-    reg_clean = _stringify_cell(registration_number).replace(" ", "").upper()
-    if len(reg_clean) < 4:
-        raise ValueError("Registration number must contain at least 4 characters.")
-    digits, err = extract_mobile_digits(mobile_number)
-    if err or not digits or len(digits) < 4:
-        raise ValueError(err or "Mobile number is invalid.")
-    return f"{reg_clean[-4:]}-{digits[-4:]}"
+def generate_student_import_password(registration_number: str, full_name: str) -> str:
+    """Generate initial student password: Last 4 chars of RegNo + '-' + First 3 letters of Full Name."""
+    return generate_student_initial_password(registration_number, full_name)
 
 
 def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
-    """Validate mapped rows for required fields, formats, in-file duplicates, and existing DB records."""
+    """Validate mapped rows for required fields (full_name, registration_number) and optional email/mobile."""
     name_col = column_mapping.get("full_name", "")
     reg_col = column_mapping.get("registration_number", "")
     email_col = column_mapping.get("email", "")
     mobile_col = column_mapping.get("mobile_number", "")
 
-    if not name_col or not reg_col or not email_col or not mobile_col:
+    if not name_col or not reg_col:
         raise ValidationError(
-            "Column mapping must specify full_name, registration_number, email, and mobile_number."
+            "Column mapping must specify full_name and registration_number (email and mobile_number are optional)."
         )
 
     candidate_emails = {
         _stringify_cell(raw.get(email_col, "")).lower()
         for raw in rows
-        if _stringify_cell(raw.get(email_col, ""))
+        if email_col and _stringify_cell(raw.get(email_col, ""))
     }
     candidate_regs = {
-        _stringify_cell(raw.get(reg_col, "")).upper()
+        normalize_registration_number(_stringify_cell(raw.get(reg_col, "")))
         for raw in rows
         if _stringify_cell(raw.get(reg_col, ""))
     }
@@ -197,9 +198,9 @@ def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
     validated = []
     for idx, raw in enumerate(rows, start=2):  # Row 1 is header
         full_name = _stringify_cell(raw.get(name_col, ""))
-        reg_no = _stringify_cell(raw.get(reg_col, "")).upper()
-        email = _stringify_cell(raw.get(email_col, "")).lower()
-        mobile_raw = _stringify_cell(raw.get(mobile_col, ""))
+        reg_no = normalize_registration_number(_stringify_cell(raw.get(reg_col, "")))
+        email = _stringify_cell(raw.get(email_col, "")).lower() if email_col else ""
+        mobile_raw = _stringify_cell(raw.get(mobile_col, "")) if mobile_col else ""
 
         errors = []
         status = "VALID"
@@ -208,29 +209,38 @@ def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
             errors.append("Full name is required.")
         if not reg_no:
             errors.append("Registration number is required.")
-        elif len(reg_no.replace(" ", "")) < 4:
-            errors.append("Registration number must contain at least 4 characters.")
-        if not email:
-            errors.append("Email is required.")
-        else:
+        if full_name and reg_no:
+            try:
+                validate_student_credential_inputs(reg_no, full_name)
+            except ValueError as exc:
+                errors.append(str(exc))
+        elif reg_no:
+            try:
+                validate_student_credential_inputs(reg_no, "AAA")
+            except ValueError as exc:
+                errors.append(str(exc))
+
+        if email:
             try:
                 validate_email(email)
             except DjangoValidationError:
                 errors.append("Invalid email address format.")
 
-        _, mobile_err = extract_mobile_digits(mobile_raw)
-        if mobile_err:
-            errors.append(mobile_err)
+        if mobile_raw:
+            _, mobile_err = extract_mobile_digits(mobile_raw, required=False)
+            if mobile_err:
+                errors.append(mobile_err)
 
         if errors:
             status = "INVALID"
         else:
-            if email in existing_emails:
-                errors.append("An account with this email already exists in the system.")
-                status = "DUPLICATE"
-            elif email in seen_emails:
-                errors.append("Duplicate email within the uploaded file.")
-                status = "DUPLICATE"
+            if email:
+                if email in existing_emails:
+                    errors.append("An account with this email already exists in the system.")
+                    status = "DUPLICATE"
+                elif email in seen_emails:
+                    errors.append("Duplicate email within the uploaded file.")
+                    status = "DUPLICATE"
 
             if reg_no in existing_regs:
                 errors.append("A student with this registration number already exists in the system.")

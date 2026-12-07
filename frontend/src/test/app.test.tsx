@@ -27,6 +27,7 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     render(<App />);
 
     await waitFor(() => expect(screen.getByRole('button', { name: /sign in/i })).toBeInTheDocument());
+    await user.click(screen.getByRole('tab', { name: /staff & admin/i }));
     await user.type(screen.getByLabelText(/email address/i), 'invalid-email');
     await user.click(screen.getByRole('button', { name: /sign in/i }));
 
@@ -111,10 +112,16 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     });
 
     render(<App />);
-    await waitFor(() => expect(screen.getByLabelText(/email address/i)).toBeInTheDocument());
-    await user.type(screen.getByLabelText(/email address/i), 'priya@csl.local');
+    await waitFor(() => expect(screen.getByLabelText(/registration number/i)).toBeInTheDocument());
+    await user.type(screen.getByLabelText(/registration number/i), 'csli2601');
     await user.type(screen.getByLabelText(/password/i), 'StrongPass!123');
     await user.click(screen.getByRole('button', { name: /sign in/i }));
+
+    expect(api.post).toHaveBeenCalledWith('/auth/login/', {
+      login_type: 'STUDENT',
+      registration_number: 'CSLI2601',
+      password: 'StrongPass!123',
+    });
 
     expect(await screen.findByText(/welcome, priya nair/i)).toBeInTheDocument();
     expect(screen.getByText(/3 \/ 6/)).toBeInTheDocument();
@@ -399,7 +406,7 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     const sampleCsv = buildSampleCsvContent();
     expect(SAMPLE_CSV_ROWS).toHaveLength(10);
     expect(sampleCsv.startsWith('full_name,registration_number,email,mobile_number\n')).toBe(true);
-    expect(sampleCsv).toContain('26CSE0001');
+    expect(sampleCsv).toContain('26CS1048');
     expect(sampleCsv).toContain('0987650003');
 
     const createObjSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample');
@@ -409,7 +416,7 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     render(<App />);
 
     expect(await screen.findByText(/csv column requirements/i)).toBeInTheDocument();
-    expect(screen.getByText(/0001-0001/i)).toBeInTheDocument();
+    expect(screen.getByText(/1048-Aru/i)).toBeInTheDocument();
     expect(screen.getAllByText(/windows-1252/i).length).toBeGreaterThanOrEqual(1);
 
     await user.click(screen.getByRole('button', { name: /download sample csv/i }));

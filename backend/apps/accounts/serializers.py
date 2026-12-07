@@ -4,6 +4,8 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from apps.accounts.models import PasswordSetupToken, User
+from apps.students.credentials import normalize_registration_number
+from apps.students.models import StudentProfile
 
 
 class UserContextSerializer(serializers.ModelSerializer):
@@ -33,6 +35,12 @@ class UserContextSerializer(serializers.ModelSerializer):
             "must_change_password",
             "created_at",
         ]
+
+    def update(self, instance, validated_data):
+        if "full_name" in validated_data:
+            instance.full_name = validated_data["full_name"].strip()
+            instance.save(update_fields=["full_name", "updated_at"])
+        return instance
 
     def get_organisational_context(self, obj: User):
         if obj.role == User.Role.STUDENT:
@@ -81,27 +89,48 @@ class UserContextSerializer(serializers.ModelSerializer):
 
 
 class LoginSerializer(serializers.Serializer):
-    email = serializers.EmailField()
+    login_type = serializers.ChoiceField(choices=["STAFF", "STUDENT"], required=False)
+    email = serializers.CharField(required=False, allow_blank=True, default="")
+    registration_number = serializers.CharField(required=False, allow_blank=True, default="")
     password = serializers.CharField(write_only=True, trim_whitespace=False)
 
     def validate(self, attrs):
-        email = attrs["email"].strip().lower()
+        login_type = attrs.get("login_type")
+        raw_email = (attrs.get("email") or "").strip().lower()
+        raw_reg = (attrs.get("registration_number") or "").strip()
         password = attrs["password"]
-        existing = User.objects.filter(email=email).first()
-        if existing is not None and not existing.is_active:
-            if existing.onboarding_status in (
-                User.OnboardingStatus.PENDING_REGISTRATION,
-                User.OnboardingStatus.INVITATION_SENT,
-            ):
-                raise serializers.ValidationError(
-                    "This account is inactive or requires password assignment. Contact your Super Admin."
-                )
-            raise serializers.ValidationError("This account has been suspended. Contact an administrator.")
-        user = authenticate(request=self.context.get("request"), username=email, password=password)
+
+        if login_type == "STUDENT" or (raw_reg and not raw_email):
+            if not raw_reg:
+                raise serializers.ValidationError({"registration_number": "Registration number is required."})
+            reg_norm = normalize_registration_number(raw_reg)
+            profile = (
+                StudentProfile.objects.select_related("user")
+                .filter(registration_number=reg_norm, user__role=User.Role.STUDENT)
+                .first()
+            )
+            user = profile.user if profile else None
+            if user is None or not user.check_password(password):
+                raise serializers.ValidationError("Invalid credentials.")
+            if not user.is_active or user.onboarding_status != User.OnboardingStatus.ACTIVE:
+                raise serializers.ValidationError("This account is inactive or suspended. Contact an administrator.")
+            attrs["user"] = user
+            return attrs
+
+        if not raw_email:
+            raise serializers.ValidationError({"email": "Email address is required."})
+
+        existing = User.objects.filter(email=raw_email).first()
+        # Reject students attempting to authenticate on the staff email channel without revealing existence
+        if existing is not None and existing.role == User.Role.STUDENT:
+            raise serializers.ValidationError("Invalid credentials.")
+        if existing is None or not existing.check_password(password):
+            raise serializers.ValidationError("Invalid credentials.")
+        if not existing.is_active or existing.onboarding_status != User.OnboardingStatus.ACTIVE:
+            raise serializers.ValidationError("This account is inactive or suspended. Contact an administrator.")
+        user = authenticate(request=self.context.get("request"), username=raw_email, password=password)
         if user is None:
-            raise serializers.ValidationError("Invalid email or password.")
-        if not user.is_active or user.onboarding_status != User.OnboardingStatus.ACTIVE:
-            raise serializers.ValidationError("This account is not active for sign-in. Contact an administrator.")
+            raise serializers.ValidationError("Invalid credentials.")
         attrs["user"] = user
         return attrs
 

@@ -18,9 +18,14 @@ class SimplifiedAuthAndPasswordTests(BasePlatformTestMixin, APITestCase):
     def setUp(self):
         self.create_org_tree()
 
-    def _login(self, email: str, password: str):
+    def _login(self, identifier: str, password: str, *, login_type: str = "STAFF"):
         client = APIClient()
-        resp = client.post("/api/auth/login/", {"email": email, "password": password}, format="json")
+        payload = (
+            {"login_type": "STUDENT", "registration_number": identifier, "password": password}
+            if login_type == "STUDENT"
+            else {"login_type": "STAFF", "email": identifier, "password": password}
+        )
+        resp = client.post("/api/auth/login/", payload, format="json")
         return resp, client
 
     # =========================================================================
@@ -153,39 +158,43 @@ class SimplifiedAuthAndPasswordTests(BasePlatformTestMixin, APITestCase):
             format="json",
         )
         self.assertEqual(val_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(val_resp.data["summary"]["valid_rows"], 3)
-        self.assertEqual(val_resp.data["summary"]["invalid_rows"], 5)
+        self.assertEqual(val_resp.data["summary"]["valid_rows"], 4)
+        self.assertEqual(val_resp.data["summary"]["invalid_rows"], 4)
         self.assertEqual(val_resp.data["summary"]["duplicate_rows"], 2)
 
         with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP unavailable")):
             conf_resp = su.post(f"/api/admin/imports/{job_id}/confirm/")
         self.assertEqual(conf_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(conf_resp.data["job"]["created_count"], 3)
-        self.assertEqual(conf_resp.data["job"]["skipped_count"], 7)
+        self.assertEqual(conf_resp.data["job"]["created_count"], 4)
+        self.assertEqual(conf_resp.data["job"]["skipped_count"], 6)
         self.assertEqual(len(mail.outbox), 0)
 
-        # Verify generated passwords work, are Argon2 hashed (not plaintext), and never leak in API/error CSV
+        # Verify generated passwords follow Last4Reg-First3Name, are Argon2 hashed, set must_change_password=True,
+        # never leak in API/error CSV, and authenticate via registration_number only
         expected_creds = [
-            ("formula1@csl.local", "1045-3210"),
-            ("zeros@csl.local", "0012-0007"),
-            ("fmt@csl.local", "0099-0042"),
+            ("23CS1045", "formula1@csl.local", "1045-For"),
+            ("0012", "zeros@csl.local", "0012-Lea"),
+            ("23CS0099", "fmt@csl.local", "0099-For"),
+            ("23CS1046", "missingmob@csl.local", "1046-Mis"),
         ]
-        for email, raw_pw in expected_creds:
+        for reg_no, email, raw_pw in expected_creds:
             u = User.objects.get(email=email)
             self.assertTrue(u.is_active)
-            self.assertFalse(u.must_change_password)
+            self.assertTrue(u.must_change_password)
             self.assertEqual(u.onboarding_status, User.OnboardingStatus.ACTIVE)
             self.assertTrue(u.password.startswith("argon2"))
             self.assertNotIn(raw_pw, str(conf_resp.data))
 
-            login_res, _ = self._login(email, raw_pw)
+            login_res, _ = self._login(reg_no, raw_pw, login_type="STUDENT")
             self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+            email_login_res, _ = self._login(email, raw_pw, login_type="STAFF")
+            self.assertEqual(email_login_res.status_code, status.HTTP_400_BAD_REQUEST)
 
         err_csv = su.get(f"/api/admin/imports/{job_id}/errors-csv/")
         self.assertEqual(err_csv.status_code, status.HTTP_200_OK)
-        for _, raw_pw in expected_creds:
+        for _reg, _email, raw_pw in expected_creds:
             self.assertNotIn(raw_pw.encode(), err_csv.content)
-        self.assertFalse(ImportRow.objects.filter(job_id=job_id, error_message__icontains="1045-3210").exists())
+        self.assertFalse(ImportRow.objects.filter(job_id=job_id, error_message__icontains="1045-For").exists())
 
     def test_xlsx_import_preserves_leading_zeros_and_strips_float_suffix(self):
         su = self.auth_client("super@csl.local")
@@ -232,8 +241,11 @@ class SimplifiedAuthAndPasswordTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(c.status_code, status.HTTP_200_OK)
         self.assertEqual(c.data["job"]["created_count"], 2)
 
-        self.assertEqual(self._login("xls1@csl.local", "0008-0005")[0].status_code, status.HTTP_200_OK)
-        self.assertEqual(self._login("xls2@csl.local", "1099-1234")[0].status_code, status.HTTP_200_OK)
+        # New formula: Last 4 chars of RegNo + "-" + First 3 alphabetic letters of Full Name
+        self.assertEqual(self._login("23CS0008", "0008-Exc", login_type="STUDENT")[0].status_code, status.HTTP_200_OK)
+        self.assertEqual(self._login("23001099", "1099-Exc", login_type="STUDENT")[0].status_code, status.HTTP_200_OK)
+        # Student email login must be rejected
+        self.assertEqual(self._login("xls1@csl.local", "0008-Exc", login_type="STAFF")[0].status_code, status.HTTP_400_BAD_REQUEST)
 
     # =========================================================================
     # 3. SUPER ADMIN PASSWORD MANAGEMENT & AUTHORIZATION GUARDS
@@ -243,14 +255,14 @@ class SimplifiedAuthAndPasswordTests(BasePlatformTestMixin, APITestCase):
         su2 = User.objects.create_superuser("su2@csl.local", "Second SU", "OldSuper!123")
 
         targets = [
-            ("student", f"/api/admin/students/{self.student1.id}/reset-password/", "student1@csl.local", "StrongPassword!123", "NewStud!999", self.student1_user.id),
-            ("tutor", f"/api/admin/tutors/{self.tutor1.id}/reset-password/", "tutor1@csl.local", "StrongPassword!123", "NewTut!999", self.tutor1.id),
-            ("college_admin", f"/api/admin/college-admins/{self.cadmin1.id}/reset-password/", "cadmin1@csl.local", "StrongPassword!123", "NewCA!999", self.cadmin1_user.id),
-            ("super_admin", f"/api/admin/super-admins/{su2.id}/reset-password/", "su2@csl.local", "OldSuper!123", "NewSU2!999", su2.id),
+            ("student", f"/api/admin/students/{self.student1.id}/reset-password/", self.student1.registration_number, "StrongPassword!123", "NewStud!999", self.student1_user.id, "STUDENT"),
+            ("tutor", f"/api/admin/tutors/{self.tutor1.id}/reset-password/", "tutor1@csl.local", "StrongPassword!123", "NewTut!999", self.tutor1.id, "STAFF"),
+            ("college_admin", f"/api/admin/college-admins/{self.cadmin1.id}/reset-password/", "cadmin1@csl.local", "StrongPassword!123", "NewCA!999", self.cadmin1_user.id, "STAFF"),
+            ("super_admin", f"/api/admin/super-admins/{su2.id}/reset-password/", "su2@csl.local", "OldSuper!123", "NewSU2!999", su2.id, "STAFF"),
         ]
 
         with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP down")):
-            for label, url, email, old_pw, new_pw, uid in targets:
+            for label, url, identifier, old_pw, new_pw, uid, ltype in targets:
                 res = su.post(
                     url,
                     {"new_password": new_pw, "confirm_password": new_pw},
@@ -260,8 +272,8 @@ class SimplifiedAuthAndPasswordTests(BasePlatformTestMixin, APITestCase):
                 self.assertNotIn(new_pw, str(res.data))
 
                 # Old password rejected, new password succeeds immediately
-                self.assertEqual(self._login(email, old_pw)[0].status_code, status.HTTP_400_BAD_REQUEST)
-                self.assertEqual(self._login(email, new_pw)[0].status_code, status.HTTP_200_OK)
+                self.assertEqual(self._login(identifier, old_pw, login_type=ltype)[0].status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(self._login(identifier, new_pw, login_type=ltype)[0].status_code, status.HTTP_200_OK)
 
                 # Audit entry recorded with resetting admin and without plaintext password
                 audit = AuditLog.objects.filter(
@@ -366,11 +378,11 @@ class SimplifiedAuthAndPasswordTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(p.status_code, status.HTTP_201_CREATED)
         job_id = p.data["job"]["id"]
 
-        # Missing required column mapping fails validation cleanly
+        # Missing required column mapping (registration_number) fails validation cleanly
         bad_map = su.post(
             f"/api/admin/imports/{job_id}/validate/",
             {
-                "column_mapping": {"full_name": "full_name", "registration_number": "registration_number", "email": "email"},
+                "column_mapping": {"full_name": "full_name", "email": "email"},
                 "college_id": str(self.college1.id),
                 "department_id": str(self.dept1.id),
                 "batch_id": str(self.batch1.id),
@@ -400,8 +412,8 @@ class SimplifiedAuthAndPasswordTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(conf.status_code, status.HTTP_200_OK)
         self.assertEqual(conf.data["job"]["created_count"], 50)
         self.assertLessEqual(len(qctx), 25)
-        self.assertEqual(self._login("bulk1@example.com", "0001-0001")[0].status_code, status.HTTP_200_OK)
-        self.assertEqual(self._login("bulk50@example.com", "0050-0050")[0].status_code, status.HTTP_200_OK)
+        self.assertEqual(self._login("26CSE0001", "0001-Stu", login_type="STUDENT")[0].status_code, status.HTTP_200_OK)
+        self.assertEqual(self._login("26CSE0050", "0050-Stu", login_type="STUDENT")[0].status_code, status.HTTP_200_OK)
 
         # 3. Conflict inserted between validate & confirm does not abort valid rows or leave orphan User without StudentProfile
         csv2 = (

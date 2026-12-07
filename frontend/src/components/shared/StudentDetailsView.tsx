@@ -25,7 +25,9 @@ export function StudentDetailsView({ data }: { data: StudentProfileDetailsPayloa
             </div>
             <div>
               <p className="text-slate-500">Email Address</p>
-              <p className="font-medium text-slate-800 mt-0.5 break-all">{student.email}</p>
+              <p className="font-medium text-slate-800 mt-0.5 break-all">
+                {student.email || <span className="text-slate-400">Not recorded</span>}
+              </p>
             </div>
             <div>
               <p className="text-slate-500">Mobile Number</p>

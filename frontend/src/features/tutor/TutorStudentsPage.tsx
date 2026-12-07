@@ -95,7 +95,8 @@ export function TutorStudentsPage() {
                     <div>
                       <p className="font-semibold text-slate-900">{r.full_name}</p>
                       <p className="text-xs text-slate-500">
-                        <span className="font-mono">{r.registration_number}</span> · {r.email}
+                        <span className="font-mono">{r.registration_number}</span>
+                        {r.email ? ` · ${r.email}` : ''}
                       </p>
                       <p className="text-xs font-mono text-slate-600 mt-0.5">
                         {r.mobile_number ? `Mob: ${r.mobile_number}` : <span className="text-slate-400 font-sans">No mobile</span>}
@@ -167,7 +168,7 @@ export function TutorStudentDetailPage() {
         </Link>
         <PageHeader
           title={data.student.full_name}
-          description={`${data.student.registration_number} · ${data.student.email} · ${data.student.batch_name} (${data.student.batch_code})`}
+          description={`${data.student.registration_number}${data.student.email ? ` · ${data.student.email}` : ''} · ${data.student.batch_name} (${data.student.batch_code})`}
         />
       </div>
 

@@ -37,7 +37,11 @@ export function ChangePasswordForm({ forced = false }: { forced?: boolean }) {
 
   const onSubmit = async (values: z.infer<typeof changePwdSchema>) => {
     try {
-      await api.post('/auth/change-password/', values);
+      const res = await api.post<{ access?: string }>('/auth/change-password/', values);
+      if (res.data?.access) {
+        const { setAccessToken } = await import('../../api/client');
+        setAccessToken(res.data.access);
+      }
       const updated = await refreshUser();
       reset();
       notify('Password updated successfully.', 'success');
@@ -122,7 +126,7 @@ export function ProfilePage() {
             </div>
             <div className="flex items-center justify-between text-sm">
               <span className="text-slate-500">Email</span>
-              <span className="font-medium text-slate-900">{user.email}</span>
+              <span className="font-medium text-slate-900">{user.email || 'Not provided'}</span>
             </div>
             {ctx && 'registration_number' in ctx && (
               <>

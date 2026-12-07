@@ -57,7 +57,18 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
 
     @transaction.atomic
     def create(self, request, *args, **kwargs):
-        return super().create(request, *args, **kwargs)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        student = serializer.instance
+        payload = dict(serializer.data)
+        generated_pw = getattr(student, "_generated_initial_password", None)
+        if generated_pw:
+            # One-time presentation strictly in immediate Super Admin creation response; never persisted/logged
+            payload["generated_initial_password"] = generated_pw
+            delattr(student, "_generated_initial_password")
+        headers = self.get_success_headers(serializer.data)
+        return Response(payload, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
         student = serializer.save()
@@ -68,10 +79,11 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             college_id=student.batch.department.college_id,
             batch_id=student.batch_id,
             after_data={
-                "email": student.user.email,
+                "email": student.user.email or "",
                 "full_name": student.user.full_name,
                 "registration_number": student.registration_number,
                 "batch_code": student.batch.code,
+                "must_change_password": student.user.must_change_password,
             },
             request=self.request,
         )

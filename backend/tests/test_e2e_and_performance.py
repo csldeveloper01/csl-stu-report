@@ -137,18 +137,36 @@ class EndToEndAndPerformanceTests(APITestCase):
         self.assertNotIn("setup_url", ca.data)
         self.assertNotIn("password", ca.data)
 
-        # Login tutor 1, tutor 2, student (using generated formula 2601-3210), college admin immediately
-        def login_as(email, pw):
+        # Login tutor 1, tutor 2, student (using generated formula 2601-Pri -> mandatory change), college admin immediately
+        def login_as(identifier, pw, login_type="STAFF"):
             c = APIClient()
-            r = c.post("/api/auth/login/", {"email": email, "password": pw}, format="json")
+            payload = (
+                {"login_type": "STUDENT", "registration_number": identifier, "password": pw}
+                if login_type == "STUDENT"
+                else {"login_type": "STAFF", "email": identifier, "password": pw}
+            )
+            r = c.post("/api/auth/login/", payload, format="json")
             self.assertEqual(r.status_code, 200)
             c.credentials(HTTP_AUTHORIZATION=f"Bearer {r.data['access']}")
-            return c
+            return c, r.data["user"]
 
-        t1_client = login_as("t1@csl.local", "TutorAPass!123")
-        t2_client = login_as("t2@csl.local", "TutorBPass!123")
-        s_client = login_as("priya@csl.local", "2601-3210")
-        ca_client = login_as("ca@csl.local", "AdminPassword!123")
+        t1_client, _ = login_as("t1@csl.local", "TutorAPass!123")
+        t2_client, _ = login_as("t2@csl.local", "TutorBPass!123")
+        s_client, s_user = login_as("CSLI2601", "2601-Pri", login_type="STUDENT")
+        self.assertTrue(s_user["must_change_password"])
+        self.assertEqual(s_client.get("/api/student/dashboard/").status_code, 403)
+        chg_res = s_client.post(
+            "/api/auth/change-password/",
+            {
+                "current_password": "2601-Pri",
+                "new_password": "PriyaStrong!123",
+                "confirm_password": "PriyaStrong!123",
+            },
+            format="json",
+        )
+        self.assertEqual(chg_res.status_code, 200)
+        s_client.credentials(HTTP_AUTHORIZATION=f"Bearer {chg_res.data['access']}")
+        ca_client, _ = login_as("ca@csl.local", "AdminPassword!123")
 
         # 7, 8, 9. Tutor creates course, adds topic, assigns to batch -> course becomes locked
         course = t1_client.post(

@@ -38,7 +38,7 @@ class CodingSubmissionCreateSerializer(serializers.Serializer):
 class CodingSubmissionSerializer(serializers.ModelSerializer):
     student_id = serializers.UUIDField(source="student.id", read_only=True)
     student_name = serializers.CharField(source="student.user.full_name", read_only=True)
-    student_email = serializers.EmailField(source="student.user.email", read_only=True)
+    student_email = serializers.EmailField(source="student.user.email", read_only=True, allow_null=True)
     student_mobile_number = serializers.CharField(source="student.mobile_number", read_only=True)
     registration_number = serializers.CharField(source="student.registration_number", read_only=True)
     batch_name = serializers.CharField(source="batch.name", read_only=True)

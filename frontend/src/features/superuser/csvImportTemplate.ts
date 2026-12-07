@@ -14,15 +14,15 @@ const DISALLOWED_EXACT_MIMES = new Set([
 ]);
 
 export const SAMPLE_CSV_ROWS: Array<Record<string, string>> = [
-  { full_name: 'Arun Kumar', registration_number: '26CSE0001', email: 'arun.kumar@example.com', mobile_number: '9876500001' },
-  { full_name: 'Divya Nair', registration_number: '26CSE0002', email: 'divya.nair@example.com', mobile_number: '9876500002' },
-  { full_name: 'Karthik Rajan', registration_number: '26CSE0003', email: 'karthik.rajan@example.com', mobile_number: '0987650003' },
-  { full_name: 'Meera Iyer', registration_number: '26CSE0004', email: 'meera.iyer@example.com', mobile_number: '9876500004' },
+  { full_name: 'Arun Kumar', registration_number: '26CS1048', email: '', mobile_number: '' },
+  { full_name: 'Maria Joseph', registration_number: '23CSEABX', email: 'maria.joseph@example.com', mobile_number: '9876500002' },
+  { full_name: 'Karthik Rajan', registration_number: '26CSE0003', email: '', mobile_number: '0987650003' },
+  { full_name: 'Meera Iyer', registration_number: '26CSE0004', email: 'meera.iyer@example.com', mobile_number: '' },
   { full_name: 'Pranav Menon', registration_number: '26CSE0005', email: 'pranav.menon@example.com', mobile_number: '9876500005' },
-  { full_name: 'Sneha Verma', registration_number: '26CSE0006', email: 'sneha.verma@example.com', mobile_number: '0987650006' },
+  { full_name: 'Sneha Verma', registration_number: '26CSE0006', email: '', mobile_number: '' },
   { full_name: 'Vikram Joshi', registration_number: '26CSE0007', email: 'vikram.joshi@example.com', mobile_number: '9876500007' },
   { full_name: 'Ananya Reddy', registration_number: '26CSE0008', email: 'ananya.reddy@example.com', mobile_number: '9876500008' },
-  { full_name: 'Rohan Kulkarni', registration_number: '26CSE0009', email: 'rohan.kulkarni@example.com', mobile_number: '0987650009' },
+  { full_name: 'Rohan Kulkarni', registration_number: '26CSE0009', email: '', mobile_number: '0987650009' },
   { full_name: 'Nandini Das', registration_number: '26CSE0010', email: 'nandini.das@example.com', mobile_number: '9876500010' },
 ];
 

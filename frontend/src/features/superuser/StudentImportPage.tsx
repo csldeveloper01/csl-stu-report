@@ -73,10 +73,10 @@ interface ImportRow {
 }
 
 const REQUIRED_COLUMNS_DOC = [
-  { column: 'full_name', description: "Student's full name", example: 'Arun Kumar' },
-  { column: 'registration_number', description: 'College registration number (min 4 chars)', example: '26CSE0001' },
-  { column: 'email', description: 'Student email address', example: 'arun@example.com' },
-  { column: 'mobile_number', description: 'Student mobile number (8–15 digits)', example: '9876500001' },
+  { column: 'full_name', description: "Required. Student's full name (min 3 letters)", example: 'Arun Kumar' },
+  { column: 'registration_number', description: 'Required. Unique registration number (min 4 chars)', example: '26CS1048' },
+  { column: 'email', description: 'Optional. Student email address if available', example: 'arun@example.com' },
+  { column: 'mobile_number', description: 'Optional. Student mobile number (8–15 digits)', example: '9876500001' },
 ];
 
 export function StudentImportPage() {
@@ -448,7 +448,7 @@ export function StudentImportPage() {
                 CSV Column Requirements
               </CardTitle>
               <CardDescription>
-                Include these required fields (common column header aliases are auto-mapped in Step 2). Keep leading zeros intact as text.
+                Include the required columns below (email and mobile number are optional; aliases are auto-mapped in Step 2).
               </CardDescription>
             </CardHeader>
             <CardContent className="pt-0">
@@ -496,20 +496,25 @@ export function StudentImportPage() {
             </CardHeader>
             <CardContent className="pt-0 space-y-3 text-xs text-blue-950">
               <div className="p-2.5 rounded-lg bg-white border border-blue-200 font-mono text-[11px] font-semibold text-slate-900">
-                Last 4 digits of Register No + &quot;-&quot; + Last 4 digits of Mobile No
+                Last 4 chars of RegNo + &quot;-&quot; + First 3 letters of Full Name
               </div>
               <div className="text-[11px] space-y-0.5 text-blue-900">
                 <p>
-                  Example: <span className="font-mono font-semibold">26CSE0001</span> &amp;{' '}
-                  <span className="font-mono font-semibold">9876500001</span> →{' '}
-                  <span className="font-mono font-semibold text-slate-900">0001-0001</span>
+                  Example: <span className="font-mono font-semibold">26CS1048</span> &amp;{' '}
+                  <span className="font-mono font-semibold">Arun Kumar</span> →{' '}
+                  <span className="font-mono font-semibold text-slate-900">1048-Aru</span>
+                </p>
+                <p>
+                  Example: <span className="font-mono font-semibold">23CSEABX</span> &amp;{' '}
+                  <span className="font-mono font-semibold">Maria Joseph</span> →{' '}
+                  <span className="font-mono font-semibold text-slate-900">EABX-Mar</span>
                 </p>
               </div>
               <ul className="space-y-1 text-[11px] text-blue-900/90 list-disc pl-4">
-                <li>Registration number &amp; mobile number are mandatory (4+ characters / 8–15 digits).</li>
-                <li>Leading zeros are preserved cleanly as strings.</li>
-                <li>Passwords are Argon2-hashed; never shown in API responses or logs.</li>
-                <li>Accounts activate immediately with no forced password change or email required.</li>
+                <li>Registration number (4+ chars) &amp; full name (3+ letters) are required; email &amp; mobile are optional.</li>
+                <li>Students sign in using their Registration Number + Initial Password.</li>
+                <li>Passwords are Argon2-hashed and never exposed in bulk import API responses or logs.</li>
+                <li>Every imported student must change their initial password immediately on first login.</li>
               </ul>
             </CardContent>
           </Card>
@@ -682,18 +687,18 @@ export function StudentImportPage() {
                   options={headerOptions}
                 />
                 <Select
-                  label="Email Column (email)"
-                  placeholder="Select column"
+                  label="Email Column (email, optional)"
+                  placeholder="Not mapped (optional)"
                   value={mapping.email}
                   onChange={(e) => setMapping({ ...mapping, email: e.target.value })}
-                  options={headerOptions}
+                  options={[{ value: '', label: 'Not Mapped (Optional)' }, ...headerOptions]}
                 />
                 <Select
-                  label="Mobile Number Column (mobile_number)"
-                  placeholder="Select column"
+                  label="Mobile Number Column (mobile_number, optional)"
+                  placeholder="Not mapped (optional)"
                   value={mapping.mobile_number}
                   onChange={(e) => setMapping({ ...mapping, mobile_number: e.target.value })}
-                  options={headerOptions}
+                  options={[{ value: '', label: 'Not Mapped (Optional)' }, ...headerOptions]}
                 />
               </div>
 
@@ -787,8 +792,6 @@ export function StudentImportPage() {
                     busy ||
                     !mapping.full_name ||
                     !mapping.registration_number ||
-                    !mapping.email ||
-                    !mapping.mobile_number ||
                     !collegeId ||
                     !departmentId ||
                     (batchMode === 'EXISTING' ? !batchId : !newBatchName.trim())

@@ -285,12 +285,12 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
         try:
             with transaction.atomic():
                 user = User.objects.create_user(
-                    email=row_obj.email,
+                    email=row_obj.email.strip().lower() if row_obj.email and row_obj.email.strip() else None,
                     full_name=row_obj.full_name,
                     role=User.Role.STUDENT,
                     password=initial_password,
                     is_active=True,
-                    must_change_password=False,
+                    must_change_password=True,
                     onboarding_status=User.OnboardingStatus.ACTIVE,
                 )
                 student = StudentProfile.objects.create(
@@ -351,11 +351,10 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
             failed_updates = []
 
             for row in pending_rows:
-                email_norm = row.email.strip().lower()
+                email_norm = row.email.strip().lower() if (row.email and row.email.strip()) else None
                 reg_norm = row.registration_number.strip().upper()
                 if (
-                    email_norm in existing_emails
-                    or email_norm in seen_emails
+                    (email_norm is not None and (email_norm in existing_emails or email_norm in seen_emails))
                     or reg_norm in existing_regs
                     or reg_norm in seen_regs
                 ):
@@ -370,7 +369,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                     mobile_clean = str(mobile_raw or "").strip()
                     if mobile_clean.startswith("'"):
                         mobile_clean = mobile_clean[1:].strip()
-                    initial_password = generate_student_import_password(reg_norm, mobile_clean)
+                    initial_password = generate_student_import_password(reg_norm, row.full_name)
                     hashed_password = make_password(initial_password)
                     user = User(
                         email=email_norm,
@@ -378,7 +377,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                         role=User.Role.STUDENT,
                         password=hashed_password,
                         is_active=True,
-                        must_change_password=False,
+                        must_change_password=True,
                         onboarding_status=User.OnboardingStatus.ACTIVE,
                     )
                     profile = StudentProfile(
@@ -387,7 +386,8 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                         registration_number=reg_norm,
                         mobile_number=mobile_clean[:24],
                     )
-                    seen_emails.add(email_norm)
+                    if email_norm is not None:
+                        seen_emails.add(email_norm)
                     seen_regs.add(reg_norm)
                     prepared.append((row, initial_password, mobile_clean, user, profile))
                 except Exception as exc:

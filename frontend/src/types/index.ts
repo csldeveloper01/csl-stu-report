@@ -34,7 +34,7 @@ export interface TutorOrgContext {
 
 export interface AuthUser {
   id: string;
-  email: string;
+  email: string | null;
   full_name: string;
   role: UserRole;
   onboarding_status?: OnboardingStatus;
@@ -99,7 +99,7 @@ export type InvitationDeliveryStatus = 'PENDING' | 'PROCESSING' | 'SENT' | 'FAIL
 export interface StudentRecord {
   id: string;
   user_id: string;
-  email: string;
+  email: string | null;
   full_name: string;
   registration_number: string;
   mobile_number?: string;
@@ -114,6 +114,7 @@ export interface StudentRecord {
   is_active: boolean;
   onboarding_status: OnboardingStatus;
   must_change_password: boolean;
+  generated_initial_password?: string;
   invitation_email_sent?: boolean | null;
   invitation_delivery_status?: InvitationDeliveryStatus;
   invitation_delivery_stage?: InvitationDeliveryStage;
@@ -129,7 +130,7 @@ export interface StudentProfileDetailsPayload {
     id: string;
     user_id?: string;
     full_name: string;
-    email: string;
+    email: string | null;
     registration_number: string;
     mobile_number?: string;
     is_active: boolean;

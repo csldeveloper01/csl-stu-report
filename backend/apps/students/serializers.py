@@ -2,23 +2,27 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.accounts.models import User
-from apps.accounts.serializers import validate_initial_password_pair
 from apps.accounts.utils import extract_latest_invitation_meta
 from apps.imports.services import extract_mobile_digits
 from apps.organisations.models import Batch
+from apps.students.credentials import (
+    generate_student_initial_password,
+    normalize_registration_number,
+    validate_student_credential_inputs,
+)
 from apps.students.models import StudentProfile
 from apps.students.services import extract_assigned_courses_for_student
 
 
 class StudentAdminSerializer(serializers.ModelSerializer):
-    email = serializers.EmailField(source="user.email")
+    email = serializers.EmailField(
+        source="user.email", required=False, allow_blank=True, allow_null=True, default=None
+    )
     full_name = serializers.CharField(source="user.full_name")
     is_active = serializers.BooleanField(source="user.is_active", default=True)
     onboarding_status = serializers.CharField(source="user.onboarding_status", read_only=True)
     must_change_password = serializers.BooleanField(source="user.must_change_password", read_only=True)
     mobile_number = serializers.CharField(required=False, allow_blank=True, default="", max_length=24)
-    password = serializers.CharField(write_only=True, trim_whitespace=False, required=False)
-    confirm_password = serializers.CharField(write_only=True, trim_whitespace=False, required=False)
     batch_name = serializers.CharField(source="batch.name", read_only=True)
     batch_code = serializers.CharField(source="batch.code", read_only=True)
     department_id = serializers.UUIDField(source="batch.department_id", read_only=True)
@@ -43,8 +47,6 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "full_name",
             "registration_number",
             "mobile_number",
-            "password",
-            "confirm_password",
             "batch",
             "batch_name",
             "batch_code",
@@ -101,8 +103,12 @@ class StudentAdminSerializer(serializers.ModelSerializer):
     def get_invitation_sent_at(self, obj):
         return extract_latest_invitation_meta(obj.user)["invitation_sent_at"]
 
-    def validate_email(self, value: str) -> str:
+    def validate_email(self, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = value.strip().lower()
+        if not normalized:
+            return None
         qs = User.objects.filter(email=normalized)
         if self.instance:
             qs = qs.exclude(id=self.instance.user_id)
@@ -111,9 +117,11 @@ class StudentAdminSerializer(serializers.ModelSerializer):
         return normalized
 
     def validate_registration_number(self, value: str) -> str:
-        normalized = value.strip().upper()
+        normalized = normalize_registration_number(value)
         if not normalized:
             raise serializers.ValidationError("Registration number is required.")
+        if len(normalized) < 4:
+            raise serializers.ValidationError("Registration number must contain at least 4 characters.")
         qs = StudentProfile.objects.filter(registration_number=normalized)
         if self.instance:
             qs = qs.exclude(id=self.instance.id)
@@ -128,49 +136,52 @@ class StudentAdminSerializer(serializers.ModelSerializer):
                     "batch": "Student batch allocation is permanent. Use the controlled administrative batch correction workflow if an initial allocation error occurred."
                 }
             )
+        user_data = attrs.get("user", {})
         if not self.instance:
             batch = attrs.get("batch")
             if batch and (not batch.is_active or not batch.department.is_active or not batch.department.college.is_active):
                 raise serializers.ValidationError({"batch": "Selected batch or its organisation is inactive."})
-            user_data = attrs.get("user", {})
-            validate_initial_password_pair(
-                attrs,
-                email=user_data.get("email", ""),
-                full_name=user_data.get("full_name", ""),
-            )
+            full_name = user_data.get("full_name", "")
+            reg_no = attrs.get("registration_number", "")
+            try:
+                validate_student_credential_inputs(reg_no, full_name)
+            except ValueError as exc:
+                raise serializers.ValidationError({"detail": str(exc)})
         return attrs
 
     @transaction.atomic
     def create(self, validated_data):
         user_data = validated_data.pop("user")
-        password = validated_data.pop("password")
-        validated_data.pop("confirm_password", None)
         batch = validated_data["batch"]
+        reg_no = normalize_registration_number(validated_data["registration_number"])
+        full_name = user_data["full_name"].strip()
+        initial_password = generate_student_initial_password(reg_no, full_name)
+
         user = User.objects.create_user(
-            email=user_data["email"],
-            full_name=user_data["full_name"],
+            email=user_data.get("email") or None,
+            full_name=full_name,
             role=User.Role.STUDENT,
-            password=password,
+            password=initial_password,
             is_active=True,
-            must_change_password=False,
+            must_change_password=True,
             onboarding_status=User.OnboardingStatus.ACTIVE,
         )
         profile = StudentProfile.objects.create(
             user=user,
             batch=batch,
-            registration_number=validated_data["registration_number"],
+            registration_number=reg_no,
             mobile_number=validated_data.get("mobile_number", ""),
         )
+        # Keep in memory strictly for one-time response presentation by StudentManagementViewSet.create()
+        profile._generated_initial_password = initial_password
         return profile
 
     @transaction.atomic
     def update(self, instance, validated_data):
-        validated_data.pop("password", None)
-        validated_data.pop("confirm_password", None)
         user_data = validated_data.pop("user", {})
         user = instance.user
         if "email" in user_data:
-            user.email = user_data["email"]
+            user.email = user_data["email"] or None
         if "full_name" in user_data:
             user.full_name = user_data["full_name"].strip()
         if "is_active" in user_data:

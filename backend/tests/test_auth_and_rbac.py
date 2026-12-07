@@ -15,7 +15,11 @@ class AuthAndPermissionsTests(BasePlatformTestMixin, APITestCase):
         client = APIClient()
         resp = client.post(
             "/api/auth/login/",
-            {"email": "student1@csl.local", "password": "StrongPassword!123"},
+            {
+                "login_type": "STUDENT",
+                "registration_number": self.student1.registration_number,
+                "password": "StrongPassword!123",
+            },
             format="json",
         )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
@@ -39,7 +43,11 @@ class AuthAndPermissionsTests(BasePlatformTestMixin, APITestCase):
         client = APIClient()
         resp = client.post(
             "/api/auth/login/",
-            {"email": "student1@csl.local", "password": "StrongPassword!123"},
+            {
+                "login_type": "STUDENT",
+                "registration_number": self.student1.registration_number,
+                "password": "StrongPassword!123",
+            },
             format="json",
         )
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)

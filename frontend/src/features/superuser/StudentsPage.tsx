@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowRightLeft, Eye, FileSpreadsheet, KeyRound, Pencil, Plus, Power } from 'lucide-react';
+import { ArrowRightLeft, Check, Copy, Eye, FileSpreadsheet, KeyRound, Pencil, Plus, Power, ShieldAlert } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { Batch, PaginatedResponse, StudentProfileDetailsPayload, StudentRecord } from '../../types';
@@ -14,31 +14,46 @@ import { Input, Select, Textarea } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { AccountLifecycleBadge } from '../../components/ui/Badge';
-import { PasswordCreationFields, SetPasswordModal } from '../../components/ui/PasswordFields';
+import { SetPasswordModal } from '../../components/ui/PasswordFields';
 import { StudentDetailsView } from '../../components/shared/StudentDetailsView';
 import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
-const studentCreateSchema = z
-  .object({
-    full_name: z.string().min(2, 'Student name is required.'),
-    email: z.string().email('Valid email is required.'),
-    registration_number: z.string().min(2, 'Registration number is required.'),
-    mobile_number: z.string().optional(),
-    batch: z.string().min(1, 'Select a permanent batch.'),
-    password: z.string().min(8, 'Password must be at least 8 characters.'),
-    confirm_password: z.string().min(8, 'Please confirm the password.'),
-  })
-  .refine((d) => d.password === d.confirm_password, {
-    message: 'Passwords do not match.',
-    path: ['confirm_password'],
-  });
+const optionalEmailSchema = z
+  .string()
+  .trim()
+  .refine((val) => val === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val), 'Enter a valid email address or leave blank.');
+
+const optionalMobileSchema = z
+  .string()
+  .trim()
+  .refine((val) => val === '' || val.replace(/\D/g, '').length >= 10, 'Mobile number must contain at least 10 digits if provided.');
+
+const studentCreateSchema = z.object({
+  full_name: z
+    .string()
+    .min(2, 'Student name is required.')
+    .refine(
+      (val) => val.replace(/[^a-zA-Z]/g, '').length >= 3,
+      'Full name must contain at least 3 alphabetic characters to generate the initial password.'
+    ),
+  email: optionalEmailSchema.optional().default(''),
+  registration_number: z
+    .string()
+    .trim()
+    .refine(
+      (val) => val.replace(/\s+/g, '').length >= 4,
+      'Registration number must contain at least 4 characters (excluding spaces).'
+    ),
+  mobile_number: optionalMobileSchema.optional().default(''),
+  batch: z.string().min(1, 'Select a permanent batch.'),
+});
 
 const studentEditSchema = z.object({
   full_name: z.string().min(2, 'Student name is required.'),
-  email: z.string().email('Valid email is required.'),
+  email: optionalEmailSchema.optional().default(''),
   registration_number: z.string().min(2, 'Registration number is required.'),
-  mobile_number: z.string().optional(),
+  mobile_number: optionalMobileSchema.optional().default(''),
 });
 
 const batchCorrectionSchema = z.object({
@@ -55,7 +70,12 @@ export function StudentsPage() {
   const [page, setPage] = useState(1);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [showCreatePwd, setShowCreatePwd] = useState(false);
+  const [createdCredentials, setCreatedCredentials] = useState<{
+    full_name: string;
+    registration_number: string;
+    generated_initial_password: string;
+  } | null>(null);
+  const [copiedCredential, setCopiedCredential] = useState(false);
   const [pwdTarget, setPwdTarget] = useState<StudentRecord | null>(null);
   const [detailTarget, setDetailTarget] = useState<StudentRecord | null>(null);
   const [editing, setEditing] = useState<StudentRecord | null>(null);
@@ -83,16 +103,31 @@ export function StudentsPage() {
     },
   });
 
-  const createForm = useForm<z.infer<typeof studentCreateSchema>>({ resolver: zodResolver(studentCreateSchema) });
-  const editForm = useForm<z.infer<typeof studentEditSchema>>({ resolver: zodResolver(studentEditSchema) });
+  const createForm = useForm({ resolver: zodResolver(studentCreateSchema) });
+  const editForm = useForm({ resolver: zodResolver(studentEditSchema) });
   const corrForm = useForm<z.infer<typeof batchCorrectionSchema>>({ resolver: zodResolver(batchCorrectionSchema) });
 
   const onCreate = async (values: z.infer<typeof studentCreateSchema>) => {
     try {
-      await api.post<StudentRecord>('/admin/students/', values);
-      notify('Student account created and active for immediate sign-in.', 'success');
+      const payload = {
+        full_name: values.full_name.trim(),
+        registration_number: values.registration_number.trim(),
+        batch: values.batch,
+        email: values.email?.trim() ? values.email.trim() : null,
+        mobile_number: values.mobile_number?.trim() || '',
+      };
+      const res = await api.post<StudentRecord>('/admin/students/', payload);
+      notify('Student account created with deterministic first-login credentials.', 'success');
       setCreateOpen(false);
       createForm.reset();
+      if (res.data.generated_initial_password) {
+        setCopiedCredential(false);
+        setCreatedCredentials({
+          full_name: res.data.full_name,
+          registration_number: res.data.registration_number,
+          generated_initial_password: res.data.generated_initial_password,
+        });
+      }
       qc.invalidateQueries({ queryKey: ['admin-students'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
@@ -102,7 +137,12 @@ export function StudentsPage() {
   const onEdit = async (values: z.infer<typeof studentEditSchema>) => {
     if (!editing) return;
     try {
-      await api.patch(`/admin/students/${editing.id}/`, values);
+      await api.patch(`/admin/students/${editing.id}/`, {
+        full_name: values.full_name.trim(),
+        registration_number: values.registration_number.trim(),
+        email: values.email?.trim() ? values.email.trim() : null,
+        mobile_number: values.mobile_number?.trim() || '',
+      });
       notify('Student account updated.', 'success');
       setEditing(null);
       qc.invalidateQueries({ queryKey: ['admin-students'] });
@@ -151,8 +191,7 @@ export function StudentsPage() {
             </Link>
             <Button
               onClick={() => {
-                setShowCreatePwd(false);
-                createForm.reset({ full_name: '', email: '', registration_number: '', mobile_number: '', batch: batchFilter || '', password: '', confirm_password: '' });
+                createForm.reset({ full_name: '', email: '', registration_number: '', mobile_number: '', batch: batchFilter || '' });
                 setCreateOpen(true);
               }}
               icon={<Plus className="h-4 w-4" />}
@@ -204,7 +243,8 @@ export function StudentsPage() {
                     <div>
                       <p className="font-semibold text-slate-900">{r.full_name}</p>
                       <p className="text-xs text-slate-500">
-                        <span className="font-mono font-medium text-slate-700">{r.registration_number}</span> · {r.email}
+                        <span className="font-mono font-medium text-slate-700">{r.registration_number}</span>
+                        {r.email ? ` · ${r.email}` : ' · No email (reg. login)'}
                       </p>
                       <p className="text-xs font-mono text-slate-600 mt-0.5">
                         {r.mobile_number ? `Mob: ${r.mobile_number}` : <span className="text-slate-400 font-sans">No mobile number</span>}
@@ -257,7 +297,7 @@ export function StudentsPage() {
                             setEditing(r);
                             editForm.reset({
                               full_name: r.full_name,
-                              email: r.email,
+                              email: r.email || '',
                               registration_number: r.registration_number,
                               mobile_number: r.mobile_number || '',
                             });
@@ -298,25 +338,19 @@ export function StudentsPage() {
 
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Create Student Account">
         <form onSubmit={createForm.handleSubmit(onCreate)} className="space-y-4">
-          <Input label="Full Name" error={createForm.formState.errors.full_name?.message} {...createForm.register('full_name')} />
-          <Input label="Registration Number" error={createForm.formState.errors.registration_number?.message} {...createForm.register('registration_number')} />
-          <Input label="Mobile Number" placeholder="e.g. 9876543210" error={createForm.formState.errors.mobile_number?.message} {...createForm.register('mobile_number')} />
-          <Input label="Email Address" type="email" error={createForm.formState.errors.email?.message} {...createForm.register('email')} />
+          <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 space-y-1">
+            <p className="font-semibold">Automatic Initial Password &amp; Mandatory Password Change</p>
+            <p>
+              Students sign in using their <strong>Registration Number</strong>. An initial password is automatically generated using{' '}
+              <span className="font-mono font-semibold">Last 4 of RegNo + &quot;-&quot; + First 3 letters of Full Name</span>{' '}
+              (e.g. <span className="font-mono">1048-Aru</span>) and must be changed on first sign-in.
+            </p>
+          </div>
+          <Input label="Full Name" placeholder="e.g. Arun Kumar" error={createForm.formState.errors.full_name?.message} {...createForm.register('full_name')} />
+          <Input label="Registration Number" placeholder="e.g. 26CS1048" error={createForm.formState.errors.registration_number?.message} {...createForm.register('registration_number')} />
           <Select label="Permanent Batch" placeholder="Select Batch" options={batchOptions} error={createForm.formState.errors.batch?.message} {...createForm.register('batch')} />
-
-          <PasswordCreationFields
-            visible={showCreatePwd}
-            onToggleVisibility={() => setShowCreatePwd((v) => !v)}
-            onGenerate={(gen) => {
-              createForm.setValue('password', gen, { shouldValidate: true });
-              createForm.setValue('confirm_password', gen, { shouldValidate: true });
-              setShowCreatePwd(true);
-            }}
-            passwordError={createForm.formState.errors.password?.message}
-            confirmPasswordError={createForm.formState.errors.confirm_password?.message}
-            passwordFieldProps={createForm.register('password')}
-            confirmPasswordFieldProps={createForm.register('confirm_password')}
-          />
+          <Input label="Email Address (optional)" type="email" placeholder="Optional for students" error={createForm.formState.errors.email?.message} {...createForm.register('email')} />
+          <Input label="Mobile Number (optional)" placeholder="Optional, e.g. 9876543210" error={createForm.formState.errors.mobile_number?.message} {...createForm.register('mobile_number')} />
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" type="button" onClick={() => setCreateOpen(false)}>Cancel</Button>
@@ -325,12 +359,68 @@ export function StudentsPage() {
         </form>
       </Modal>
 
+      <Modal
+        open={Boolean(createdCredentials)}
+        onClose={() => setCreatedCredentials(null)}
+        title="Student Credentials Created"
+        description="Share these initial credentials securely with the student."
+      >
+        {createdCredentials && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
+              <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+              <p>
+                This initial password is shown <strong>only once</strong> and is never stored in plaintext or retrievable later. The student will be forced to set a new password immediately after signing in.
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5 text-sm">
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-slate-500 text-xs">Student Name</span>
+                <span className="font-semibold text-slate-900">{createdCredentials.full_name}</span>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-slate-500 text-xs">Registration Number</span>
+                <span className="font-mono font-semibold text-slate-900">{createdCredentials.registration_number}</span>
+              </div>
+              <div className="flex items-center justify-between gap-4 pt-2 border-t border-slate-200">
+                <span className="text-slate-500 text-xs">Initial Password</span>
+                <span className="font-mono font-bold text-base text-indigo-700 select-all" data-testid="generated-initial-password">
+                  {createdCredentials.generated_initial_password}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                icon={copiedCredential ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard?.writeText(
+                      `Registration No: ${createdCredentials.registration_number}\nInitial Password: ${createdCredentials.generated_initial_password}`
+                    );
+                    setCopiedCredential(true);
+                  } catch {
+                    notify('Copy to clipboard unavailable in this browser.', 'info');
+                  }
+                }}
+              >
+                {copiedCredential ? 'Copied' : 'Copy Credentials'}
+              </Button>
+              <Button type="button" onClick={() => setCreatedCredentials(null)}>
+                Done
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       <Modal open={Boolean(editing)} onClose={() => setEditing(null)} title="Edit Student Identity" description="Batch allocation is permanent and cannot be edited here.">
         <form onSubmit={editForm.handleSubmit(onEdit)} className="space-y-4">
           <Input label="Full Name" error={editForm.formState.errors.full_name?.message} {...editForm.register('full_name')} />
           <Input label="Registration Number" error={editForm.formState.errors.registration_number?.message} {...editForm.register('registration_number')} />
-          <Input label="Mobile Number" placeholder="e.g. 9876543210" error={editForm.formState.errors.mobile_number?.message} {...editForm.register('mobile_number')} />
-          <Input label="Email Address" type="email" error={editForm.formState.errors.email?.message} {...editForm.register('email')} />
+          <Input label="Email Address (optional)" type="email" placeholder="Optional for students" error={editForm.formState.errors.email?.message} {...editForm.register('email')} />
+          <Input label="Mobile Number (optional)" placeholder="Optional, e.g. 9876543210" error={editForm.formState.errors.mobile_number?.message} {...editForm.register('mobile_number')} />
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" type="button" onClick={() => setEditing(null)}>Cancel</Button>
             <Button type="submit" loading={editForm.formState.isSubmitting}>Save Changes</Button>
@@ -380,7 +470,7 @@ export function StudentsPage() {
         open={Boolean(pwdTarget)}
         onClose={() => setPwdTarget(null)}
         accountName={pwdTarget?.full_name || ''}
-        accountEmail={pwdTarget?.email || ''}
+        accountEmail={pwdTarget?.email || pwdTarget?.registration_number || ''}
         roleLabel="Student"
         endpoint={pwdTarget ? `/admin/students/${pwdTarget.id}/reset-password/` : ''}
         onSuccess={() => qc.invalidateQueries({ queryKey: ['admin-students'] })}

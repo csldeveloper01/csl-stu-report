@@ -206,7 +206,11 @@ class AuditRegressionTests(BasePlatformTestMixin, APITestCase):
 
         # 2. Super Admin password reset updates password hash directly, invalidates refresh tokens, and needs no email
         s1_login_client = APIClient()
-        s1_login_client.post("/api/auth/login/", {"email": "student1@csl.local", "password": "StrongPassword!123"}, format="json")
+        s1_login_client.post(
+            "/api/auth/login/",
+            {"login_type": "STUDENT", "registration_number": self.student1.registration_number, "password": "StrongPassword!123"},
+            format="json",
+        )
         with patch("apps.accounts.utils.send_mail", side_effect=RuntimeError("SMTP down")):
             direct_reset = su_client.post(
                 f"/api/admin/students/{self.student1.id}/reset-password/",
@@ -218,14 +222,22 @@ class AuditRegressionTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(s1_login_client.post("/api/auth/refresh/").status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(
             APIClient()
-            .post("/api/auth/login/", {"email": "student1@csl.local", "password": "ResetStudent!999"}, format="json")
+            .post(
+                "/api/auth/login/",
+                {"login_type": "STUDENT", "registration_number": self.student1.registration_number, "password": "ResetStudent!999"},
+                format="json",
+            )
             .status_code,
             status.HTTP_200_OK,
         )
 
         # 3. Deactivating a user blacklists their refresh cookie
         s1_client = APIClient()
-        s1_client.post("/api/auth/login/", {"email": "student2@csl.local", "password": "StrongPassword!123"}, format="json")
+        s1_client.post(
+            "/api/auth/login/",
+            {"login_type": "STUDENT", "registration_number": self.student2.registration_number, "password": "StrongPassword!123"},
+            format="json",
+        )
         self.assertEqual(su_client.post(f"/api/admin/students/{self.student2.id}/toggle-active/").status_code, 200)
         self.assertEqual(s1_client.post("/api/auth/refresh/").status_code, status.HTTP_401_UNAUTHORIZED)
 
@@ -329,7 +341,7 @@ class AuditRegressionTests(BasePlatformTestMixin, APITestCase):
         ca_client = self.auth_client("cadmin1@csl.local")
 
         t0 = time.perf_counter()
-        with self.assertNumQueries(22):
+        with self.assertNumQueries(20):
             # Constant O(1) query budget for student dashboard regardless of submission/course/project counts
             r1 = s_client.get("/api/student/dashboard/")
         self.assertEqual(r1.status_code, 200)

@@ -3,10 +3,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api, refreshAccessToken, registerSessionExpiredHandler, setAccessToken } from '../api/client';
 import type { AuthUser } from '../types';
 
+export type LoginCredentials =
+  | { login_type: 'STUDENT'; registration_number: string; password: string }
+  | { login_type?: 'STAFF'; email: string; password: string };
+
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<AuthUser>;
+  login: (credentialsOrEmail: string | LoginCredentials, password?: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<AuthUser | null>;
 }
@@ -55,8 +59,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshUser]);
 
   const login = useCallback(
-    async (email: string, password: string): Promise<AuthUser> => {
-      const res = await api.post<{ access: string; user: AuthUser }>('/auth/login/', { email, password });
+    async (credentialsOrEmail: string | LoginCredentials, password?: string): Promise<AuthUser> => {
+      const payload =
+        typeof credentialsOrEmail === 'string'
+          ? { login_type: 'STAFF' as const, email: credentialsOrEmail, password: password || '' }
+          : credentialsOrEmail;
+      const res = await api.post<{ access: string; user: AuthUser }>('/auth/login/', payload);
       setAccessToken(res.data.access);
       setUser(res.data.user);
       queryClient.clear();

@@ -376,7 +376,7 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
         client = APIClient()
         login_res = client.post(
             "/api/auth/login/",
-            {"email": "student1@csl.local", "password": "StrongPassword!123"},
+            {"login_type": "STUDENT", "registration_number": self.student1.registration_number, "password": "StrongPassword!123"},
             format="json",
         )
         self.assertEqual(login_res.status_code, 200)
@@ -400,7 +400,7 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
         replay_client.cookies["csl_refresh_token"] = first_refresh
         self.assertEqual(replay_client.post("/api/auth/refresh/").status_code, status.HTTP_401_UNAUTHORIZED)
 
-        # Password change revokes current refresh token
+        # Password change blacklists prior refresh tokens and rotates fresh session token
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {ref_res.data['access']}")
         chg = client.post(
             "/api/auth/change-password/",
@@ -412,7 +412,10 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
             format="json",
         )
         self.assertEqual(chg.status_code, 200)
-        self.assertEqual(client.post("/api/auth/refresh/").status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertIn("access", chg.data)
+        replay_second = APIClient()
+        replay_second.cookies["csl_refresh_token"] = second_refresh
+        self.assertEqual(replay_second.post("/api/auth/refresh/").status_code, status.HTTP_401_UNAUTHORIZED)
 
         # Self-service email password reset and setup-password token routes are cleanly disabled without sending mail
         mail.outbox.clear()

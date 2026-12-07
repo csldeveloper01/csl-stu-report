@@ -55,8 +55,10 @@ csl-platform/
 ### 3. Entity Relationship & Integrity Design
 
 1. **Accounts (`accounts.User`)**:
-   - `id` (UUID PK), `email` (unique, `USERNAME_FIELD`), `full_name`, `role` (`SUPERUSER`, `TUTOR`, `COLLEGE_ADMIN`, `STUDENT`), `is_active`, `is_staff`, `must_change_password`, `created_at`, `updated_at`.
-   - `PasswordSetupToken`: hashed token (`sha256`), `user`, `expires_at`, `used_at`, `purpose` (`SETUP`, `RESET`). No plaintext passwords are ever stored, logged, or returned in API responses.
+   - `id` (UUID PK), `email` (unique, nullable for `STUDENT` accounts; enforced non-null for staff via DB constraint `chk_staff_requires_email`), `full_name`, `role` (`SUPERUSER`, `TUTOR`, `COLLEGE_ADMIN`, `STUDENT`), `is_active`, `is_staff`, `must_change_password`, `created_at`, `updated_at`.
+   - Students log in exclusively with `registration_number` + `password`; staff log in with `email` + `password`. New student accounts receive an Argon2-hashed deterministic initial password (`Last 4 chars of RegNo + "-" + First 3 letters of Full Name`) with `must_change_password = True`.
+   - `PasswordSetupToken`: hashed token (`sha256`), `user`, `expires_at`, `used_at`, `purpose` (`SETUP`, `RESET`). No plaintext passwords are ever stored or logged in audit trails. Single-student creation returns `generated_initial_password` strictly once on `201 Created`; bulk imports never return plaintext passwords.
+   - `rls.py` + `ActiveUserJWTAuthentication` + `0005_postgresql_rls`: binds and resets PostgreSQL `app.current_*` session settings per HTTP request alongside PostgreSQL `ENABLE`/`FORCE ROW LEVEL SECURITY` policies.
 2. **Organisations**:
    - `College`: `id` (UUID), `name`, `code` (unique uppercase), `is_active`, `created_at`, `updated_at`.
    - `Department`: `id` (UUID), `college` (`PROTECT`), `name`, `code`, `is_active`, `created_at`, `updated_at`. Unique `(college, code)`. College immutable once any batch/record exists.

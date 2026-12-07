@@ -5,18 +5,29 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
 
 class UserManager(BaseUserManager):
-    """Custom manager using email as the unique login identifier."""
+    """Custom manager using email for staff login and registration number for students."""
 
-    def create_user(self, email, full_name, role, password=None, **extra_fields):
-        if not email:
-            raise ValueError("An email address is required.")
-        if not full_name:
+    def create_user(self, email=None, full_name="", role="", password=None, **extra_fields):
+        if not full_name or not str(full_name).strip():
             raise ValueError("Full name is required.")
+        if not role:
+            raise ValueError("Role is required.")
+
+        raw_email = (email or "").strip()
+        if role == User.Role.STUDENT:
+            normalized_email = self.normalize_email(raw_email).strip().lower() if raw_email else None
+        else:
+            if not raw_email:
+                raise ValueError("An email address is required for staff accounts.")
+            normalized_email = self.normalize_email(raw_email).strip().lower()
+
         if "onboarding_status" not in extra_fields:
             if extra_fields.get("is_active") is False and not password:
                 extra_fields["onboarding_status"] = User.OnboardingStatus.PENDING_REGISTRATION
@@ -24,10 +35,10 @@ class UserManager(BaseUserManager):
                 extra_fields["onboarding_status"] = User.OnboardingStatus.SUSPENDED
             else:
                 extra_fields["onboarding_status"] = User.OnboardingStatus.ACTIVE
-        normalized_email = self.normalize_email(email).strip().lower()
+
         user = self.model(
             email=normalized_email,
-            full_name=full_name.strip(),
+            full_name=str(full_name).strip(),
             role=role,
             **extra_fields,
         )
@@ -75,7 +86,7 @@ class User(AbstractBaseUser, PermissionsMixin):
         SUSPENDED = "SUSPENDED", "Suspended"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    email = models.EmailField(unique=True, max_length=255, db_index=True)
+    email = models.EmailField(unique=True, max_length=255, null=True, blank=True, db_index=True)
     full_name = models.CharField(max_length=150)
     role = models.CharField(max_length=20, choices=Role.choices, db_index=True)
     onboarding_status = models.CharField(
@@ -94,12 +105,27 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                check=Q(role="STUDENT") | (Q(email__isnull=False) & ~Q(email="")),
+                name="chk_staff_requires_email",
+            ),
+        ]
         indexes = [
             models.Index(fields=["role", "is_active"]),
         ]
 
+    def save(self, *args, **kwargs):
+        if self.email is not None:
+            cleaned = self.email.strip().lower()
+            self.email = cleaned if cleaned else None
+        if self.role != User.Role.STUDENT and not self.email:
+            raise ValidationError("An email address is required for non-student accounts.")
+        super().save(*args, **kwargs)
+
     def __str__(self):
-        return f"{self.full_name} ({self.email} - {self.role})"
+        ident = self.email or f"id:{self.id}"
+        return f"{self.full_name} ({ident} - {self.role})"
 
 
 class PasswordSetupToken(models.Model):

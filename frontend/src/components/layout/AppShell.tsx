@@ -135,7 +135,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="p-3 border-t border-slate-100 bg-slate-50/70">
         <div className="px-2 py-2">
           <p className="text-xs font-semibold text-slate-900 truncate">{user.full_name}</p>
-          <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
+          <p className="text-[11px] text-slate-500 truncate">
+            {user.email ||
+              (user.organisational_context && 'registration_number' in user.organisational_context
+                ? user.organisational_context.registration_number
+                : 'CSL Student')}
+          </p>
         </div>
         <button
           type="button"

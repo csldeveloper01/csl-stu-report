@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 from apps.organisations.models import Batch
+from apps.students.credentials import normalize_registration_number
 
 
 class StudentProfile(models.Model):
@@ -33,7 +34,7 @@ class StudentProfile(models.Model):
         ]
 
     def save(self, *args, **kwargs):
-        self.registration_number = self.registration_number.strip().upper()
+        self.registration_number = normalize_registration_number(self.registration_number)
         if not self._state.adding and self.pk:
             current_batch_id = (
                 StudentProfile.objects.filter(pk=self.pk).values_list("batch_id", flat=True).first()
