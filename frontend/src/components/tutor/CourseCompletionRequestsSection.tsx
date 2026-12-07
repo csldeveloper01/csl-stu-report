@@ -18,8 +18,8 @@ export interface CourseCompletionRow {
   assignment: string;
   student_id: string;
   student_name: string;
-  student_email: string;
-  student_mobile_number: string;
+  student_email: string | null;
+  student_mobile_number?: string;
   registration_number: string;
   batch_id: string;
   batch_name: string;
@@ -264,7 +264,9 @@ export function CourseCompletionRequestsSection({
                     <tr key={r.id} className="hover:bg-slate-50/80">
                       <td className="px-4 py-3">
                         <p className="font-semibold text-slate-900">{r.student_name}</p>
-                        <p className="text-xs text-slate-500">{r.student_mobile_number || r.student_email}</p>
+                        {(r.student_mobile_number || r.student_email) && (
+                          <p className="text-xs text-slate-500">{r.student_mobile_number || r.student_email}</p>
+                        )}
                       </td>
                       <td className="px-4 py-3 font-mono text-xs text-slate-700">{r.registration_number}</td>
                       <td className="px-4 py-3 text-xs text-slate-700">{r.batch_name}</td>
@@ -323,8 +325,9 @@ export function CourseCompletionRequestsSection({
               <div>
                 <p className="text-slate-500">Student</p>
                 <p className="font-semibold text-slate-900">{detail.student_name}</p>
-                <p className="text-slate-600">{detail.student_email}</p>
-                <p className="text-slate-600">Mobile: {detail.student_mobile_number || 'Not recorded'}</p>
+                <p className="font-mono text-slate-700">{detail.registration_number}</p>
+                {detail.student_email && <p className="text-slate-600">{detail.student_email}</p>}
+                {detail.student_mobile_number && <p className="text-slate-600">Mobile: {detail.student_mobile_number}</p>}
               </div>
               <div className="space-y-1">
                 <p className="text-slate-500">Course Progress</p>

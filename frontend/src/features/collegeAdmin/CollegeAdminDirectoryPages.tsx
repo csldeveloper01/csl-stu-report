@@ -161,7 +161,7 @@ export function CollegeAdminBatchesPage() {
 interface CaStudentRow {
   id: string;
   full_name: string;
-  email: string;
+  email: string | null;
   registration_number: string;
   mobile_number?: string;
   is_active: boolean;
@@ -206,7 +206,7 @@ export function CollegeAdminStudentsPage() {
               setSearch(v);
               setPage(1);
             }}
-            placeholder="Search name, reg. number, or email..."
+            placeholder="Search registration number or student name..."
           >
             <Select
               value={deptFilter}
@@ -240,9 +240,9 @@ export function CollegeAdminStudentsPage() {
                         <span className="font-mono">{r.registration_number}</span>
                         {r.email ? ` · ${r.email}` : ''}
                       </p>
-                      <p className="text-xs font-mono text-slate-600 mt-0.5">
-                        {r.mobile_number ? `Mob: ${r.mobile_number}` : <span className="text-slate-400 font-sans">No mobile</span>}
-                      </p>
+                      {r.mobile_number && (
+                        <p className="text-xs font-mono text-slate-600 mt-0.5">Mob: {r.mobile_number}</p>
+                      )}
                     </div>
                   ),
                 },

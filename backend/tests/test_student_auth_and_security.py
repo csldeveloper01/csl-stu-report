@@ -241,6 +241,18 @@ class StudentAuthCredentialsAndSecurityTests(BasePlatformTestMixin, APITestCase)
         )
         self.assertEqual(login_res.status_code, status.HTTP_200_OK)
 
+        # Sample XLSX template endpoint streams a valid workbook matching the minimal schema
+        xlsx_res = su.get("/api/admin/imports/sample-xlsx/")
+        self.assertEqual(xlsx_res.status_code, status.HTTP_200_OK)
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_res.content))
+        ws = wb.active
+        headers = [ws.cell(1, col).value for col in range(1, 5)]
+        self.assertEqual(headers, ["full_name", "registration_number", "email", "mobile_number"])
+        self.assertEqual(ws.cell(2, 2).value, "26CS1048")
+        self.assertEqual(ws.cell(4, 4).value, "0987650003")
+
     def test_mass_assignment_and_rbac_idor_protection(self):
         s_client = self.auth_client(self.student1.registration_number)
         # Student tries to escalate privileges via PATCH /api/auth/me/

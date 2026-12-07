@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { ArrowRightLeft, Check, Copy, Eye, FileSpreadsheet, KeyRound, Pencil, Plus, Power, ShieldAlert } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
-import type { Batch, PaginatedResponse, StudentProfileDetailsPayload, StudentRecord } from '../../types';
+import type { Batch, College, PaginatedResponse, StudentProfileDetailsPayload, StudentRecord } from '../../types';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Input, Select, Textarea } from '../../components/ui/Input';
@@ -37,7 +37,6 @@ const studentCreateSchema = z.object({
       (val) => val.replace(/[^a-zA-Z]/g, '').length >= 3,
       'Full name must contain at least 3 alphabetic characters to generate the initial password.'
     ),
-  email: optionalEmailSchema.optional().default(''),
   registration_number: z
     .string()
     .trim()
@@ -45,7 +44,6 @@ const studentCreateSchema = z.object({
       (val) => val.replace(/\s+/g, '').length >= 4,
       'Registration number must contain at least 4 characters (excluding spaces).'
     ),
-  mobile_number: optionalMobileSchema.optional().default(''),
   batch: z.string().min(1, 'Select a permanent batch.'),
 });
 
@@ -70,6 +68,7 @@ export function StudentsPage() {
   const [page, setPage] = useState(1);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [createCollegeId, setCreateCollegeId] = useState('');
   const [createdCredentials, setCreatedCredentials] = useState<{
     full_name: string;
     registration_number: string;
@@ -88,9 +87,14 @@ export function StudentsPage() {
       (await api.get<StudentProfileDetailsPayload>(`/admin/students/${detailTarget!.id}/profile-details/`)).data,
   });
 
+  const collegesQuery = useQuery({
+    queryKey: ['colleges-all'],
+    queryFn: async () => (await api.get<PaginatedResponse<College>>('/organisations/colleges/', { params: { page_size: 100 } })).data?.results ?? [],
+  });
+
   const batchesQuery = useQuery({
     queryKey: ['batches-all'],
-    queryFn: async () => (await api.get<PaginatedResponse<Batch>>('/organisations/batches/', { params: { page_size: 100 } })).data.results,
+    queryFn: async () => (await api.get<PaginatedResponse<Batch>>('/organisations/batches/', { params: { page_size: 100 } })).data?.results ?? [],
   });
 
   const { data, isLoading, isError, error, refetch } = useQuery({
@@ -111,10 +115,8 @@ export function StudentsPage() {
     try {
       const payload = {
         full_name: values.full_name.trim(),
-        registration_number: values.registration_number.trim(),
+        registration_number: values.registration_number.trim().toUpperCase(),
         batch: values.batch,
-        email: values.email?.trim() ? values.email.trim() : null,
-        mobile_number: values.mobile_number?.trim() || '',
       };
       const res = await api.post<StudentRecord>('/admin/students/', payload);
       notify('Student account created with deterministic first-login credentials.', 'success');
@@ -191,7 +193,8 @@ export function StudentsPage() {
             </Link>
             <Button
               onClick={() => {
-                createForm.reset({ full_name: '', email: '', registration_number: '', mobile_number: '', batch: batchFilter || '' });
+                setCreateCollegeId('');
+                createForm.reset({ full_name: '', registration_number: '', batch: batchFilter || '' });
                 setCreateOpen(true);
               }}
               icon={<Plus className="h-4 w-4" />}
@@ -210,7 +213,7 @@ export function StudentsPage() {
               setSearch(v);
               setPage(1);
             }}
-            placeholder="Search name, reg. number, email, batch..."
+            placeholder="Search registration number, name, batch..."
           >
             <Select
               value={batchFilter}
@@ -243,12 +246,12 @@ export function StudentsPage() {
                     <div>
                       <p className="font-semibold text-slate-900">{r.full_name}</p>
                       <p className="text-xs text-slate-500">
-                        <span className="font-mono font-medium text-slate-700">{r.registration_number}</span>
-                        {r.email ? ` · ${r.email}` : ' · No email (reg. login)'}
+                        <span className="font-mono font-semibold text-slate-700">{r.registration_number}</span>
+                        {r.email ? ` · ${r.email}` : ''}
                       </p>
-                      <p className="text-xs font-mono text-slate-600 mt-0.5">
-                        {r.mobile_number ? `Mob: ${r.mobile_number}` : <span className="text-slate-400 font-sans">No mobile number</span>}
-                      </p>
+                      {r.mobile_number && (
+                        <p className="text-xs font-mono text-slate-600 mt-0.5">Mob: {r.mobile_number}</p>
+                      )}
                     </div>
                   ),
                 },
@@ -348,9 +351,27 @@ export function StudentsPage() {
           </div>
           <Input label="Full Name" placeholder="e.g. Arun Kumar" error={createForm.formState.errors.full_name?.message} {...createForm.register('full_name')} />
           <Input label="Registration Number" placeholder="e.g. 26CS1048" error={createForm.formState.errors.registration_number?.message} {...createForm.register('registration_number')} />
-          <Select label="Permanent Batch" placeholder="Select Batch" options={batchOptions} error={createForm.formState.errors.batch?.message} {...createForm.register('batch')} />
-          <Input label="Email Address (optional)" type="email" placeholder="Optional for students" error={createForm.formState.errors.email?.message} {...createForm.register('email')} />
-          <Input label="Mobile Number (optional)" placeholder="Optional, e.g. 9876543210" error={createForm.formState.errors.mobile_number?.message} {...createForm.register('mobile_number')} />
+          <Select
+            label="College / Organization (Filter)"
+            placeholder="All Colleges"
+            value={createCollegeId}
+            onChange={(e) => {
+              setCreateCollegeId(e.target.value);
+              createForm.setValue('batch', '');
+            }}
+            options={(collegesQuery.data || [])
+              .filter((c) => c.is_active)
+              .map((c) => ({ value: c.id, label: `${c.name} (${c.code})` }))}
+          />
+          <Select
+            label="Permanent Batch"
+            placeholder="Select Batch"
+            options={(batchesQuery.data || [])
+              .filter((b) => b.is_active && (!createCollegeId || b.college_id === createCollegeId))
+              .map((b) => ({ value: b.id, label: `${b.college_name} · ${b.name} (${b.code})` }))}
+            error={createForm.formState.errors.batch?.message}
+            {...createForm.register('batch')}
+          />
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" type="button" onClick={() => setCreateOpen(false)}>Cancel</Button>

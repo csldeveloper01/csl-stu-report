@@ -1,8 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../App';
-import { api } from '../api/client';
+import { api, IMPORT_REQUEST_TIMEOUT_MS } from '../api/client';
 import * as apiClient from '../api/client';
 
 vi.mock('../api/client', async () => {
@@ -152,10 +152,17 @@ describe('Student Auth, Optional Email/Phone Creation & Forced Password Change',
           },
         };
       }
+      if (url === '/organisations/colleges/') {
+        return {
+          data: {
+            results: [{ id: 'c1', name: 'Alpha College', code: 'ALPHA', is_active: true }],
+          },
+        };
+      }
       if (url === '/organisations/batches/') {
         return {
           data: {
-            results: [{ id: 'b1', name: 'CSE A', code: 'CSL-CSE-A', college_name: 'Alpha College', is_active: true }],
+            results: [{ id: 'b1', name: 'CSE A', code: 'CSL-CSE-A', college_id: 'c1', college_name: 'Alpha College', is_active: true }],
           },
         };
       }
@@ -201,10 +208,193 @@ describe('Student Auth, Optional Email/Phone Creation & Forced Password Change',
       full_name: 'Arun Kumar',
       registration_number: '26CS1048',
       batch: 'b1',
-      email: null,
-      mobile_number: '',
     });
     expect(await screen.findByText(/student credentials created/i)).toBeInTheDocument();
     expect(screen.getByTestId('generated-initial-password')).toHaveTextContent('1048-Aru');
+  });
+
+  it('signs in Staff via Staff & Admin tab using institutional email', async () => {
+    const user = userEvent.setup();
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: {
+        access: 'tutor-access-token',
+        user: {
+          id: 'tut-1',
+          email: 'tutor@csl.local',
+          full_name: 'Tutor One',
+          role: 'TUTOR',
+          is_active: true,
+          must_change_password: false,
+          created_at: '2026-12-07T00:00:00Z',
+          organisational_context: { assigned_batches_count: 0, assigned_batches: [] },
+        },
+      },
+    });
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/tutor/dashboard/') {
+        return {
+          data: {
+            assigned_batches: [],
+            metrics: {
+              assigned_batches_count: 0,
+              total_students: 0,
+              pending_coding_reviews: 0,
+              pending_project_reviews: 0,
+              pending_course_approvals: 0,
+              coding_verification_rate: 0,
+              project_approval_rate: 0,
+            },
+            recent_activity: [],
+            students_requiring_attention: [],
+          },
+        };
+      }
+      return { data: {} };
+    });
+
+    render(<App />);
+    await user.click(await screen.findByRole('tab', { name: /staff & admin/i }));
+    await user.type(screen.getByLabelText(/email address/i), 'tutor@csl.local');
+    await user.type(screen.getByLabelText(/password/i), 'TutorStrong!123');
+    await user.click(screen.getByRole('button', { name: /sign in/i }));
+
+    expect(postSpy).toHaveBeenCalledWith('/auth/login/', {
+      login_type: 'STAFF',
+      email: 'tutor@csl.local',
+      password: 'TutorStrong!123',
+    });
+    expect(await screen.findByText(/no batches assigned yet/i)).toBeInTheDocument();
+  });
+
+  it('supports Student Import with only Full Name and Registration Number and downloads Sample Excel', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(apiClient, 'refreshAccessToken').mockResolvedValue('su-token');
+    const createObjSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:xlsx');
+    const revokeObjSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/auth/me/') {
+        return {
+          data: {
+            id: 'su1',
+            email: 'root@csl.local',
+            full_name: 'Root Admin',
+            role: 'SUPERUSER',
+            is_active: true,
+            must_change_password: false,
+            created_at: '2026-12-07T00:00:00Z',
+          },
+        };
+      }
+      if (url === '/admin/imports/sample-xlsx/') {
+        return { data: new Blob(['xlsx']) };
+      }
+      if (url === '/organisations/colleges/') {
+        return { data: { results: [{ id: 'c1', name: 'Alpha College', code: 'ALPHA', is_active: true }] } };
+      }
+      if (url === '/organisations/departments/') {
+        return { data: { results: [{ id: 'd1', name: 'CSE', code: 'CSE', is_active: true }] } };
+      }
+      if (url === '/organisations/batches/') {
+        return { data: { results: [{ id: 'b1', name: 'CSE A', code: 'CSL-CSE-A', is_active: true }] } };
+      }
+      if (url === '/admin/imports/') {
+        return { data: { count: 0, results: [] } };
+      }
+      return { data: {} };
+    });
+
+    vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/admin/imports/parse/') {
+        return {
+          data: {
+            job: {
+              id: 'job-min',
+              original_filename: 'minimal.csv',
+              file_type: 'CSV',
+              detected_encoding: 'utf-8',
+              detected_delimiter: ',',
+              available_sheets: [],
+              selected_sheet: '',
+              headers: ['full_name', 'registration_number'],
+              column_mapping: {},
+              total_rows: 2,
+              valid_rows: 0,
+              created_count: 0,
+              failed_count: 0,
+              skipped_count: 0,
+              status: 'PARSED',
+              created_at: '2026-12-07T00:00:00Z',
+            },
+            suggested_mapping: { full_name: 'full_name', registration_number: 'registration_number', email: '', mobile_number: '' },
+            sample_rows: [{ full_name: 'Arun Kumar', registration_number: '26CS1048' }],
+          },
+        };
+      }
+      if (url === '/admin/imports/job-min/validate/') {
+        return {
+          data: {
+            job: { id: 'job-min', status: 'VALIDATED', total_rows: 2, valid_rows: 1, created_count: 0, failed_count: 0, skipped_count: 0 },
+            summary: { total_rows: 2, valid_rows: 1, invalid_rows: 0, duplicate_rows: 1 },
+            rows: [
+              { id: 'r1', row_number: 2, full_name: 'Arun Kumar', registration_number: '26CS1048', email: '', status: 'VALID', error_message: '' },
+              { id: 'r2', row_number: 3, full_name: 'Duplicate Arun', registration_number: '26CS1048', email: '', status: 'DUPLICATE', error_message: 'Duplicate registration number in file.' },
+            ],
+          },
+        };
+      }
+      if (url === '/admin/imports/job-min/confirm/') {
+        return {
+          data: {
+            job: {
+              id: 'job-min',
+              batch_name: 'CSE A',
+              batch_code: 'CSL-CSE-A',
+              status: 'COMPLETED',
+              total_rows: 2,
+              valid_rows: 1,
+              created_count: 1,
+              failed_count: 0,
+              skipped_count: 1,
+            },
+            rows: [
+              { id: 'r1', row_number: 2, full_name: 'Arun Kumar', registration_number: '26CS1048', email: '', status: 'CREATED', error_message: '' },
+              { id: 'r2', row_number: 3, full_name: 'Duplicate Arun', registration_number: '26CS1048', email: '', status: 'DUPLICATE', error_message: 'Duplicate registration number in file.' },
+            ],
+          },
+        };
+      }
+      return { data: {} };
+    });
+
+    window.history.pushState({}, '', '/admin/imports');
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /download sample excel/i }));
+    expect(getSpy).toHaveBeenCalledWith('/admin/imports/sample-xlsx/', {
+      responseType: 'blob',
+      timeout: IMPORT_REQUEST_TIMEOUT_MS,
+    });
+    createObjSpy.mockRestore();
+    revokeObjSpy.mockRestore();
+
+    const dropzone = screen.getByRole('button', { name: /csv file upload dropzone/i });
+    const minimalCsv = new File(['full_name,registration_number\nArun Kumar,26CS1048\nDuplicate Arun,26CS1048\n'], 'minimal.csv', { type: 'text/csv' });
+    fireEvent.drop(dropzone, { dataTransfer: { files: [minimalCsv] } });
+
+    await user.click(await screen.findByRole('button', { name: /upload & parse file/i }));
+    await user.selectOptions(await screen.findByLabelText(/target college/i), 'c1');
+    await user.selectOptions(await screen.findByLabelText(/target department/i), 'd1');
+    await user.selectOptions(await screen.findByLabelText(/select existing batch/i), 'b1');
+
+    const validateBtn = screen.getByRole('button', { name: /validate & preview records/i });
+    expect(validateBtn).not.toBeDisabled();
+    await user.click(validateBtn);
+
+    expect(await screen.findByText(/duplicate registration number in file/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /confirm & import 1 valid students/i }));
+
+    expect(await screen.findByText(/step 4 — import results/i)).toBeInTheDocument();
+    expect(screen.getByText(/plaintext passwords are never exposed in bulk import results/i)).toBeInTheDocument();
   });
 });

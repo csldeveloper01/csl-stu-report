@@ -2,7 +2,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useNavigate } from 'react-router-dom';
-import { api, extractApiError } from '../../api/client';
+import { api, extractApiError, setAccessToken } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { Button } from '../../components/ui/Button';
@@ -39,7 +39,6 @@ export function ChangePasswordForm({ forced = false }: { forced?: boolean }) {
     try {
       const res = await api.post<{ access?: string }>('/auth/change-password/', values);
       if (res.data?.access) {
-        const { setAccessToken } = await import('../../api/client');
         setAccessToken(res.data.access);
       }
       const updated = await refreshUser();
@@ -55,6 +54,14 @@ export function ChangePasswordForm({ forced = false }: { forced?: boolean }) {
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 max-w-md">
+      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
+        <p className="font-semibold text-slate-800">Password requirements</p>
+        <ul className="list-disc pl-4 space-y-0.5">
+          <li>Minimum 8 characters</li>
+          <li>Cannot be entirely numeric or an easily guessed common password</li>
+          <li>New password and confirmation must match</li>
+        </ul>
+      </div>
       <Input label="Current Password" type="password" error={errors.current_password?.message} {...register('current_password')} />
       <Input label="New Password" type="password" error={errors.new_password?.message} {...register('new_password')} />
       <Input label="Confirm New Password" type="password" error={errors.confirm_password?.message} {...register('confirm_password')} />

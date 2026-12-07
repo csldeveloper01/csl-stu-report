@@ -7,12 +7,14 @@ from apps.imports.views import (
     ImportHistoryListView,
     ImportParseView,
     ImportRetryView,
+    ImportSampleXlsxView,
     ImportSelectSheetView,
     ImportValidateView,
 )
 
 urlpatterns = [
     path("imports/", ImportHistoryListView.as_view(), name="admin-import-history"),
+    path("imports/sample-xlsx/", ImportSampleXlsxView.as_view(), name="admin-import-sample-xlsx"),
     path("imports/parse/", ImportParseView.as_view(), name="admin-import-parse"),
     path("imports/<uuid:pk>/", ImportDetailView.as_view(), name="admin-import-detail"),
     path("imports/<uuid:pk>/select-sheet/", ImportSelectSheetView.as_view(), name="admin-import-select-sheet"),

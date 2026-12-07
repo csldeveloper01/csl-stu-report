@@ -23,18 +23,18 @@ export function StudentDetailsView({ data }: { data: StudentProfileDetailsPayloa
               <p className="text-slate-500">Registration Number</p>
               <p className="font-mono font-semibold text-slate-900 mt-0.5">{student.registration_number}</p>
             </div>
-            <div>
-              <p className="text-slate-500">Email Address</p>
-              <p className="font-medium text-slate-800 mt-0.5 break-all">
-                {student.email || <span className="text-slate-400">Not recorded</span>}
-              </p>
-            </div>
-            <div>
-              <p className="text-slate-500">Mobile Number</p>
-              <p className="font-mono font-medium text-slate-900 mt-0.5">
-                {student.mobile_number || <span className="text-slate-400 font-sans">Not recorded</span>}
-              </p>
-            </div>
+            {student.email && (
+              <div>
+                <p className="text-slate-500">Email Address</p>
+                <p className="font-medium text-slate-800 mt-0.5 break-all">{student.email}</p>
+              </div>
+            )}
+            {student.mobile_number && (
+              <div>
+                <p className="text-slate-500">Mobile Number</p>
+                <p className="font-mono font-medium text-slate-900 mt-0.5">{student.mobile_number}</p>
+              </div>
+            )}
           </CardContent>
         </Card>
 

@@ -493,3 +493,34 @@ class ImportErrorReportCsvView(APIView):
         response = HttpResponse(buffer.getvalue(), content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = f'attachment; filename="import_errors_{job.id}.csv"'
         return response
+
+
+class ImportSampleXlsxView(APIView):
+    permission_classes = [IsSuperuserRole]
+
+    def get(self, request):
+        import openpyxl
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Students"
+        headers = ["full_name", "registration_number", "email", "mobile_number"]
+        ws.append(headers)
+        rows = [
+            ["Arun Kumar", "26CS1048", "", ""],
+            ["Maria Joseph", "23CSEABX", "maria.joseph@example.com", "9876500002"],
+            ["Karthik Rajan", "26CSE0003", "", "0987650003"],
+        ]
+        for r_idx, row in enumerate(rows, start=2):
+            for c_idx, val in enumerate(row, start=1):
+                cell = ws.cell(row=r_idx, column=c_idx, value=val)
+                cell.number_format = "@"
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        response = HttpResponse(
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = 'attachment; filename="csl_student_import_template.xlsx"'
+        return response

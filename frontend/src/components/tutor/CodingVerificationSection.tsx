@@ -17,8 +17,8 @@ export interface TutorCodingSubmissionRow {
   id: string;
   student_id: string;
   student_name: string;
-  student_email: string;
-  student_mobile_number: string;
+  student_email: string | null;
+  student_mobile_number?: string;
   registration_number: string;
   batch: string;
   batch_name: string;
@@ -394,8 +394,9 @@ export function CodingVerificationSection({
               <div className="space-y-1">
                 <p className="text-slate-500">Student</p>
                 <p className="font-semibold text-slate-900">{selected.student_name}</p>
-                <p className="text-slate-600">{selected.student_email}</p>
-                <p className="text-slate-600">Mobile: {selected.student_mobile_number || 'Not recorded'}</p>
+                <p className="font-mono text-slate-700">{selected.registration_number}</p>
+                {selected.student_email && <p className="text-slate-600">{selected.student_email}</p>}
+                {selected.student_mobile_number && <p className="text-slate-600">Mobile: {selected.student_mobile_number}</p>}
               </div>
               <div className="space-y-1">
                 <p className="text-slate-500">Submission Metadata</p>

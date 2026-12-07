@@ -73,10 +73,10 @@ interface ImportRow {
 }
 
 const REQUIRED_COLUMNS_DOC = [
-  { column: 'full_name', description: "Required. Student's full name (min 3 letters)", example: 'Arun Kumar' },
-  { column: 'registration_number', description: 'Required. Unique registration number (min 4 chars)', example: '26CS1048' },
-  { column: 'email', description: 'Optional. Student email address if available', example: 'arun@example.com' },
-  { column: 'mobile_number', description: 'Optional. Student mobile number (8–15 digits)', example: '9876500001' },
+  { column: 'full_name', required: true, description: "Student's full name (min 3 letters)", example: 'Arun Kumar' },
+  { column: 'registration_number', required: true, description: 'Unique registration number (min 4 chars)', example: '26CS1048' },
+  { column: 'email', required: false, description: 'Optional student email address', example: 'arun@example.com' },
+  { column: 'mobile_number', required: false, description: 'Optional mobile number (8–15 digits)', example: '9876500001' },
 ];
 
 export function StudentImportPage() {
@@ -159,6 +159,23 @@ export function StudentImportPage() {
     link.download = 'csl_student_import_template.csv';
     link.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadSampleXlsx = async () => {
+    try {
+      const res = await api.get<Blob>('/admin/imports/sample-xlsx/', {
+        responseType: 'blob',
+        timeout: IMPORT_REQUEST_TIMEOUT_MS,
+      });
+      const url = URL.createObjectURL(res.data);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'csl_student_import_template.xlsx';
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to download Excel sample template.'), 'error');
+    }
   };
 
   const handleSelectCandidateFile = async (file: File | null) => {
@@ -430,6 +447,9 @@ export function StudentImportPage() {
             <Button variant="outline" icon={<Download className="h-4 w-4" />} onClick={handleDownloadSampleCsv}>
               Download Sample CSV
             </Button>
+            <Button variant="outline" icon={<FileSpreadsheet className="h-4 w-4" />} onClick={handleDownloadSampleXlsx}>
+              Download Sample Excel
+            </Button>
             {step !== 'UPLOAD' && (
               <Button variant="outline" disabled={busy} onClick={resetWizard}>
                 Start New Import
@@ -457,6 +477,7 @@ export function StudentImportPage() {
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200">
                       <th className="px-3.5 py-2 font-semibold text-slate-700">Column</th>
+                      <th className="px-3.5 py-2 font-semibold text-slate-700">Required</th>
                       <th className="px-3.5 py-2 font-semibold text-slate-700">Description</th>
                       <th className="px-3.5 py-2 font-semibold text-slate-700">Example</th>
                     </tr>
@@ -465,6 +486,17 @@ export function StudentImportPage() {
                     {REQUIRED_COLUMNS_DOC.map((col) => (
                       <tr key={col.column}>
                         <td className="px-3.5 py-2 font-mono font-semibold text-slate-900">{col.column}</td>
+                        <td className="px-3.5 py-2">
+                          {col.required ? (
+                            <span className="inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Required
+                            </span>
+                          ) : (
+                            <span className="inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
+                              Optional
+                            </span>
+                          )}
+                        </td>
                         <td className="px-3.5 py-2 text-slate-600">{col.description}</td>
                         <td className="px-3.5 py-2 font-mono text-slate-700">{col.example}</td>
                       </tr>
@@ -673,14 +705,14 @@ export function StudentImportPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <Select
-                  label="Full Name Column (full_name)"
+                  label="Full Name Column (full_name) *"
                   placeholder="Select column"
                   value={mapping.full_name}
                   onChange={(e) => setMapping({ ...mapping, full_name: e.target.value })}
                   options={headerOptions}
                 />
                 <Select
-                  label="Register No Column (registration_number)"
+                  label="Register No Column (registration_number) *"
                   placeholder="Select column"
                   value={mapping.registration_number}
                   onChange={(e) => setMapping({ ...mapping, registration_number: e.target.value })}
@@ -831,9 +863,9 @@ export function StudentImportPage() {
                   data={previewRows}
                   columns={[
                     { key: 'row', header: 'Row', render: (r) => <span className="font-mono text-xs">{r.row_number}</span> },
-                    { key: 'name', header: 'Name', render: (r) => r.full_name || '—' },
-                    { key: 'reg', header: 'Reg. No', render: (r) => <span className="font-mono text-xs">{r.registration_number || '—'}</span> },
-                    { key: 'email', header: 'Email', render: (r) => r.email || '—' },
+                    { key: 'reg', header: 'Reg. No', render: (r) => <span className="font-mono text-xs font-semibold">{r.registration_number || '—'}</span> },
+                    { key: 'name', header: 'Full Name', render: (r) => r.full_name || '—' },
+                    { key: 'email', header: 'Email (Optional)', render: (r) => r.email || '—' },
                     { key: 'status', header: 'Validation', render: (r) => <StatusBadge status={r.status} /> },
                     { key: 'err', header: 'Notes', render: (r) => <span className="text-xs text-rose-700">{r.error_message || 'Ready'}</span> },
                   ]}
@@ -862,7 +894,9 @@ export function StudentImportPage() {
                         Batch: {activeJob.batch_name} ({activeJob.batch_code})
                       </p>
                       <p className="text-xs text-slate-500">
-                        Passwords were generated as <span className="font-mono">RegNoLast4-MobileLast4</span> and securely hashed without logging plaintext values.
+                        Initial passwords were generated as{' '}
+                        <span className="font-mono">Last 4 of RegNo + &quot;-&quot; + First 3 letters of Full Name</span>{' '}
+                        (e.g. <span className="font-mono">1048-Aru</span>) and Argon2-hashed. Plaintext passwords are never exposed in bulk import results; imported students sign in with Registration Number and must change their password on first login.
                       </p>
                     </div>
                   </div>
