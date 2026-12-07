@@ -1,6 +1,9 @@
+from django.utils import timezone
 from rest_framework import serializers
 
 from apps.imports.models import ImportJob, ImportRow
+
+STALE_PROCESSING_SECONDS = 180
 
 
 class ImportRowSerializer(serializers.ModelSerializer):
@@ -24,6 +27,14 @@ class ImportJobSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(source="department.name", read_only=True, default=None)
     batch_name = serializers.CharField(source="batch.name", read_only=True, default=None)
     batch_code = serializers.CharField(source="batch.code", read_only=True, default=None)
+    is_stale_processing = serializers.SerializerMethodField()
+
+    def get_is_stale_processing(self, obj) -> bool:
+        if obj.status != ImportJob.Status.PROCESSING:
+            return False
+        if not obj.processing_started_at:
+            return True
+        return (timezone.now() - obj.processing_started_at).total_seconds() >= STALE_PROCESSING_SECONDS
 
     class Meta:
         model = ImportJob
@@ -53,7 +64,10 @@ class ImportJobSerializer(serializers.ModelSerializer):
             "failed_count",
             "skipped_count",
             "created_at",
+            "processing_started_at",
             "completed_at",
+            "last_error",
+            "is_stale_processing",
         ]
 
 

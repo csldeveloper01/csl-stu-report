@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -60,6 +61,10 @@ interface ImportJob {
   failed_count: number;
   skipped_count: number;
   created_at: string;
+  processing_started_at?: string | null;
+  completed_at?: string | null;
+  last_error?: string;
+  is_stale_processing?: boolean;
 }
 
 interface ImportRow {
@@ -121,6 +126,7 @@ export function StudentImportPage() {
   } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
+  const [pollingJobId, setPollingJobId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!busy) return;
@@ -130,6 +136,45 @@ export function StudentImportPage() {
       setSlowOperation(false);
     };
   }, [busy]);
+
+  useEffect(() => {
+    if (!pollingJobId) return;
+    let cancelled = false;
+    let attempts = 0;
+    const maxAttempts = 20;
+
+    const timer = window.setInterval(async () => {
+      attempts += 1;
+      try {
+        const detail = await api.get<{ job: ImportJob; rows: ImportRow[] }>(`/admin/imports/${pollingJobId}/`, {
+          timeout: IMPORT_REQUEST_TIMEOUT_MS,
+        });
+        if (cancelled) return;
+        const job = detail.data.job;
+        if (job.status !== 'PROCESSING' || job.is_stale_processing || attempts >= maxAttempts) {
+          setPollingJobId(null);
+          setActiveJob(job);
+          setPreviewRows(detail.data.rows);
+          qc.invalidateQueries({ queryKey: ['import-history'] });
+          qc.invalidateQueries({ queryKey: ['admin-students'] });
+          qc.invalidateQueries({ queryKey: ['batches'] });
+          if (job.status !== 'PROCESSING') {
+            setActionError(job.last_error || null);
+            setStep('SUMMARY');
+          }
+        }
+      } catch {
+        if (attempts >= maxAttempts && !cancelled) {
+          setPollingJobId(null);
+        }
+      }
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [pollingJobId, qc]);
 
   const collegesQuery = useQuery({
     queryKey: ['colleges-all'],
@@ -308,24 +353,41 @@ export function StudentImportPage() {
       const detail = await api.get<{ job: ImportJob; rows: ImportRow[] }>(`/admin/imports/${jobId}/`, {
         timeout: IMPORT_REQUEST_TIMEOUT_MS,
       });
-      setActiveJob(detail.data.job);
+      const job = detail.data.job;
+      setActiveJob(job);
       setPreviewRows(detail.data.rows);
       qc.invalidateQueries({ queryKey: ['import-history'] });
       qc.invalidateQueries({ queryKey: ['admin-students'] });
       qc.invalidateQueries({ queryKey: ['batches'] });
 
-      if (detail.data.job.status === 'COMPLETED' || detail.data.job.status === 'PARTIAL') {
+      if (job.status === 'COMPLETED' || job.status === 'PARTIAL' || job.status === 'FAILED') {
+        setPollingJobId(null);
         setStep('SUMMARY');
-        notify(
-          `Import finished on the server: ${detail.data.job.created_count} created, ${detail.data.job.skipped_count} skipped, ${detail.data.job.failed_count} failed.`,
-          'success'
-        );
+        if (job.status === 'FAILED') {
+          const errText = job.last_error || `Import failed (${job.failed_count} failed, ${job.skipped_count} skipped).`;
+          setActionError(errText);
+          notify(errText, 'error');
+        } else {
+          notify(
+            `Import finished on the server: ${job.created_count} created, ${job.skipped_count} skipped, ${job.failed_count} failed.`,
+            'success'
+          );
+        }
         return true;
       }
-      if (detail.data.job.status === 'PROCESSING') {
-        setActionError(
-          'Import is still running on the server. Check Import History shortly or use Retry once processing settles.'
-        );
+      if (job.status === 'PROCESSING') {
+        if (job.is_stale_processing) {
+          setPollingJobId(null);
+          setActionError(
+            'A previous import execution stalled. Safe partial progress was preserved; you can Retry remaining rows.'
+          );
+          setStep('SUMMARY');
+        } else {
+          setPollingJobId(job.id);
+          setActionError(
+            'Import is actively running on the server. Status will update automatically once complete.'
+          );
+        }
         return true;
       }
     } catch {
@@ -345,10 +407,11 @@ export function StudentImportPage() {
         job: ImportJob;
         rows: ImportRow[];
       }>(`/admin/imports/${activeJob.id}/confirm/`, undefined, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
+      setPollingJobId(null);
       setActiveJob(res.data.job);
       setPreviewRows(res.data.rows);
       setStep('SUMMARY');
-      if (res.data.job.failed_count > 0) {
+      if (res.data.job.failed_count > 0 || res.data.job.status === 'FAILED') {
         notify(
           `Import finished: ${res.data.job.created_count} created, ${res.data.job.failed_count} failed. Review the error report for details.`,
           'error'
@@ -360,12 +423,14 @@ export function StudentImportPage() {
       qc.invalidateQueries({ queryKey: ['admin-students'] });
       qc.invalidateQueries({ queryKey: ['batches'] });
     } catch (err) {
-      if (isRequestTimeoutError(err) && (await reconcileTimedOutJob(activeJob.id))) {
+      const isConflict = isAxiosError(err) && err.response?.status === 409;
+      if ((isRequestTimeoutError(err) || isConflict) && (await reconcileTimedOutJob(activeJob.id))) {
         return;
       }
       const msg = extractApiError(err);
       setActionError(msg);
       notify(msg, 'error');
+      qc.invalidateQueries({ queryKey: ['import-history'] });
     } finally {
       inFlightRef.current = false;
       setBusy(false);
@@ -378,27 +443,34 @@ export function StudentImportPage() {
     inFlightRef.current = true;
     setBusy(true);
     setActionError(null);
-    setProcessingLabel('Retrying failed rows safely without duplicating existing accounts...');
+    setProcessingLabel('Retrying eligible rows safely without duplicating existing student accounts...');
     try {
       const res = await api.post<{
         job: ImportJob;
         rows: ImportRow[];
       }>(`/admin/imports/${jobId}/retry/`, undefined, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
-      notify(`Retry complete: ${res.data.job.created_count} total created.`, 'success');
-      if (activeJob?.id === jobId) {
-        setActiveJob(res.data.job);
-        setPreviewRows(res.data.rows);
+      setPollingJobId(null);
+      setActiveJob(res.data.job);
+      setPreviewRows(res.data.rows);
+      setStep('SUMMARY');
+      if (res.data.job.failed_count > 0 || res.data.job.status === 'FAILED') {
+        notify(`Retry finished: ${res.data.job.created_count} created, ${res.data.job.failed_count} failed.`, 'error');
+      } else {
+        notify(`Retry complete: ${res.data.job.created_count} total created.`, 'success');
       }
       qc.invalidateQueries({ queryKey: ['import-history'] });
       qc.invalidateQueries({ queryKey: ['admin-students'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
     } catch (err) {
-      if (isRequestTimeoutError(err)) {
-        await reconcileTimedOutJob(jobId);
-      } else {
-        const msg = extractApiError(err);
-        setActionError(msg);
-        notify(msg, 'error');
+      const isConflict = isAxiosError(err) && err.response?.status === 409;
+      if ((isRequestTimeoutError(err) || isConflict) && (await reconcileTimedOutJob(jobId))) {
+        return;
       }
+      const msg = extractApiError(err);
+      setActionError(msg);
+      notify(msg, 'error');
+      qc.invalidateQueries({ queryKey: ['import-history'] });
+      qc.invalidateQueries({ queryKey: ['admin-students'] });
     } finally {
       inFlightRef.current = false;
       setBusy(false);
@@ -902,8 +974,10 @@ export function StudentImportPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <StatusBadge status={activeJob.status} />
-                    {(activeJob.failed_count > 0 || activeJob.status === 'FAILED') && (
-                      <Button size="sm" variant="outline" loading={busy} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => handleRetryJob(activeJob.id)}>
+                    {(activeJob.status === 'FAILED' ||
+                      (activeJob.status === 'PARTIAL' && activeJob.failed_count > 0) ||
+                      (activeJob.status === 'PROCESSING' && activeJob.is_stale_processing)) && (
+                      <Button size="sm" variant="outline" loading={busy} disabled={busy} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => handleRetryJob(activeJob.id)}>
                         Retry Failed Rows
                       </Button>
                     )}
@@ -914,6 +988,11 @@ export function StudentImportPage() {
                     )}
                   </div>
                 </div>
+                {activeJob.last_error && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    {activeJob.last_error}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="p-3 rounded-lg bg-white border border-slate-200 text-center">
@@ -994,10 +1073,15 @@ export function StudentImportPage() {
                   className: 'text-right',
                   render: (r) => (
                     <div className="flex items-center justify-end gap-1.5">
-                      {(r.failed_count > 0 || r.status === 'FAILED' || r.status === 'PROCESSING') && (
+                      {(r.status === 'FAILED' ||
+                        (r.status === 'PARTIAL' && r.failed_count > 0) ||
+                        (r.status === 'PROCESSING' && r.is_stale_processing)) && (
                         <Button size="sm" variant="outline" loading={busy} disabled={busy} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => handleRetryJob(r.id)}>
                           Retry
                         </Button>
+                      )}
+                      {r.status === 'PROCESSING' && !r.is_stale_processing && (
+                        <span className="text-xs text-slate-500">Running...</span>
                       )}
                       {(r.skipped_count > 0 || r.failed_count > 0) && (
                         <Button size="sm" variant="outline" icon={<Download className="h-3.5 w-3.5" />} onClick={() => downloadErrorsCsv(r.id)}>

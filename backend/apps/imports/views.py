@@ -1,10 +1,14 @@
 import csv
 import io
+import logging
 from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
-from django.db import IntegrityError, transaction
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import DatabaseError, IntegrityError, close_old_connections, transaction
+from django.db.models import Count
+from django.db.models.functions import Lower
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -17,7 +21,16 @@ from apps.accounts.models import User
 from apps.accounts.permissions import IsSuperuserRole
 from apps.audit.services import log_audit
 from apps.imports.models import ImportJob, ImportRow
-from apps.imports.serializers import ImportJobSerializer, ImportRowSerializer, ImportValidateRequestSerializer
+from apps.imports.serializers import (
+    STALE_PROCESSING_SECONDS,
+    ImportJobSerializer,
+    ImportRowSerializer,
+    ImportValidateRequestSerializer,
+)
+
+logger = logging.getLogger(__name__)
+MAX_SYNC_IMPORT_ROWS = 500
+IMPORT_EXEC_CHUNK_SIZE = 50
 from apps.imports.services import (
     generate_student_import_password,
     guess_column_mapping,
@@ -170,6 +183,17 @@ class ImportValidateView(APIView):
 
         sheet = data.get("sheet_name") or job.selected_sheet or None
         parsed = parse_uploaded_tabular_file(job.uploaded_file.path, job.file_type, sheet_name=sheet)
+        if len(parsed["rows"]) > MAX_SYNC_IMPORT_ROWS:
+            return Response(
+                {
+                    "error": {
+                        "code": "row_limit_exceeded",
+                        "message": f"Maximum {MAX_SYNC_IMPORT_ROWS} rows are supported per import file (found {len(parsed['rows'])}). Please split larger rosters into batches of up to {MAX_SYNC_IMPORT_ROWS} students.",
+                        "details": {"max_rows": MAX_SYNC_IMPORT_ROWS, "row_count": len(parsed["rows"])},
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         validated_rows = validate_import_rows(parsed["rows"], data["column_mapping"])
 
         job.rows.all().delete()
@@ -219,74 +243,131 @@ class ImportValidateView(APIView):
         )
 
 
+def _recalculate_job_counts(job: ImportJob) -> tuple[int, int, int]:
+    counts = {
+        row["status"]: row["cnt"]
+        for row in job.rows.values("status").annotate(cnt=Count("id"))
+    }
+    return (
+        counts.get(ImportRow.Status.CREATED, 0),
+        counts.get(ImportRow.Status.FAILED, 0),
+        counts.get(ImportRow.Status.SKIPPED, 0),
+    )
+
+
 def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Response:
-    """Atomically claim ImportJob and execute row persistence idempotently without leaking tokens."""
+    """Atomically claim ImportJob and execute row persistence idempotently in safe chunks."""
     with transaction.atomic():
         job = get_object_or_404(
             ImportJob.objects.select_for_update(),
             id=job_id,
         )
-        if job.status == ImportJob.Status.PROCESSING and not allow_retry:
-            return Response(
-                {"error": {"code": "already_processing", "message": "Import job is already being processed.", "details": None}},
-                status=status.HTTP_409_CONFLICT,
+        is_stale_processing = (
+            job.status == ImportJob.Status.PROCESSING
+            and (
+                job.processing_started_at is None
+                or (timezone.now() - job.processing_started_at).total_seconds() >= STALE_PROCESSING_SECONDS
             )
+        )
         if job.status == ImportJob.Status.COMPLETED:
             return Response(
-                {"error": {"code": "already_completed", "message": "Import job has already completed.", "details": None}},
+                {
+                    "error": {
+                        "code": "already_completed",
+                        "message": "Import job has already completed.",
+                        "details": {"status": job.status, "created_count": job.created_count},
+                    },
+                    "job": ImportJobSerializer(job).data,
+                },
                 status=status.HTTP_409_CONFLICT,
             )
-        allowed_statuses = (
-            (ImportJob.Status.VALIDATED, ImportJob.Status.PARTIAL, ImportJob.Status.FAILED, ImportJob.Status.PROCESSING)
-            if allow_retry
-            else (ImportJob.Status.VALIDATED,)
-        )
-        if job.status not in allowed_statuses:
+        if job.status == ImportJob.Status.PROCESSING and (not allow_retry or not is_stale_processing):
+            return Response(
+                {
+                    "error": {
+                        "code": "already_processing",
+                        "message": (
+                            "Import job is currently being processed. Please wait for it to finish."
+                            if not is_stale_processing
+                            else "Import job is stuck in PROCESSING state. Use Retry to recover remaining rows."
+                        ),
+                        "details": {
+                            "status": job.status,
+                            "is_stale_processing": is_stale_processing,
+                            "processing_started_at": job.processing_started_at.isoformat() if job.processing_started_at else None,
+                        },
+                    },
+                    "job": ImportJobSerializer(job).data,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        if not allow_retry and job.status != ImportJob.Status.VALIDATED:
             return Response(
                 {
                     "error": {
                         "code": "invalid_job_status",
-                        "message": f"Import job cannot be executed from status {job.status}.",
-                        "details": None,
-                    }
+                        "message": f"Import job is in {job.status} status. Use Retry to process remaining rows.",
+                        "details": {"status": job.status},
+                    },
+                    "job": ImportJobSerializer(job).data,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        if allow_retry and job.status not in (
+            ImportJob.Status.VALIDATED,
+            ImportJob.Status.PARTIAL,
+            ImportJob.Status.FAILED,
+        ) and not is_stale_processing:
+            return Response(
+                {
+                    "error": {
+                        "code": "invalid_job_status",
+                        "message": f"Import job cannot be retried from status {job.status}.",
+                        "details": {"status": job.status},
+                    },
+                    "job": ImportJobSerializer(job).data,
                 },
                 status=status.HTTP_409_CONFLICT,
             )
 
         target_batch = job.batch
         if target_batch is None:
-            if not job.department or not job.new_batch_name:
+            batch_name_clean = (job.new_batch_name or "").strip()
+            if not job.department or not batch_name_clean:
                 return Response(
                     {"error": {"code": "missing_batch", "message": "Department and batch configuration missing.", "details": None}},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            target_batch = Batch.objects.create(department=job.department, name=job.new_batch_name)
+            existing_batch = Batch.objects.filter(department=job.department, name__iexact=batch_name_clean).first()
+            if existing_batch is not None:
+                target_batch = existing_batch
+            else:
+                target_batch = Batch.objects.create(department=job.department, name=batch_name_clean)
+                log_audit(
+                    action="BATCH_CREATED_VIA_IMPORT",
+                    target_type="Batch",
+                    target_id=target_batch.id,
+                    college_id=job.college_id,
+                    batch_id=target_batch.id,
+                    after_data={"name": target_batch.name, "code": target_batch.code},
+                    request=request,
+                )
             job.batch = target_batch
-            log_audit(
-                action="BATCH_CREATED_VIA_IMPORT",
-                target_type="Batch",
-                target_id=target_batch.id,
-                college_id=job.college_id,
-                batch_id=target_batch.id,
-                after_data={"name": target_batch.name, "code": target_batch.code},
-                request=request,
-            )
 
         job.status = ImportJob.Status.PROCESSING
-        job.save(update_fields=["batch", "status"])
+        job.processing_started_at = timezone.now()
+        job.last_error = ""
+        job.save(update_fields=["batch", "status", "processing_started_at", "last_error"])
 
-    created_count = 0
-    failed_count = 0
-    skipped_count = 0
     mobile_col = (job.column_mapping or {}).get("mobile_number", "")
 
     def _persist_row_individually(row_obj: ImportRow, initial_password: str, mobile_clean: str = "") -> bool:
-        nonlocal created_count, failed_count
         try:
             with transaction.atomic():
+                email_val = row_obj.email.strip().lower() if row_obj.email and row_obj.email.strip() else None
                 user = User.objects.create_user(
-                    email=row_obj.email.strip().lower() if row_obj.email and row_obj.email.strip() else None,
-                    full_name=row_obj.full_name,
+                    email=email_val,
+                    full_name=(row_obj.full_name or "").strip()[:150],
                     role=User.Role.STUDENT,
                     password=initial_password,
                     is_active=True,
@@ -296,63 +377,102 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                 student = StudentProfile.objects.create(
                     user=user,
                     batch=target_batch,
-                    registration_number=row_obj.registration_number,
+                    registration_number=row_obj.registration_number.strip().upper(),
                     mobile_number=mobile_clean[:24],
                 )
                 row_obj.status = ImportRow.Status.CREATED
                 row_obj.created_student = student
                 row_obj.error_message = ""
                 row_obj.save(update_fields=["status", "created_student", "error_message"])
-                created_count += 1
                 return True
         except IntegrityError:
             row_obj.status = ImportRow.Status.FAILED
             row_obj.error_message = "Duplicate email or registration number conflict at persistence."
             row_obj.save(update_fields=["status", "error_message"])
-            failed_count += 1
             return False
-        except Exception as exc:
+        except (DatabaseError, DjangoValidationError, ValueError) as exc:
             row_obj.status = ImportRow.Status.FAILED
             row_obj.error_message = str(exc)[:300]
             row_obj.save(update_fields=["status", "error_message"])
-            failed_count += 1
+            return False
+        except Exception as exc:
+            logger.exception("Unexpected error persisting import row_id=%s job_id=%s", row_obj.id, job_id)
+            row_obj.status = ImportRow.Status.FAILED
+            row_obj.error_message = f"{type(exc).__name__}: {str(exc)[:250]}"
+            row_obj.save(update_fields=["status", "error_message"])
             return False
 
     try:
+        close_old_connections()
         all_rows = list(job.rows.all().order_by("row_number"))
         skip_updates = []
         pending_rows = []
 
         for row in all_rows:
             if row.status == ImportRow.Status.CREATED:
-                created_count += 1
-            elif row.status in (ImportRow.Status.INVALID, ImportRow.Status.DUPLICATE, ImportRow.Status.SKIPPED):
+                continue
+            if row.status in (ImportRow.Status.INVALID, ImportRow.Status.DUPLICATE, ImportRow.Status.SKIPPED):
                 if row.status != ImportRow.Status.SKIPPED:
                     row.status = ImportRow.Status.SKIPPED
                     skip_updates.append(row)
-                skipped_count += 1
             else:
                 pending_rows.append(row)
+
+        if len(pending_rows) > MAX_SYNC_IMPORT_ROWS:
+            raise DjangoValidationError(
+                f"Import job has {len(pending_rows)} pending rows, exceeding synchronous limit of {MAX_SYNC_IMPORT_ROWS}."
+            )
 
         if skip_updates:
             ImportRow.objects.bulk_update(skip_updates, ["status"], batch_size=500)
 
         if pending_rows:
-            candidate_emails = {r.email.strip().lower() for r in pending_rows if r.email}
+            candidate_emails = {r.email.strip().lower() for r in pending_rows if r.email and r.email.strip()}
             candidate_regs = {r.registration_number.strip().upper() for r in pending_rows if r.registration_number}
-            existing_emails = set(User.objects.filter(email__in=candidate_emails).values_list("email", flat=True))
-            existing_regs = set(
-                StudentProfile.objects.filter(registration_number__in=candidate_regs).values_list("registration_number", flat=True)
+            existing_emails = (
+                set(
+                    User.objects.annotate(email_lower=Lower("email"))
+                    .filter(email_lower__in=candidate_emails)
+                    .values_list("email_lower", flat=True)
+                )
+                if candidate_emails
+                else set()
+            )
+            existing_regs = (
+                set(
+                    StudentProfile.objects.filter(registration_number__in=candidate_regs).values_list(
+                        "registration_number", flat=True
+                    )
+                )
+                if candidate_regs
+                else set()
             )
             seen_emails = set()
             seen_regs = set()
 
-            prepared = []  # (row, raw_password, user_obj, profile_obj)
+            eligible_items = []  # (row, reg_norm, email_norm, full_name_clean, mobile_clean, raw_pw)
             failed_updates = []
 
             for row in pending_rows:
                 email_norm = row.email.strip().lower() if (row.email and row.email.strip()) else None
-                reg_norm = row.registration_number.strip().upper()
+                reg_norm = (row.registration_number or "").strip().upper()
+                full_name_clean = (row.full_name or "").strip()
+
+                if not reg_norm or len(reg_norm) > 64:
+                    row.status = ImportRow.Status.FAILED
+                    row.error_message = "Registration number is missing or exceeds 64 characters."
+                    failed_updates.append(row)
+                    continue
+                if not full_name_clean or len(full_name_clean) > 150:
+                    row.status = ImportRow.Status.FAILED
+                    row.error_message = "Full name is missing or exceeds 150 characters."
+                    failed_updates.append(row)
+                    continue
+                if email_norm is not None and len(email_norm) > 254:
+                    row.status = ImportRow.Status.FAILED
+                    row.error_message = "Email address exceeds 254 characters."
+                    failed_updates.append(row)
+                    continue
                 if (
                     (email_norm is not None and (email_norm in existing_emails or email_norm in seen_emails))
                     or reg_norm in existing_regs
@@ -361,7 +481,6 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                     row.status = ImportRow.Status.FAILED
                     row.error_message = "Duplicate email or registration number conflict at persistence."
                     failed_updates.append(row)
-                    failed_count += 1
                     continue
 
                 try:
@@ -369,11 +488,28 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                     mobile_clean = str(mobile_raw or "").strip()
                     if mobile_clean.startswith("'"):
                         mobile_clean = mobile_clean[1:].strip()
-                    initial_password = generate_student_import_password(reg_norm, row.full_name)
-                    hashed_password = make_password(initial_password)
+                    initial_password = generate_student_import_password(reg_norm, full_name_clean)
+                    if email_norm is not None:
+                        seen_emails.add(email_norm)
+                    seen_regs.add(reg_norm)
+                    eligible_items.append((row, reg_norm, email_norm, full_name_clean, mobile_clean, initial_password))
+                except Exception as exc:
+                    row.status = ImportRow.Status.FAILED
+                    row.error_message = str(exc)[:300]
+                    failed_updates.append(row)
+
+            if failed_updates:
+                ImportRow.objects.bulk_update(failed_updates, ["status", "error_message"], batch_size=500)
+
+            # Hash and persist in small chunks so DB transactions never stay open during password hashing
+            for idx in range(0, len(eligible_items), IMPORT_EXEC_CHUNK_SIZE):
+                chunk_specs = eligible_items[idx : idx + IMPORT_EXEC_CHUNK_SIZE]
+                chunk_prepared = []
+                for row_obj, reg_norm, email_norm, full_name_clean, mobile_clean, raw_pw in chunk_specs:
+                    hashed_password = make_password(raw_pw)
                     user = User(
                         email=email_norm,
-                        full_name=row.full_name.strip(),
+                        full_name=full_name_clean,
                         role=User.Role.STUDENT,
                         password=hashed_password,
                         is_active=True,
@@ -386,52 +522,72 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                         registration_number=reg_norm,
                         mobile_number=mobile_clean[:24],
                     )
-                    if email_norm is not None:
-                        seen_emails.add(email_norm)
-                    seen_regs.add(reg_norm)
-                    prepared.append((row, initial_password, mobile_clean, user, profile))
-                except Exception as exc:
-                    row.status = ImportRow.Status.FAILED
-                    row.error_message = str(exc)[:300]
-                    failed_updates.append(row)
-                    failed_count += 1
+                    chunk_prepared.append((row_obj, raw_pw, mobile_clean, user, profile))
 
-            if failed_updates:
-                ImportRow.objects.bulk_update(failed_updates, ["status", "error_message"], batch_size=500)
-
-            chunk_size = 100
-            for idx in range(0, len(prepared), chunk_size):
-                chunk = prepared[idx : idx + chunk_size]
-                chunk_users = [item[3] for item in chunk]
-                chunk_profiles = [item[4] for item in chunk]
-                chunk_rows = [item[0] for item in chunk]
+                chunk_users = [item[3] for item in chunk_prepared]
+                chunk_profiles = [item[4] for item in chunk_prepared]
+                chunk_rows = [item[0] for item in chunk_prepared]
                 try:
+                    close_old_connections()
                     with transaction.atomic():
-                        User.objects.bulk_create(chunk_users, batch_size=chunk_size)
-                        StudentProfile.objects.bulk_create(chunk_profiles, batch_size=chunk_size)
-                        for row_obj, _, _, _, profile_obj in chunk:
+                        User.objects.bulk_create(chunk_users, batch_size=IMPORT_EXEC_CHUNK_SIZE)
+                        StudentProfile.objects.bulk_create(chunk_profiles, batch_size=IMPORT_EXEC_CHUNK_SIZE)
+                        for row_obj, _, _, _, profile_obj in chunk_prepared:
                             row_obj.status = ImportRow.Status.CREATED
                             row_obj.created_student = profile_obj
                             row_obj.error_message = ""
                         ImportRow.objects.bulk_update(
-                            chunk_rows, ["status", "created_student", "error_message"], batch_size=chunk_size
+                            chunk_rows,
+                            ["status", "created_student", "error_message"],
+                            batch_size=IMPORT_EXEC_CHUNK_SIZE,
                         )
-                    created_count += len(chunk)
-                except IntegrityError:
-                    for row_obj, raw_pw, mobile_clean, _, _ in chunk:
+                except (IntegrityError, DatabaseError, DjangoValidationError):
+                    for row_obj, raw_pw, mobile_clean, _, _ in chunk_prepared:
                         _persist_row_individually(row_obj, raw_pw, mobile_clean)
-    except Exception:
-        job.created_count = job.rows.filter(status=ImportRow.Status.CREATED).count()
-        job.failed_count = job.rows.filter(status=ImportRow.Status.FAILED).count()
-        job.skipped_count = job.rows.filter(status=ImportRow.Status.SKIPPED).count()
-        job.status = ImportJob.Status.PARTIAL if job.created_count > 0 else ImportJob.Status.FAILED
-        job.save(update_fields=["created_count", "failed_count", "skipped_count", "status"])
-        raise
+    except Exception as exc:
+        logger.exception("Import execution failed for job_id=%s", job_id)
+        close_old_connections()
+        try:
+            created_count, failed_count, skipped_count = _recalculate_job_counts(job)
+            job.created_count = created_count
+            job.failed_count = failed_count
+            job.skipped_count = skipped_count
+            job.processing_started_at = None
+            job.last_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+            job.status = ImportJob.Status.PARTIAL if created_count > 0 else ImportJob.Status.FAILED
+            job.save(
+                update_fields=[
+                    "created_count",
+                    "failed_count",
+                    "skipped_count",
+                    "processing_started_at",
+                    "last_error",
+                    "status",
+                ]
+            )
+            job_data = ImportJobSerializer(job).data
+        except Exception:
+            logger.exception("Failed updating error state for job_id=%s", job_id)
+            job_data = None
+        return Response(
+            {
+                "error": {
+                    "code": "import_execution_failed",
+                    "message": "Import execution encountered an unexpected error. Any already-created student accounts were preserved.",
+                    "details": {"job_id": str(job_id), "error_type": type(exc).__name__},
+                },
+                "job": job_data,
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
+    created_count, failed_count, skipped_count = _recalculate_job_counts(job)
     job.created_count = created_count
     job.failed_count = failed_count
     job.skipped_count = skipped_count
+    job.processing_started_at = None
     job.completed_at = timezone.now()
+    job.last_error = ""
     if created_count == 0 and (failed_count > 0 or skipped_count > 0):
         job.status = ImportJob.Status.FAILED
     elif failed_count > 0 or skipped_count > 0:
