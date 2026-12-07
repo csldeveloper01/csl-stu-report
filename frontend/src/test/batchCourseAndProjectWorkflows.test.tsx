@@ -293,4 +293,84 @@ describe('Batch Courses Completion Tab & Batch Project Assignment UI', () => {
       )
     );
   });
+
+  it('allows Tutor to assign a batch to a course from Tutor Courses and handles duplicate/validation errors cleanly', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(apiClient, 'refreshAccessToken').mockResolvedValue('mock-tutor-token');
+
+    const postSpy = vi
+      .spyOn(api, 'post')
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { data: { error: { message: 'This course is already assigned to the selected batch.' } } },
+      })
+      .mockResolvedValueOnce({ data: { id: 'bca-1', batch: 'b1' } });
+
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/auth/me/') {
+        return {
+          data: {
+            id: 'tut1',
+            email: 'tutor1@csl.local',
+            full_name: 'Tutor One',
+            role: 'TUTOR',
+            is_active: true,
+            must_change_password: false,
+            created_at: '2026-12-01T00:00:00Z',
+            organisational_context: { assigned_batches_count: 1, assigned_batches: [] },
+          },
+        };
+      }
+      if (url === '/tutor/courses/') {
+        return {
+          data: {
+            count: 1,
+            results: [
+              {
+                id: 'course-1',
+                title: 'System Design 101',
+                description: 'Scalability fundamentals',
+                learning_objectives: 'Master distributed systems',
+                is_locked: false,
+                topics_count: 3,
+                assignments_count: 0,
+                created_at: '2026-12-01T00:00:00Z',
+              },
+            ],
+          },
+        };
+      }
+      if (url === '/tutor/batches/') {
+        return {
+          data: [{ id: 'b1', name: 'CSE Batch A', code: 'CSL-CSE-A', students_count: 30 }],
+        };
+      }
+      return { data: {} };
+    });
+
+    window.history.pushState({}, '', '/tutor/courses');
+    render(<App />);
+
+    expect(await screen.findByText('System Design 101')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /assign batch/i }));
+    const dialog = await screen.findByRole('dialog');
+
+    const batchSelect = within(dialog).getByLabelText(/target assigned batch/i);
+    await user.selectOptions(batchSelect, 'b1');
+
+    // First submit displays backend validation/duplicate error cleanly inside the modal without closing
+    await user.click(within(dialog).getByRole('button', { name: /assign to batch/i }));
+    expect(
+      await within(dialog).findByText(/this course is already assigned to the selected batch/i)
+    ).toBeInTheDocument();
+
+    // Second submit succeeds and calls the exact assign-batch endpoint
+    await user.click(within(dialog).getByRole('button', { name: /assign to batch/i }));
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenLastCalledWith('/tutor/courses/course-1/assign-batch/', {
+        batch_id: 'b1',
+      })
+    );
+  });
 });

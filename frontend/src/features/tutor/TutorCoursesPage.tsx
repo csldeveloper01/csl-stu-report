@@ -45,6 +45,7 @@ export function TutorCoursesPage() {
   const [objectives, setObjectives] = useState('');
   const [assignCourse, setAssignCourse] = useState<CourseSummary | null>(null);
   const [selectedBatchId, setSelectedBatchId] = useState('');
+  const [assignError, setAssignError] = useState('');
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['tutor-courses'],
@@ -81,16 +82,25 @@ export function TutorCoursesPage() {
 
   const assignMutation = useMutation({
     mutationFn: async () => {
-      if (!assignCourse) return;
+      if (!assignCourse || !selectedBatchId) return;
       return (await api.post(`/tutor/courses/${assignCourse.id}/assign-batch/`, { batch_id: selectedBatchId })).data;
     },
-    onSuccess: () => {
+    onSuccess: (_data, _vars, _ctx) => {
+      const assignedId = assignCourse?.id;
       notify('Course assigned to batch. Curriculum is now locked.', 'success');
       setAssignCourse(null);
       setSelectedBatchId('');
+      setAssignError('');
       qc.invalidateQueries({ queryKey: ['tutor-courses'] });
+      if (assignedId) qc.invalidateQueries({ queryKey: ['tutor-course-detail', assignedId] });
+      qc.invalidateQueries({ queryKey: ['tutor-batch-course-completions'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
     },
-    onError: (err) => notify(extractApiError(err), 'error'),
+    onError: (err) => {
+      const msg = extractApiError(err);
+      setAssignError(msg);
+      notify(msg, 'error');
+    },
   });
 
   if (isLoading) return <LoadingState message="Loading courses..." />;
@@ -142,6 +152,7 @@ export function TutorCoursesPage() {
                     onClick={() => {
                       setAssignCourse(c);
                       setSelectedBatchId('');
+                      setAssignError('');
                     }}
                   >
                     Assign Batch
@@ -182,27 +193,67 @@ export function TutorCoursesPage() {
 
       <Modal
         open={Boolean(assignCourse)}
-        onClose={() => setAssignCourse(null)}
+        onClose={() => {
+          if (assignMutation.isPending) return;
+          setAssignCourse(null);
+          setAssignError('');
+        }}
         title={`Assign Course — ${assignCourse?.title || ''}`}
         description="Assigning locks the course structure, title, topics, and subtopics permanently."
       >
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (!selectedBatchId || assignMutation.isPending) return;
+            setAssignError('');
             assignMutation.mutate();
           }}
           className="space-y-4"
         >
+          {assignCourse && assignCourse.topics_count === 0 && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              Add at least one topic in the curriculum builder before assigning this course to a batch.
+            </div>
+          )}
+          {(batchesQuery.data || []).length === 0 && !batchesQuery.isLoading && (
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+              No active batches are currently assigned to your account.
+            </div>
+          )}
+          {assignError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+              {assignError}
+            </div>
+          )}
           <Select
             label="Target Assigned Batch"
             placeholder="Select batch..."
             value={selectedBatchId}
-            onChange={(e) => setSelectedBatchId(e.target.value)}
+            onChange={(e) => {
+              setSelectedBatchId(e.target.value);
+              setAssignError('');
+            }}
             options={(batchesQuery.data || []).map((b) => ({ value: b.id, label: `${b.name} (${b.code})` }))}
           />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" type="button" onClick={() => setAssignCourse(null)}>Cancel</Button>
-            <Button type="submit" disabled={!selectedBatchId} loading={assignMutation.isPending}>Assign to Batch</Button>
+            <Button
+              variant="outline"
+              type="button"
+              disabled={assignMutation.isPending}
+              onClick={() => {
+                setAssignCourse(null);
+                setAssignError('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={!selectedBatchId || batchesQuery.isLoading || assignMutation.isPending}
+              loading={assignMutation.isPending}
+            >
+              Assign to Batch
+            </Button>
           </div>
         </form>
       </Modal>

@@ -40,6 +40,10 @@ class BatchCourseAssignmentSummarySerializer(serializers.ModelSerializer):
         fields = ["id", "batch", "batch_name", "batch_code", "assigned_by_name", "assigned_at", "is_active"]
 
 
+class BatchCourseAssignSerializer(serializers.Serializer):
+    batch_id = serializers.UUIDField(required=True)
+
+
 class CourseSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source="created_by.full_name", read_only=True)
     is_locked = serializers.BooleanField(read_only=True)

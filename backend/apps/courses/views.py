@@ -28,6 +28,7 @@ from apps.courses.models import (
     TopicReviewHistory,
 )
 from apps.courses.serializers import (
+    BatchCourseAssignSerializer,
     BatchCourseAssignmentSummarySerializer,
     BatchTopicCompletionSerializer,
     CourseCompletionDecisionSerializer,
@@ -273,7 +274,17 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="assign-batch")
     @transaction.atomic
     def assign_batch(self, request, pk=None):
-        course = get_object_or_404(Course.objects.select_for_update(), id=pk)
+        import uuid
+
+        try:
+            course_uuid = uuid.UUID(str(pk))
+        except (ValueError, TypeError):
+            return Response(
+                {"error": {"code": "invalid_course", "message": "Invalid course identifier.", "details": None}},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        course = get_object_or_404(Course.objects.select_for_update(), id=course_uuid)
         tutor_batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
         # Must be creator or assigned to an already-linked batch of this course
         if course.created_by_id != request.user.id and not BatchCourseAssignment.objects.filter(
@@ -281,12 +292,10 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
         ).exists():
             raise PermissionDenied("You do not have permission to assign this course.")
 
-        batch_id = request.data.get("batch_id")
-        if not batch_id:
-            return Response(
-                {"error": {"code": "missing_batch", "message": "batch_id is required.", "details": None}},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        serializer = BatchCourseAssignSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        batch_id = serializer.validated_data["batch_id"]
+
         if str(batch_id) not in tutor_batch_ids:
             return Response(
                 {"error": {"code": "forbidden_batch", "message": "You can only assign courses to batches assigned to you.", "details": None}},

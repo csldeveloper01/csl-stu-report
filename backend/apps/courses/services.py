@@ -115,14 +115,15 @@ def sync_batch_topic_completion(
 @transaction.atomic
 def sync_assignment_batch_topics(assignment: BatchCourseAssignment) -> list[BatchTopicCompletion]:
     """Ensure every topic in a BatchCourseAssignment has an up-to-date BatchTopicCompletion record."""
+    # Lock the assignment row directly (no outer joins) to serialize concurrent initialization safely in PostgreSQL.
+    BatchCourseAssignment.objects.select_for_update().only("id").get(id=assignment.id)
     topics = list(assignment.course.topics.all().order_by("order_index", "created_at"))
     total_students = StudentProfile.objects.filter(batch_id=assignment.batch_id, user__is_active=True).count()
     existing_map = {
         btc.topic_id: btc
         for btc in BatchTopicCompletion.objects.select_for_update()
         .filter(assignment=assignment)
-        .select_related("approved_by")
-        .prefetch_related("history__actor")
+        .order_by()
     }
 
     submitted_by_topic: dict = {}
