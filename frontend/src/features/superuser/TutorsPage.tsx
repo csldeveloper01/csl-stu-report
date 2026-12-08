@@ -14,7 +14,7 @@ import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { AccountLifecycleBadge } from '../../components/ui/Badge';
 import { PasswordCreationFields, SetPasswordModal } from '../../components/ui/PasswordFields';
-import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
+import { BulkActionBar, DataTable, Pagination, SearchFilterBar, useBulkSelection } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
 const tutorCreateSchema = z
@@ -39,6 +39,8 @@ export function TutorsPage() {
   const qc = useQueryClient();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
+  const tutorSel = useBulkSelection([search, page]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<TutorRecord | null>(null);
   const [showCreatePwd, setShowCreatePwd] = useState(false);
@@ -183,9 +185,37 @@ export function TutorsPage() {
           <ErrorState message={extractApiError(error)} onRetry={refetch} />
         ) : (
           <>
+            <BulkActionBar selectedCount={tutorSel.selectedIds.size} onClear={tutorSel.clearSelection}>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={bulkBusy}
+                onClick={async () => {
+                  setBulkBusy(true);
+                  const res = await Promise.allSettled(
+                    Array.from(tutorSel.selectedIds).map((id) => api.post(`/admin/tutors/${id}/toggle-active/`))
+                  );
+                  const ok = res.filter((r) => r.status === 'fulfilled').length;
+                  const fail = res.length - ok;
+                  setBulkBusy(false);
+                  if (ok > 0) notify(`Updated status for ${ok} tutor(s).`, 'success');
+                  if (fail > 0) notify(`${fail} tutor(s) could not be updated.`, 'error');
+                  tutorSel.clearSelection();
+                  qc.invalidateQueries({ queryKey: ['admin-tutors'] });
+                  qc.invalidateQueries({ queryKey: ['tutors-all'] });
+                }}
+                icon={<Power className="h-3.5 w-3.5" />}
+              >
+                Toggle Status
+              </Button>
+            </BulkActionBar>
             <DataTable
               rowKey={(r) => r.id}
               data={data?.results || []}
+              selectable
+              selectedIds={tutorSel.selectedIds}
+              onToggleRow={tutorSel.toggleRow}
+              onToggleAllPage={tutorSel.toggleAllPage}
               emptyTitle="No tutors found"
               emptyDescription="Create tutor accounts and allocate them to batches."
               columns={[

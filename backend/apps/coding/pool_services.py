@@ -53,7 +53,13 @@ def calculate_batch_problem_requirements(
 
     shortages = []
     if working_days == 0:
-        shortages.append("Batch timeline has 0 eligible working days.")
+        if batch.duration_days and not (start_date or batch.actual_start_date or batch.planned_start_date):
+            shortages.append(
+                f"Opening date not configured yet ({batch.duration_days}-day duration). "
+                "Configure a planned opening date or confirm it during activation to compute working-day targets."
+            )
+        else:
+            shortages.append("Batch timeline has 0 eligible working days.")
     if imported_lc < req_lc:
         shortages.append(f"LeetCode shortage: {imported_lc}/{req_lc} imported (need {req_lc - imported_lc} more).")
     if imported_hr < req_hr:

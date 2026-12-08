@@ -341,8 +341,80 @@ describe('Redesign Workflows UI', () => {
     await user.type(screen.getByLabelText(/batch name/i), 'New Duration Cohort');
     await user.click(screen.getByRole('button', { name: /^next$/i }));
 
-    await user.type(screen.getByLabelText(/planned opening \/ start date/i), '2026-01-10');
+    // Step 2 now allows Next with duration only (opening date optional) and computes end date when entered
+    const nextBtn = screen.getByRole('button', { name: /^next$/i });
+    expect(nextBtn).not.toBeDisabled();
+    await user.type(screen.getByLabelText(/planned opening date \(optional\)/i), '2026-01-10');
     expect(screen.getByText('2026-02-23')).toBeInTheDocument();
+  });
+
+  it('supports bulk row selection, filter-change reset, and bulk delete confirmation on BatchesPage', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/organisations/batches/') {
+        return {
+          data: {
+            count: 2,
+            results: [
+              {
+                id: 'b1',
+                department: 'dep1',
+                department_name: 'CSE',
+                department_code: 'CSE',
+                college_id: 'col1',
+                college_name: 'Alpha College',
+                name: 'Batch One',
+                code: 'B1',
+                timezone: 'Asia/Kolkata',
+                lifecycle_status: 'INACTIVE',
+                duration_days: 45,
+                is_active: false,
+                students_count: 0,
+                tutors_count: 0,
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'b2',
+                department: 'dep1',
+                department_name: 'CSE',
+                department_code: 'CSE',
+                college_id: 'col1',
+                college_name: 'Alpha College',
+                name: 'Batch Two',
+                code: 'B2',
+                timezone: 'Asia/Kolkata',
+                lifecycle_status: 'INACTIVE',
+                duration_days: 30,
+                is_active: false,
+                students_count: 0,
+                tutors_count: 0,
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-01T00:00:00Z',
+              },
+            ],
+          },
+        };
+      }
+      return { data: { results: [] } };
+    });
+
+    renderWithProviders(<BatchesPage />);
+    expect(await screen.findByText('Batch One')).toBeInTheDocument();
+
+    // Select all on page
+    await user.click(screen.getByLabelText('Select all on page'));
+    expect(screen.getByText(/2 records selected/i)).toBeInTheDocument();
+
+    // Changing search filter clears stale selection automatically
+    await user.type(screen.getByPlaceholderText(/search batch name/i), 'Batch');
+    expect(screen.queryByText(/records selected/i)).not.toBeInTheDocument();
+
+    // Select single row and open Bulk Delete confirmation
+    await user.click(screen.getByLabelText('Select row b1'));
+    expect(screen.getByText(/1 record selected/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /delete selected \(1\)/i }));
+    expect(await screen.findByRole('button', { name: /confirm permanent delete/i })).toBeInTheDocument();
   });
 
   it('shows DRAFT, INACTIVE (Preparing), and ACTIVE batches in Student Import while excluding COMPLETED/CANCELLED', async () => {

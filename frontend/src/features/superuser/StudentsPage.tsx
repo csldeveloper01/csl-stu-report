@@ -16,7 +16,7 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { AccountLifecycleBadge } from '../../components/ui/Badge';
 import { SetPasswordModal } from '../../components/ui/PasswordFields';
 import { StudentDetailsView } from '../../components/shared/StudentDetailsView';
-import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
+import { BulkActionBar, DataTable, Pagination, SearchFilterBar, useBulkSelection } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
 const optionalEmailSchema = z
@@ -66,6 +66,8 @@ export function StudentsPage() {
   const [search, setSearch] = useState('');
   const [batchFilter, setBatchFilter] = useState('');
   const [page, setPage] = useState(1);
+  const stuSel = useBulkSelection([search, batchFilter, page]);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createCollegeId, setCreateCollegeId] = useState('');
@@ -257,9 +259,37 @@ export function StudentsPage() {
           <ErrorState message={extractApiError(error)} onRetry={refetch} />
         ) : (
           <>
+            <BulkActionBar selectedCount={stuSel.selectedIds.size} onClear={stuSel.clearSelection}>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={bulkBusy}
+                onClick={async () => {
+                  setBulkBusy(true);
+                  const res = await Promise.allSettled(
+                    Array.from(stuSel.selectedIds).map((id) => api.post(`/admin/students/${id}/toggle-active/`))
+                  );
+                  const ok = res.filter((r) => r.status === 'fulfilled').length;
+                  const fail = res.length - ok;
+                  setBulkBusy(false);
+                  if (ok > 0) notify(`Updated status for ${ok} student(s).`, 'success');
+                  if (fail > 0) notify(`${fail} student(s) could not be updated.`, 'error');
+                  stuSel.clearSelection();
+                  qc.invalidateQueries({ queryKey: ['admin-students'] });
+                  qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+                }}
+                icon={<Power className="h-3.5 w-3.5" />}
+              >
+                Toggle Status
+              </Button>
+            </BulkActionBar>
             <DataTable
               rowKey={(r) => r.id}
               data={data?.results || []}
+              selectable
+              selectedIds={stuSel.selectedIds}
+              onToggleRow={stuSel.toggleRow}
+              onToggleAllPage={stuSel.toggleAllPage}
               emptyTitle="No students found"
               emptyDescription="Create a student account or import a roster via CSV/XLSX."
               columns={[

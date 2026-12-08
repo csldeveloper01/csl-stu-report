@@ -548,3 +548,120 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
         draft_batch.refresh_from_db()
         self.assertEqual(draft_batch.lifecycle_status, Batch.LifecycleStatus.DRAFT)
         self.assertEqual(StudentProfile.objects.filter(batch=draft_batch).count(), 1)
+
+    def test_batch_duration_first_edit_locking_safe_delete_and_superadmin_pool_import(self):
+        from apps.audit.models import AuditLog
+
+        # 1. Create batch with duration_days=45 and NO planned_start_date
+        wiz = self.super_client.post(
+            "/api/organisations/batches/wizard/",
+            {
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "name": "Python Cohort 2027",
+                "timezone": "Asia/Kolkata",
+                "duration_days": 45,
+            },
+            format="json",
+        )
+        self.assertEqual(wiz.status_code, status.HTTP_201_CREATED)
+        batch_id = wiz.data["batch"]["id"]
+        self.assertEqual(wiz.data["batch"]["lifecycle_status"], Batch.LifecycleStatus.INACTIVE)
+        self.assertEqual(wiz.data["batch"]["duration_days"], 45)
+        self.assertIsNone(wiz.data["batch"]["planned_start_date"])
+        self.assertIsNone(wiz.data["batch"]["end_date"])
+
+        # 2. Configure planned_start_date via PATCH -> end_date auto-calculates (2026-01-10 + 45d = 2026-02-23)
+        patch1 = self.super_client.patch(
+            f"/api/organisations/batches/{batch_id}/",
+            {"planned_start_date": "2026-01-10"},
+            format="json",
+        )
+        self.assertEqual(patch1.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch1.data["planned_start_date"], "2026-01-10")
+        self.assertEqual(patch1.data["end_date"], "2026-02-23")
+
+        # 3. Edit duration & opening date before activation -> recalculates end_date (2026-06-08 + 2d = 2026-06-09)
+        patch2 = self.super_client.patch(
+            f"/api/organisations/batches/{batch_id}/",
+            {"planned_start_date": "2026-06-08", "duration_days": 2, "name": "Python Cohort 2027 Updated"},
+            format="json",
+        )
+        self.assertEqual(patch2.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch2.data["end_date"], "2026-06-09")
+        self.assertEqual(patch2.data["name"], "Python Cohort 2027 Updated")
+
+        # 4. Super Admin downloads templates, views pool, and imports problems; unassigned tutor2 is rejected
+        csv_tpl = self.super_client.get("/api/tutor/coding/problem-pool/sample-csv/")
+        self.assertEqual(csv_tpl.status_code, status.HTTP_200_OK)
+        xlsx_tpl = self.super_client.get("/api/tutor/coding/problem-pool/sample-xlsx/")
+        self.assertEqual(xlsx_tpl.status_code, status.HTTP_200_OK)
+
+        unassigned_get = self.tutor2_client.get(f"/api/tutor/coding/batches/{batch_id}/pool/")
+        self.assertEqual(unassigned_get.status_code, status.HTTP_403_FORBIDDEN)
+
+        pool_lines = ["Platform,Problem Link"]
+        for i in range(1, 7):
+            pool_lines.append(f"LEETCODE,https://leetcode.com/problems/sa-lc-{i}/")
+            pool_lines.append(f"HACKERRANK,https://www.hackerrank.com/challenges/sa-hr-{i}/problem")
+        sa_parse = self.super_client.post(
+            f"/api/tutor/coding/batches/{batch_id}/pool/parse/",
+            {"file": SimpleUploadedFile("sa_pool.csv", "\n".join(pool_lines).encode("utf-8"), content_type="text/csv")},
+            format="multipart",
+        )
+        self.assertEqual(sa_parse.status_code, status.HTTP_201_CREATED)
+        sa_confirm = self.super_client.post(
+            f"/api/tutor/coding/batches/{batch_id}/pool/confirm/",
+            {"job_id": sa_parse.data["job_id"]},
+            format="json",
+        )
+        self.assertEqual(sa_confirm.status_code, status.HTTP_200_OK)
+        self.assertTrue(sa_confirm.data["requirements"]["is_ready"])
+
+        # 5. Activate batch -> PATCH edit and problem-pool parse are now locked (409)
+        act_res = self.super_client.post(
+            f"/api/organisations/batches/{batch_id}/activate/",
+            {"actual_start_date": "2026-06-08"},
+            format="json",
+        )
+        self.assertEqual(act_res.status_code, status.HTTP_200_OK)
+        locked_patch = self.super_client.patch(
+            f"/api/organisations/batches/{batch_id}/",
+            {"name": "Illegal Rename"},
+            format="json",
+        )
+        self.assertEqual(locked_patch.status_code, status.HTTP_409_CONFLICT)
+        locked_pool = self.super_client.post(
+            f"/api/tutor/coding/batches/{batch_id}/pool/parse/",
+            {"file": SimpleUploadedFile("late.csv", b"Platform,Problem Link\n", content_type="text/csv")},
+            format="multipart",
+        )
+        self.assertEqual(locked_pool.status_code, status.HTTP_409_CONFLICT)
+
+        # COMPLETED & CANCELLED batches also reject PATCH
+        comp_b = Batch.objects.create(department=self.dept1, name="Done B", lifecycle_status=Batch.LifecycleStatus.COMPLETED, is_active=False)
+        canc_b = Batch.objects.create(department=self.dept1, name="Canc B", lifecycle_status=Batch.LifecycleStatus.CANCELLED, is_active=False)
+        for b in (comp_b, canc_b):
+            r = self.super_client.patch(f"/api/organisations/batches/{b.id}/", {"name": "Nope"}, format="json")
+            self.assertEqual(r.status_code, status.HTTP_409_CONFLICT)
+
+        # 6. Safe deletion & bulk deletion
+        empty1 = Batch.objects.create(department=self.dept1, name="Empty 1", lifecycle_status=Batch.LifecycleStatus.INACTIVE, is_active=False)
+        empty2 = Batch.objects.create(department=self.dept1, name="Empty 2", lifecycle_status=Batch.LifecycleStatus.INACTIVE, is_active=False)
+        del_single = self.super_client.delete(f"/api/organisations/batches/{empty1.id}/")
+        self.assertEqual(del_single.status_code, status.HTTP_200_OK)
+        self.assertFalse(Batch.objects.filter(id=empty1.id).exists())
+        self.assertTrue(AuditLog.objects.filter(action="BATCH_DELETED", target_id=empty1.id).exists())
+
+        # Mixed bulk delete: empty2 (succeeds), self.batch1 (has students -> rejected), batch_id (ACTIVE + problems -> rejected)
+        bulk_res = self.super_client.post(
+            "/api/organisations/batches/bulk-delete/",
+            {"ids": [str(empty2.id), str(self.batch1.id), str(batch_id)]},
+            format="json",
+        )
+        self.assertEqual(bulk_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(bulk_res.data["deleted_count"], 1)
+        self.assertEqual(bulk_res.data["failed_count"], 2)
+        self.assertFalse(Batch.objects.filter(id=empty2.id).exists())
+        self.assertTrue(Batch.objects.filter(id=self.batch1.id).exists())
+        self.assertTrue(Batch.objects.filter(id=batch_id).exists())

@@ -130,6 +130,10 @@ class BatchSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "code",
+            "lifecycle_status",
+            "actual_start_date",
+            "end_date",
+            "is_active",
             "activated_by",
             "activated_at",
             "completed_at",
@@ -137,6 +141,49 @@ class BatchSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def validate_duration_days(self, value):
+        if value is not None and (value < 1 or value > 3650):
+            raise serializers.ValidationError("Duration must be between 1 and 3650 days.")
+        return value
+
+    def validate(self, attrs):
+        from datetime import timedelta
+
+        if self.instance:
+            is_locked = (
+                self.instance.lifecycle_status in (Batch.LifecycleStatus.COMPLETED, Batch.LifecycleStatus.CANCELLED)
+                or self.instance.activated_at is not None
+                or self.instance.activated_by_id is not None
+                or (
+                    self.instance.lifecycle_status == Batch.LifecycleStatus.ACTIVE
+                    and (
+                        self.instance.actual_start_date is not None
+                        or self.instance.planned_start_date is not None
+                        or self.instance.duration_days is not None
+                    )
+                )
+            )
+            if is_locked:
+                raise serializers.ValidationError(
+                    "This batch has already been opened or closed and its details are locked."
+                )
+
+        planned_start = attrs.get(
+            "planned_start_date",
+            self.instance.planned_start_date if self.instance else None,
+        )
+        duration = attrs.get(
+            "duration_days",
+            self.instance.duration_days if self.instance else None,
+        )
+
+        if "planned_start_date" in attrs or "duration_days" in attrs:
+            if planned_start is not None and duration is not None:
+                attrs["end_date"] = planned_start + timedelta(days=duration - 1)
+            elif planned_start is None:
+                attrs["end_date"] = None
+        return attrs
 
     def validate_department(self, dept: Department) -> Department:
         if self.instance and dept.id != self.instance.department_id:

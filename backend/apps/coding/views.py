@@ -9,7 +9,8 @@ from rest_framework import filters, generics, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.permissions import IsStudentRole, IsTutorRole
+from apps.accounts.models import User
+from apps.accounts.permissions import IsStudentRole, IsSuperuserOrTutorRole, IsTutorRole
 from apps.audit.services import log_audit
 from apps.coding.models import (
     BatchHolidayOverride,
@@ -609,17 +610,47 @@ class TutorBatchHolidayOverrideView(APIView):
         return Response(BatchHolidayOverrideSerializer(ov).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
 
-class TutorBatchProblemPoolView(APIView):
-    permission_classes = [IsTutorRole]
-
-    def get(self, request, batch_id):
+def _authorize_batch_problem_pool_access(request, batch_id, *, require_mutable: bool = False):
+    """Shared access helper: Superusers can access any batch; Tutors only assigned batches."""
+    batch = get_object_or_404(Batch.objects.select_related("department__college"), id=batch_id)
+    if request.user.role == User.Role.TUTOR:
         batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
         if str(batch_id) not in batch_ids:
-            return Response(
+            return None, Response(
                 {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        batch = get_object_or_404(Batch.objects.select_related("department__college"), id=batch_id)
+    elif request.user.role != User.Role.SUPERUSER:
+        return None, Response(
+            {"error": {"code": "forbidden", "message": "Only Superusers or assigned Tutors can access this problem pool.", "details": None}},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    if require_mutable and (
+        batch.lifecycle_status not in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE)
+        or batch.activated_at is not None
+        or batch.activated_by_id is not None
+    ):
+        return None, Response(
+            {
+                "error": {
+                    "code": "batch_locked",
+                    "message": f"Problem pool cannot be modified because batch '{batch.name}' has status {batch.lifecycle_status}.",
+                    "details": {"lifecycle_status": batch.lifecycle_status},
+                }
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+    return batch, None
+
+
+class TutorBatchProblemPoolView(APIView):
+    permission_classes = [IsSuperuserOrTutorRole]
+
+    def get(self, request, batch_id):
+        batch, err = _authorize_batch_problem_pool_access(request, batch_id, require_mutable=False)
+        if err is not None:
+            return err
         reqs = calculate_batch_problem_requirements(batch)
         problems = list(BatchProblem.objects.filter(batch=batch).order_by("platform", "imported_at"))
         lc_idx = 0
@@ -676,20 +707,16 @@ class TutorBatchProblemPoolView(APIView):
 
 
 class TutorBatchProblemParseView(APIView):
-    permission_classes = [IsTutorRole]
+    permission_classes = [IsSuperuserOrTutorRole]
 
     def post(self, request, batch_id):
         import os
         import tempfile
         from apps.imports.services import parse_uploaded_tabular_file
 
-        batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
-        if str(batch_id) not in batch_ids:
-            return Response(
-                {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        batch = get_object_or_404(Batch, id=batch_id)
+        batch, err = _authorize_batch_problem_pool_access(request, batch_id, require_mutable=True)
+        if err is not None:
+            return err
         uploaded = request.FILES.get("file")
         if not uploaded:
             return Response(
@@ -753,19 +780,15 @@ class TutorBatchProblemParseView(APIView):
 
 
 class TutorBatchProblemConfirmView(APIView):
-    permission_classes = [IsTutorRole]
+    permission_classes = [IsSuperuserOrTutorRole]
 
     @transaction.atomic
     def post(self, request, batch_id):
         from apps.accounts.notifications import notify_superadmins_batch_ready
 
-        batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
-        if str(batch_id) not in batch_ids:
-            return Response(
-                {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        batch = get_object_or_404(Batch.objects.select_related("department"), id=batch_id)
+        batch, err = _authorize_batch_problem_pool_access(request, batch_id, require_mutable=True)
+        if err is not None:
+            return err
         job_id = request.data.get("job_id")
         job = get_object_or_404(ProblemPoolImportJob.objects.select_for_update(), id=job_id, batch=batch)
         if job.status in (ProblemPoolImportJob.Status.COMPLETED, ProblemPoolImportJob.Status.PARTIAL):
@@ -832,7 +855,7 @@ class TutorBatchProblemConfirmView(APIView):
 
 
 class TutorBatchProblemSampleCsvView(APIView):
-    permission_classes = [IsTutorRole]
+    permission_classes = [IsSuperuserOrTutorRole]
 
     def get(self, request):
         from django.http import HttpResponse
@@ -850,7 +873,7 @@ class TutorBatchProblemSampleCsvView(APIView):
 
 
 class TutorBatchProblemSampleXlsxView(APIView):
-    permission_classes = [IsTutorRole]
+    permission_classes = [IsSuperuserOrTutorRole]
 
     def get(self, request):
         import io

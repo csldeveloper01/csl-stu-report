@@ -38,6 +38,18 @@ class IsTutorRole(IsActiveAndPasswordReady):
         return super().has_permission(request, view) and request.user.role == User.Role.TUTOR
 
 
+class IsSuperuserOrTutorRole(IsActiveAndPasswordReady):
+    """Allow Superusers (any batch) and Tutors (assigned batches checked at object level)."""
+
+    message = "Only Superusers or Tutors can perform this action."
+
+    def has_permission(self, request, view):
+        return super().has_permission(request, view) and request.user.role in (
+            User.Role.SUPERUSER,
+            User.Role.TUTOR,
+        )
+
+
 class IsCollegeAdminRole(IsActiveAndPasswordReady):
     """Restrict access strictly to active College Admins assigned to an active college."""
 

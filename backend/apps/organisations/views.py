@@ -184,7 +184,7 @@ class BatchViewSet(viewsets.ModelViewSet):
     permission_classes = [IsSuperuserRole]
     serializer_class = BatchSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["department", "department__college", "is_active"]
+    filterset_fields = ["department", "department__college", "is_active", "lifecycle_status"]
     search_fields = ["name", "code", "department__name", "department__college__name"]
     ordering_fields = ["created_at", "name", "code"]
 
@@ -210,8 +210,45 @@ class BatchViewSet(viewsets.ModelViewSet):
             request=self.request,
         )
 
+    def update(self, request, *args, **kwargs):
+        batch = self.get_object()
+        is_locked = (
+            batch.lifecycle_status in (Batch.LifecycleStatus.COMPLETED, Batch.LifecycleStatus.CANCELLED)
+            or batch.activated_at is not None
+            or batch.activated_by_id is not None
+            or (
+                batch.lifecycle_status == Batch.LifecycleStatus.ACTIVE
+                and (
+                    batch.actual_start_date is not None
+                    or batch.planned_start_date is not None
+                    or batch.duration_days is not None
+                )
+            )
+        )
+        if is_locked:
+            return Response(
+                {
+                    "error": {
+                        "code": "batch_locked",
+                        "message": f"Batch '{batch.name}' has status {batch.lifecycle_status} and its details are locked.",
+                        "details": {"lifecycle_status": batch.lifecycle_status},
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return super().update(request, *args, **kwargs)
+
     def perform_update(self, serializer):
-        before = {"name": serializer.instance.name, "timezone": serializer.instance.timezone, "is_active": serializer.instance.is_active}
+        before = {
+            "name": serializer.instance.name,
+            "department_id": str(serializer.instance.department_id),
+            "timezone": serializer.instance.timezone,
+            "duration_days": serializer.instance.duration_days,
+            "planned_start_date": serializer.instance.planned_start_date.isoformat()
+            if serializer.instance.planned_start_date
+            else None,
+            "end_date": serializer.instance.end_date.isoformat() if serializer.instance.end_date else None,
+        }
         batch = serializer.save()
         log_audit(
             action="BATCH_UPDATED",
@@ -220,14 +257,144 @@ class BatchViewSet(viewsets.ModelViewSet):
             college_id=batch.department.college_id,
             batch_id=batch.id,
             before_data=before,
-            after_data={"name": batch.name, "timezone": batch.timezone, "is_active": batch.is_active},
+            after_data={
+                "name": batch.name,
+                "department_id": str(batch.department_id),
+                "timezone": batch.timezone,
+                "duration_days": batch.duration_days,
+                "planned_start_date": batch.planned_start_date.isoformat() if batch.planned_start_date else None,
+                "end_date": batch.end_date.isoformat() if batch.end_date else None,
+            },
             request=self.request,
         )
 
+    @staticmethod
+    def _safe_delete_batch(batch_id, request) -> tuple[bool, str, str]:
+        """Safely delete an unactivated, dependency-free batch inside an atomic row lock."""
+        from apps.assessments.models import Assessment
+        from apps.attendance.models import AttendanceSession
+        from apps.coding.models import (
+            BatchHolidayOverride,
+            BatchProblem,
+            BatchWorkingSchedule,
+            CodingSubmission,
+            DailyCodingProgress,
+            ProblemPoolImportJob,
+            StudentProblemAssignment,
+        )
+        from apps.imports.models import ImportJob
+        from apps.projects.models import ProjectAssignment
+        from apps.students.models import StudentProfile
+
+        with transaction.atomic():
+            batch = (
+                Batch.objects.select_for_update()
+                .select_related("department")
+                .filter(id=batch_id)
+                .first()
+            )
+            if batch is None:
+                return False, "", "Batch not found."
+
+            batch_name = batch.name
+            if (
+                batch.lifecycle_status not in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE)
+                or batch.activated_at is not None
+                or batch.activated_by_id is not None
+            ):
+                return (
+                    False,
+                    batch_name,
+                    f"Batch '{batch_name}' cannot be deleted because its status is {batch.lifecycle_status}.",
+                )
+
+            checks = [
+                (StudentProfile.objects.filter(batch=batch).exists(), "Batch has enrolled students."),
+                (batch.course_assignments.exists(), "Batch has course assignments."),
+                (
+                    batch.project_batch_assignments.exists() or ProjectAssignment.objects.filter(batch=batch).exists(),
+                    "Batch has project assignments.",
+                ),
+                (
+                    CodingSubmission.objects.filter(batch=batch).exists()
+                    or DailyCodingProgress.objects.filter(batch=batch).exists(),
+                    "Batch has coding submissions or progress records.",
+                ),
+                (
+                    StudentProblemAssignment.objects.filter(batch=batch).exists()
+                    or BatchProblem.objects.filter(batch=batch).exists()
+                    or ProblemPoolImportJob.objects.filter(batch=batch).exists(),
+                    "Batch has imported problems or problem pool import jobs.",
+                ),
+                (AttendanceSession.objects.filter(batch=batch).exists(), "Batch has attendance records."),
+                (Assessment.objects.filter(batch=batch).exists(), "Batch has assessment records."),
+                (ImportJob.objects.filter(batch=batch).exists(), "Batch is referenced by student import jobs."),
+            ]
+            for has_dep, reason in checks:
+                if has_dep:
+                    return False, batch_name, f"Cannot delete '{batch_name}': {reason} Cancel instead."
+
+            college_id = batch.department.college_id
+            code = batch.code
+            TutorBatchAssignment.objects.filter(batch=batch).delete()
+            BatchWorkingSchedule.objects.filter(batch=batch).delete()
+            BatchHolidayOverride.objects.filter(batch=batch).delete()
+            batch.delete()
+
+            log_audit(
+                action="BATCH_DELETED",
+                target_type="Batch",
+                target_id=batch_id,
+                college_id=college_id,
+                after_data={"name": batch_name, "code": code},
+                request=request,
+            )
+            return True, batch_name, "Batch permanently deleted."
+
     def destroy(self, request, *args, **kwargs):
+        pk = kwargs.get("pk")
+        ok, _name, msg = self._safe_delete_batch(pk, request)
+        if not ok:
+            code = status.HTTP_404_NOT_FOUND if msg == "Batch not found." else status.HTTP_409_CONFLICT
+            return Response(
+                {"error": {"code": "delete_rejected", "message": msg, "details": None}},
+                status=code,
+            )
+        return Response({"detail": msg}, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="bulk-delete")
+    def bulk_delete(self, request):
+        ids = request.data.get("ids")
+        if not isinstance(ids, list) or not ids:
+            return Response(
+                {"error": {"code": "invalid_payload", "message": "Provide a non-empty list of batch ids.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        unique_ids = list(dict.fromkeys(str(i) for i in ids if i))[:100]
+        results = []
+        deleted_count = 0
+        failed_count = 0
+        for bid in unique_ids:
+            ok, name, msg = self._safe_delete_batch(bid, request)
+            if ok:
+                deleted_count += 1
+            else:
+                failed_count += 1
+            results.append(
+                {
+                    "id": bid,
+                    "name": name or bid,
+                    "status": "DELETED" if ok else "REJECTED",
+                    "message": msg,
+                }
+            )
         return Response(
-            {"error": {"code": "delete_forbidden", "message": "Batches cannot be hard-deleted to preserve academic records. Deactivate instead.", "details": None}},
-            status=status.HTTP_400_BAD_REQUEST,
+            {
+                "deleted_count": deleted_count,
+                "failed_count": failed_count,
+                "results": results,
+            },
+            status=status.HTTP_200_OK,
         )
 
     @action(detail=True, methods=["post"], url_path="toggle-active")
@@ -331,13 +498,15 @@ class BatchViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        try:
-            planned_start = dt_date.fromisoformat(str(planned_start_raw))
-        except (TypeError, ValueError):
-            return Response(
-                {"error": {"code": "invalid_dates", "message": "Valid planned_start_date (YYYY-MM-DD) is required.", "details": None}},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        planned_start = None
+        if planned_start_raw not in (None, ""):
+            try:
+                planned_start = dt_date.fromisoformat(str(planned_start_raw))
+            except (TypeError, ValueError):
+                return Response(
+                    {"error": {"code": "invalid_dates", "message": "Valid planned_start_date (YYYY-MM-DD) is required.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         duration_days = None
         if duration_raw not in (None, ""):
@@ -353,8 +522,8 @@ class BatchViewSet(viewsets.ModelViewSet):
                     {"error": {"code": "invalid_duration", "message": "Duration must be between 1 and 3650 days.", "details": None}},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            end_date = planned_start + timedelta(days=duration_days - 1)
-        else:
+            end_date = planned_start + timedelta(days=duration_days - 1) if planned_start is not None else None
+        elif planned_start is not None and end_date_raw not in (None, ""):
             try:
                 end_date = dt_date.fromisoformat(str(end_date_raw))
             except (TypeError, ValueError):
@@ -368,6 +537,11 @@ class BatchViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             duration_days = (end_date - planned_start).days + 1
+        else:
+            return Response(
+                {"error": {"code": "invalid_duration", "message": "Duration in days (positive integer) is required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         tutors = []
         if tutor_ids:
@@ -411,8 +585,9 @@ class BatchViewSet(viewsets.ModelViewSet):
                 "name": batch.name,
                 "code": batch.code,
                 "lifecycle_status": batch.lifecycle_status,
-                "planned_start_date": planned_start.isoformat(),
-                "end_date": end_date.isoformat(),
+                "duration_days": duration_days,
+                "planned_start_date": planned_start.isoformat() if planned_start else None,
+                "end_date": end_date.isoformat() if end_date else None,
                 "tutor_ids": [str(t.id) for t in tutors],
             },
             request=request,

@@ -1,6 +1,70 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { Button } from './Button';
+
+export function useBulkSelection(resetDeps: unknown[] = []) {
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const depsKey = JSON.stringify(resetDeps);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [depsKey]);
+
+  const toggleRow = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleAllPage = useCallback((pageIds: string[], checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of pageIds) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+  }, []);
+
+  return { selectedIds, toggleRow, toggleAllPage, clearSelection };
+}
+
+export function BulkActionBar({
+  selectedCount,
+  onClear,
+  children,
+}: {
+  selectedCount: number;
+  onClear: () => void;
+  children?: React.ReactNode;
+}) {
+  if (selectedCount === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-200 bg-sky-50 px-4 py-2.5 text-xs">
+      <div className="flex items-center gap-3">
+        <span className="font-semibold text-sky-900">
+          {selectedCount} {selectedCount === 1 ? 'record' : 'records'} selected
+        </span>
+        <button
+          type="button"
+          onClick={onClear}
+          className="font-medium text-sky-700 hover:underline cursor-pointer"
+        >
+          Clear selection
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">{children}</div>
+    </div>
+  );
+}
 
 export function SearchFilterBar({
   search,
@@ -87,12 +151,20 @@ export function DataTable<T>({
   rowKey,
   emptyTitle = 'No records found',
   emptyDescription = 'Try adjusting your search or filters.',
+  selectable = false,
+  selectedIds,
+  onToggleRow,
+  onToggleAllPage,
 }: {
   columns: TableColumn<T>[];
   data: T[];
   rowKey: (row: T) => string;
   emptyTitle?: string;
   emptyDescription?: string;
+  selectable?: boolean;
+  selectedIds?: Set<string>;
+  onToggleRow?: (id: string) => void;
+  onToggleAllPage?: (ids: string[], checked: boolean) => void;
 }) {
   if (data.length === 0) {
     return (
@@ -103,11 +175,26 @@ export function DataTable<T>({
     );
   }
 
+  const pageIds = data.map(rowKey);
+  const allPageSelected =
+    selectable && pageIds.length > 0 && pageIds.every((id) => selectedIds?.has(id));
+
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left border-collapse">
         <thead>
           <tr className="border-b border-slate-200 bg-slate-50/70">
+            {selectable && (
+              <th className="w-10 px-4 py-3">
+                <input
+                  type="checkbox"
+                  aria-label="Select all on page"
+                  checked={Boolean(allPageSelected)}
+                  onChange={(e) => onToggleAllPage?.(pageIds, e.target.checked)}
+                  className="h-4 w-4 rounded accent-[#114b9a] cursor-pointer"
+                />
+              </th>
+            )}
             {columns.map((col) => (
               <th
                 key={col.key}
@@ -119,15 +206,30 @@ export function DataTable<T>({
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100 text-sm">
-          {data.map((row) => (
-            <tr key={rowKey(row)} className="hover:bg-slate-50/70 transition-colors">
-              {columns.map((col) => (
-                <td key={col.key} className={`px-4 py-3.5 text-slate-700 align-middle ${col.className || ''}`}>
-                  {col.render(row)}
-                </td>
-              ))}
-            </tr>
-          ))}
+          {data.map((row) => {
+            const id = rowKey(row);
+            const checked = Boolean(selectedIds?.has(id));
+            return (
+              <tr key={id} className={`transition-colors ${checked ? 'bg-sky-50/50' : 'hover:bg-slate-50/70'}`}>
+                {selectable && (
+                  <td className="w-10 px-4 py-3.5 align-middle">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select row ${id}`}
+                      checked={checked}
+                      onChange={() => onToggleRow?.(id)}
+                      className="h-4 w-4 rounded accent-[#114b9a] cursor-pointer"
+                    />
+                  </td>
+                )}
+                {columns.map((col) => (
+                  <td key={col.key} className={`px-4 py-3.5 text-slate-700 align-middle ${col.className || ''}`}>
+                    {col.render(row)}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

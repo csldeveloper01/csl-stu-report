@@ -327,7 +327,8 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     expect(await screen.findByText(/reset password — tutor/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /generate password/i }));
-    await user.click(screen.getByRole('checkbox'));
+    const checkboxes = screen.getAllByRole('checkbox');
+    await user.click(checkboxes[checkboxes.length - 1]);
     await user.click(screen.getByRole('button', { name: /save & reset password/i }));
 
     await waitFor(() =>

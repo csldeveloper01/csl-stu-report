@@ -14,7 +14,7 @@ import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { AccountLifecycleBadge } from '../../components/ui/Badge';
 import { PasswordCreationFields, SetPasswordModal } from '../../components/ui/PasswordFields';
-import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
+import { BulkActionBar, DataTable, Pagination, SearchFilterBar, useBulkSelection } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
 const caCreateSchema = z
@@ -41,6 +41,8 @@ export function CollegeAdminsPage() {
   const qc = useQueryClient();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
+  const caSel = useBulkSelection([search, page]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CollegeAdminRecord | null>(null);
   const [showCreatePwd, setShowCreatePwd] = useState(false);
@@ -140,9 +142,36 @@ export function CollegeAdminsPage() {
           <ErrorState message={extractApiError(error)} onRetry={refetch} />
         ) : (
           <>
+            <BulkActionBar selectedCount={caSel.selectedIds.size} onClear={caSel.clearSelection}>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={bulkBusy}
+                onClick={async () => {
+                  setBulkBusy(true);
+                  const res = await Promise.allSettled(
+                    Array.from(caSel.selectedIds).map((id) => api.post(`/admin/college-admins/${id}/toggle-active/`))
+                  );
+                  const ok = res.filter((r) => r.status === 'fulfilled').length;
+                  const fail = res.length - ok;
+                  setBulkBusy(false);
+                  if (ok > 0) notify(`Updated status for ${ok} College Admin(s).`, 'success');
+                  if (fail > 0) notify(`${fail} College Admin(s) could not be updated.`, 'error');
+                  caSel.clearSelection();
+                  qc.invalidateQueries({ queryKey: ['admin-college-admins'] });
+                }}
+                icon={<Power className="h-3.5 w-3.5" />}
+              >
+                Toggle Status
+              </Button>
+            </BulkActionBar>
             <DataTable
               rowKey={(r) => r.id}
               data={data?.results || []}
+              selectable
+              selectedIds={caSel.selectedIds}
+              onToggleRow={caSel.toggleRow}
+              onToggleAllPage={caSel.toggleAllPage}
               emptyTitle="No College Admins found"
               emptyDescription="Create a College Admin account and bind it to a college."
               columns={[

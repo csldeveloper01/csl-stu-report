@@ -13,7 +13,7 @@ import { Input, Select } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/Badge';
-import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
+import { BulkActionBar, DataTable, Pagination, SearchFilterBar, useBulkSelection } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
 const deptSchema = z.object({
@@ -28,6 +28,8 @@ export function DepartmentsPage() {
   const [search, setSearch] = useState('');
   const [collegeFilter, setCollegeFilter] = useState('');
   const [page, setPage] = useState(1);
+  const { selectedIds, toggleRow, toggleAllPage, clearSelection } = useBulkSelection([search, collegeFilter, page]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Department | null>(null);
 
@@ -132,9 +134,36 @@ export function DepartmentsPage() {
           <ErrorState message={extractApiError(error)} onRetry={refetch} />
         ) : (
           <>
+            <BulkActionBar selectedCount={selectedIds.size} onClear={clearSelection}>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={bulkBusy}
+                onClick={async () => {
+                  setBulkBusy(true);
+                  const res = await Promise.allSettled(
+                    Array.from(selectedIds).map((id) => api.post(`/organisations/departments/${id}/toggle-active/`))
+                  );
+                  const ok = res.filter((r) => r.status === 'fulfilled').length;
+                  const fail = res.length - ok;
+                  setBulkBusy(false);
+                  if (ok > 0) notify(`Updated status for ${ok} department(s).`, 'success');
+                  if (fail > 0) notify(`${fail} department(s) could not be updated.`, 'error');
+                  clearSelection();
+                  qc.invalidateQueries({ queryKey: ['departments'] });
+                }}
+                icon={<Power className="h-3.5 w-3.5" />}
+              >
+                Toggle Status
+              </Button>
+            </BulkActionBar>
             <DataTable
               rowKey={(r) => r.id}
               data={data?.results || []}
+              selectable
+              selectedIds={selectedIds}
+              onToggleRow={toggleRow}
+              onToggleAllPage={toggleAllPage}
               emptyTitle="No departments found"
               emptyDescription="Create a department under an active college."
               columns={[

@@ -11,6 +11,7 @@ import {
   Plus,
   Rocket,
   ShieldCheck,
+  Trash2,
   UserPlus,
   Users,
   XCircle,
@@ -30,14 +31,21 @@ import { Card } from '../../components/ui/Card';
 import { Input, Select } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
+import { BulkActionBar, DataTable, Pagination, SearchFilterBar, useBulkSelection } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 import { BatchLifecycleBadge, BatchTimelineBar } from '../../components/shared/BatchLifecycleBadge';
+import { BatchProblemPoolSection } from '../../components/shared/BatchProblemPoolSection';
 
 const editBatchSchema = z.object({
   department: z.string().min(1, 'Select a department.'),
   name: z.string().min(2, 'Batch name is required.'),
   timezone: z.string().min(2, 'Timezone is required.'),
+  duration_days: z.coerce
+    .number()
+    .int('Duration must be a whole number.')
+    .min(1, 'Duration must be at least 1 day.')
+    .max(3650, 'Duration cannot exceed 3650 days.'),
+  planned_start_date: z.string().optional(),
 });
 
 interface AssignedTutorItem {
@@ -83,6 +91,20 @@ export function BatchesPage() {
   // Preparation & Activation modal
   const [prepBatch, setPrepBatch] = useState<Batch | null>(null);
   const [actualStartDate, setActualStartDate] = useState('');
+
+  // Bulk / Single Delete modal
+  const { selectedIds, toggleRow, toggleAllPage, clearSelection } = useBulkSelection([
+    search,
+    deptFilter,
+    lifecycleFilter,
+    page,
+  ]);
+  const [deleteTargetIds, setDeleteTargetIds] = useState<string[] | null>(null);
+  const [deleteResults, setDeleteResults] = useState<{
+    deleted_count: number;
+    failed_count: number;
+    results: Array<{ id: string; name: string; status: string; message: string }>;
+  } | null>(null);
 
   // 4-step Batch Wizard state
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -163,8 +185,12 @@ export function BatchesPage() {
     register,
     handleSubmit,
     reset,
+    watch,
     formState: { errors, isSubmitting },
-  } = useForm<z.infer<typeof editBatchSchema>>({ resolver: zodResolver(editBatchSchema) });
+  } = useForm({ resolver: zodResolver(editBatchSchema) });
+
+  const editPlannedStartWatch = watch('planned_start_date');
+  const editDurationWatch = Number(watch('duration_days'));
 
   const openWizard = () => {
     setWizardStep(1);
@@ -185,7 +211,13 @@ export function BatchesPage() {
 
   const openEdit = (b: Batch) => {
     setEditing(b);
-    reset({ department: b.department, name: b.name, timezone: b.timezone });
+    reset({
+      department: b.department,
+      name: b.name,
+      timezone: b.timezone,
+      duration_days: b.duration_days || 45,
+      planned_start_date: b.planned_start_date || '',
+    });
     setEditModalOpen(true);
   };
 
@@ -197,14 +229,51 @@ export function BatchesPage() {
   const onEditSubmit = async (values: z.infer<typeof editBatchSchema>) => {
     if (!editing) return;
     try {
-      await api.patch(`/organisations/batches/${editing.id}/`, values);
-      notify('Batch updated. Stable batch code preserved.', 'success');
+      await api.patch(`/organisations/batches/${editing.id}/`, {
+        department: values.department,
+        name: values.name.trim(),
+        timezone: values.timezone.trim(),
+        duration_days: values.duration_days,
+        planned_start_date: values.planned_start_date ? values.planned_start_date : null,
+      });
+      notify('Batch updated. End date recalculated automatically.', 'success');
       setEditModalOpen(false);
       qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batch-preparation', editing.id] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
     }
   };
+
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async (ids: string[]) =>
+      (
+        await api.post<{
+          deleted_count: number;
+          failed_count: number;
+          results: Array<{ id: string; name: string; status: string; message: string }>;
+        }>('/organisations/batches/bulk-delete/', { ids })
+      ).data,
+    onSuccess: (res) => {
+      setDeleteResults(res);
+      if (res.deleted_count > 0) {
+        notify(`${res.deleted_count} batch(es) permanently deleted.`, 'success');
+        clearSelection();
+        qc.invalidateQueries({ queryKey: ['batches'] });
+        qc.invalidateQueries({ queryKey: ['batches-by-dept'] });
+        qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+        qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+        qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      }
+      if (res.failed_count > 0) {
+        notify(`${res.failed_count} batch(es) could not be deleted due to protection rules.`, 'error');
+      }
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
 
   const wizardCreateMutation = useMutation({
     mutationFn: async () =>
@@ -214,7 +283,7 @@ export function BatchesPage() {
           department_id: wizDepartmentId,
           name: wizName.trim(),
           timezone: wizTimezone.trim(),
-          planned_start_date: wizPlannedStart,
+          planned_start_date: wizPlannedStart || undefined,
           duration_days: parsedWizDuration,
           tutor_ids: wizTutorIds,
         })
@@ -424,9 +493,26 @@ export function BatchesPage() {
           <ErrorState message={extractApiError(error)} onRetry={refetch} />
         ) : (
           <>
+            <BulkActionBar selectedCount={selectedIds.size} onClear={clearSelection}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setDeleteResults(null);
+                  setDeleteTargetIds(Array.from(selectedIds));
+                }}
+                icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />}
+              >
+                Delete Selected ({selectedIds.size})
+              </Button>
+            </BulkActionBar>
             <DataTable
               rowKey={(r) => r.id}
               data={data?.results || []}
+              selectable
+              selectedIds={selectedIds}
+              onToggleRow={toggleRow}
+              onToggleAllPage={toggleAllPage}
               emptyTitle="No batches found"
               emptyDescription="Launch the batch wizard to create a new cohort with timeline and tutor assignments."
               columns={[
@@ -506,14 +592,29 @@ export function BatchesPage() {
                       >
                         Tutors
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => openEdit(r)}
-                        icon={<Pencil className="h-3.5 w-3.5" />}
-                      >
-                        Edit
-                      </Button>
+                      {(r.lifecycle_status === 'INACTIVE' || r.lifecycle_status === 'DRAFT') && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openEdit(r)}
+                            icon={<Pencil className="h-3.5 w-3.5" />}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setDeleteResults(null);
+                              setDeleteTargetIds([r.id]);
+                            }}
+                            icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />}
+                          >
+                            Delete
+                          </Button>
+                        </>
+                      )}
                     </div>
                   ),
                 },
@@ -596,13 +697,7 @@ export function BatchesPage() {
             <div className="space-y-4">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Input
-                  label="Planned Opening / Start Date"
-                  type="date"
-                  value={wizPlannedStart}
-                  onChange={(e) => setWizPlannedStart(e.target.value)}
-                />
-                <Input
-                  label="Duration (Calendar Days)"
+                  label="Duration (Calendar Days) *"
                   type="number"
                   min={1}
                   max={3650}
@@ -610,6 +705,12 @@ export function BatchesPage() {
                   placeholder="e.g. 45"
                   value={wizDurationDays}
                   onChange={(e) => setWizDurationDays(e.target.value)}
+                />
+                <Input
+                  label="Planned Opening Date (Optional)"
+                  type="date"
+                  value={wizPlannedStart}
+                  onChange={(e) => setWizPlannedStart(e.target.value)}
                 />
               </div>
               {wizDurationDays && !isWizDurationValid && (
@@ -620,7 +721,7 @@ export function BatchesPage() {
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
                 <span className="text-slate-500">Calculated Completion Date (Read-Only): </span>
                 <strong className="text-slate-900">
-                  {wizCalculatedEndDate || 'Select start date & duration'}
+                  {wizCalculatedEndDate || 'Not configured yet (set opening date later in Edit Batch or at Activation)'}
                 </strong>
                 {wizCalculatedEndDate && (
                   <p className="mt-1 text-[11px] text-slate-500">
@@ -743,7 +844,9 @@ export function BatchesPage() {
               <div className="flex items-center justify-between">
                 <span className="text-slate-500">Planned Timeline</span>
                 <span className="font-semibold text-slate-900">
-                  {wizPlannedStart} → {wizCalculatedEndDate || '—'} ({parsedWizDuration} days)
+                  {wizPlannedStart
+                    ? `${wizPlannedStart} → ${wizCalculatedEndDate} (${parsedWizDuration} days)`
+                    : `${parsedWizDuration} days (opening date not configured yet)`}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -769,7 +872,7 @@ export function BatchesPage() {
               <Button
                 disabled={
                   (wizardStep === 1 && (!wizDepartmentId || wizName.trim().length < 2)) ||
-                  (wizardStep === 2 && (!wizPlannedStart || !isWizDurationValid || !wizCalculatedEndDate))
+                  (wizardStep === 2 && !isWizDurationValid)
                 }
                 onClick={() => setWizardStep((s) => (s < 4 ? ((s + 1) as 1 | 2 | 3 | 4) : s))}
               >
@@ -847,6 +950,15 @@ export function BatchesPage() {
               </div>
             )}
 
+            {prepBatch && (
+              <BatchProblemPoolSection
+                key={prepBatch.id}
+                batchId={prepBatch.id}
+                compact
+                onImported={() => prepQuery.refetch()}
+              />
+            )}
+
             {(prepQuery.data.batch.lifecycle_status === 'INACTIVE' ||
               prepQuery.data.batch.lifecycle_status === 'DRAFT') && (
               <div className="flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-3">
@@ -918,6 +1030,30 @@ export function BatchesPage() {
             error={errors.timezone?.message}
             {...register('timezone')}
           />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label="Duration (Calendar Days)"
+              type="number"
+              min={1}
+              max={3650}
+              error={errors.duration_days?.message}
+              {...register('duration_days')}
+            />
+            <Input
+              label="Planned Opening Date"
+              type="date"
+              error={errors.planned_start_date?.message}
+              {...register('planned_start_date')}
+            />
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+            Calculated Completion Date (Read-Only):{' '}
+            <strong className="text-slate-900">
+              {editPlannedStartWatch && Number.isInteger(editDurationWatch) && editDurationWatch >= 1
+                ? addCalendarDaysInclusive(editPlannedStartWatch, editDurationWatch)
+                : 'Not configured yet'}
+            </strong>
+          </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" type="button" onClick={() => setEditModalOpen(false)}>
               Cancel
@@ -927,6 +1063,72 @@ export function BatchesPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Safe Batch Deletion Confirmation & Per-Record Results Modal */}
+      <Modal
+        open={Boolean(deleteTargetIds)}
+        onClose={() => {
+          setDeleteTargetIds(null);
+          setDeleteResults(null);
+        }}
+        title={
+          deleteTargetIds && deleteTargetIds.length > 1
+            ? `Delete ${deleteTargetIds.length} Selected Batches`
+            : 'Delete Batch'
+        }
+        description="Only unactivated DRAFT/INACTIVE batches with zero students or academic records can be permanently deleted."
+      >
+        {deleteResults ? (
+          <div className="space-y-4">
+            <div className="text-xs text-slate-700">
+              Deleted: <strong className="text-emerald-700">{deleteResults.deleted_count}</strong> · Protected /
+              Rejected: <strong className="text-rose-700">{deleteResults.failed_count}</strong>
+            </div>
+            <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 text-xs">
+              {deleteResults.results.map((res) => (
+                <div key={res.id} className="px-3 py-2">
+                  <p className="font-semibold text-slate-900">
+                    {res.name}{' '}
+                    <span className={res.status === 'DELETED' ? 'text-emerald-700' : 'text-rose-700'}>
+                      ({res.status})
+                    </span>
+                  </p>
+                  <p className="text-slate-600">{res.message}</p>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end">
+              <Button
+                onClick={() => {
+                  setDeleteTargetIds(null);
+                  setDeleteResults(null);
+                }}
+              >
+                Close
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+              You have selected <strong>{deleteTargetIds?.length || 0}</strong> batch(es). Permanent deletion cannot be
+              undone. Batches with students, courses, problem pools, or attendance/assessments will be safely rejected.
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setDeleteTargetIds(null)}>
+                Cancel
+              </Button>
+              <Button
+                loading={bulkDeleteMutation.isPending}
+                onClick={() => deleteTargetIds && bulkDeleteMutation.mutate(deleteTargetIds)}
+                icon={<Trash2 className="h-4 w-4" />}
+              >
+                Confirm Permanent Delete
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Tutors Allocation Modal */}
