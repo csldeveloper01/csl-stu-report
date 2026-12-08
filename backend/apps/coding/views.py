@@ -13,11 +13,21 @@ from apps.accounts.permissions import IsStudentRole, IsTutorRole
 from apps.audit.services import log_audit
 from apps.coding.models import (
     BatchHolidayOverride,
+    BatchProblem,
     BatchWorkingSchedule,
     CodingReviewHistory,
     CodingSubmission,
     DailyCodingProgress,
+    ProblemPoolImportJob,
+    StudentProblemAssignment,
 )
+from apps.coding.pool_services import (
+    calculate_batch_problem_requirements,
+    guess_problem_column_mapping,
+    validate_problem_pool_rows,
+)
+from apps.organisations.lifecycle import assert_batch_allows_academic_activity
+from apps.organisations.models import Batch
 from apps.coding.serializers import (
     BatchHolidayOverrideSerializer,
     BatchWorkingScheduleSerializer,
@@ -126,6 +136,10 @@ class StudentCodingSubmitView(APIView):
         slot_number = serializer.validated_data["slot_number"]
         submission_url = serializer.validated_data["submission_url"]
 
+        batch = assert_batch_allows_academic_activity(
+            batch, target_date=target_date, now_utc=now_utc, action_label="coding submission"
+        )
+
         if target_date > today_local:
             return Response(
                 {"error": {"code": "future_date", "message": "Cannot submit coding solutions for a future date.", "details": None}},
@@ -207,9 +221,17 @@ class StudentCodingSubmitView(APIView):
                     "required_hackerrank": req_hr,
                 },
             )
+            assigned_prob = StudentProblemAssignment.objects.filter(
+                student=student,
+                batch=batch,
+                scheduled_date=target_date,
+                platform=platform,
+                slot_number=slot_number,
+            ).first()
             submission = CodingSubmission.objects.create(
                 student=student,
                 batch=batch,
+                student_assignment=assigned_prob,
                 date=target_date,
                 platform=platform,
                 slot_number=slot_number,
@@ -585,3 +607,269 @@ class TutorBatchHolidayOverrideView(APIView):
             request=request,
         )
         return Response(BatchHolidayOverrideSerializer(ov).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+class TutorBatchProblemPoolView(APIView):
+    permission_classes = [IsTutorRole]
+
+    def get(self, request, batch_id):
+        batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
+        if str(batch_id) not in batch_ids:
+            return Response(
+                {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        batch = get_object_or_404(Batch.objects.select_related("department__college"), id=batch_id)
+        reqs = calculate_batch_problem_requirements(batch)
+        problems = list(BatchProblem.objects.filter(batch=batch).order_by("platform", "imported_at"))
+        lc_idx = 0
+        hr_idx = 0
+        problem_rows = []
+        for p in problems:
+            if p.platform == CodingSubmission.Platform.LEETCODE:
+                lc_idx += 1
+                label = f"Problem {lc_idx}"
+            else:
+                hr_idx += 1
+                label = f"Problem {hr_idx}"
+            problem_rows.append(
+                {
+                    "id": str(p.id),
+                    "platform": p.platform,
+                    "label": label,
+                    "problem_url": p.problem_url,
+                    "is_validated": p.is_validated,
+                    "imported_at": p.imported_at,
+                }
+            )
+        jobs = ProblemPoolImportJob.objects.filter(batch=batch).select_related("uploaded_by").order_by("-created_at")[:10]
+        return Response(
+            {
+                "batch": {
+                    "id": str(batch.id),
+                    "name": batch.name,
+                    "code": batch.code,
+                    "lifecycle_status": batch.lifecycle_status,
+                    "planned_start_date": batch.planned_start_date,
+                    "actual_start_date": batch.actual_start_date,
+                    "end_date": batch.end_date,
+                },
+                "requirements": reqs,
+                "problems": problem_rows[:300],
+                "import_jobs": [
+                    {
+                        "id": str(j.id),
+                        "original_filename": j.original_filename,
+                        "status": j.status,
+                        "total_rows": j.total_rows,
+                        "valid_rows": j.valid_rows,
+                        "created_count": j.created_count,
+                        "duplicate_count": j.duplicate_count,
+                        "invalid_count": j.invalid_count,
+                        "uploaded_by_name": j.uploaded_by.full_name,
+                        "created_at": j.created_at,
+                    }
+                    for j in jobs
+                ],
+            }
+        )
+
+
+class TutorBatchProblemParseView(APIView):
+    permission_classes = [IsTutorRole]
+
+    def post(self, request, batch_id):
+        import os
+        import tempfile
+        from apps.imports.services import parse_uploaded_tabular_file
+
+        batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
+        if str(batch_id) not in batch_ids:
+            return Response(
+                {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        batch = get_object_or_404(Batch, id=batch_id)
+        uploaded = request.FILES.get("file")
+        if not uploaded:
+            return Response(
+                {"error": {"code": "missing_file", "message": "Upload a CSV or XLSX problem pool file.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        ext = os.path.splitext(uploaded.name or "")[1].lower()
+        file_type = "XLSX" if ext in (".xlsx", ".xlsm") else "CSV"
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=ext or ".csv") as tmp:
+                for chunk in uploaded.chunks():
+                    tmp.write(chunk)
+                tmp_path = tmp.name
+            parsed = parse_uploaded_tabular_file(tmp_path, file_type)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+
+        mapping = guess_problem_column_mapping(parsed["headers"])
+        if request.data.get("platform_column"):
+            mapping["platform"] = str(request.data["platform_column"])
+        if request.data.get("problem_link_column"):
+            mapping["problem_url"] = str(request.data["problem_link_column"])
+
+        if not mapping["platform"] or not mapping["problem_url"]:
+            return Response(
+                {
+                    "error": {
+                        "code": "mapping_required",
+                        "message": "File must contain Platform and Problem Link columns.",
+                        "details": {"headers": parsed["headers"], "suggested_mapping": mapping},
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        validation = validate_problem_pool_rows(batch, parsed["rows"], mapping)
+        job = ProblemPoolImportJob.objects.create(
+            batch=batch,
+            uploaded_by=request.user,
+            original_filename=uploaded.name,
+            file_type=file_type,
+            status=ProblemPoolImportJob.Status.VALIDATED,
+            total_rows=validation["summary"]["total_rows"],
+            valid_rows=validation["summary"]["valid_rows"],
+            duplicate_count=validation["summary"]["duplicate_rows"],
+            invalid_count=validation["summary"]["invalid_rows"],
+            preview_rows=validation["rows"][:500],
+            error_rows=[r for r in validation["rows"] if r["status"] != "VALID"][:500],
+        )
+        return Response(
+            {
+                "job_id": str(job.id),
+                "summary": validation["summary"],
+                "rows": validation["rows"][:200],
+                "requirements": calculate_batch_problem_requirements(batch),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class TutorBatchProblemConfirmView(APIView):
+    permission_classes = [IsTutorRole]
+
+    @transaction.atomic
+    def post(self, request, batch_id):
+        from apps.accounts.notifications import notify_superadmins_batch_ready
+
+        batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
+        if str(batch_id) not in batch_ids:
+            return Response(
+                {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        batch = get_object_or_404(Batch.objects.select_related("department"), id=batch_id)
+        job_id = request.data.get("job_id")
+        job = get_object_or_404(ProblemPoolImportJob.objects.select_for_update(), id=job_id, batch=batch)
+        if job.status in (ProblemPoolImportJob.Status.COMPLETED, ProblemPoolImportJob.Status.PARTIAL):
+            return Response(
+                {"error": {"code": "already_confirmed", "message": "This problem import job was already confirmed.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        valid_rows = [r for r in (job.preview_rows or []) if r.get("status") == "VALID"]
+        existing_urls = {
+            (p, u.lower())
+            for p, u in BatchProblem.objects.filter(batch=batch).values_list("platform", "problem_url")
+        }
+        to_create = []
+        dup_runtime = 0
+        for r in valid_rows:
+            key = (r["platform"], r["problem_url"].lower())
+            if key in existing_urls:
+                dup_runtime += 1
+                continue
+            existing_urls.add(key)
+            to_create.append(
+                BatchProblem(
+                    batch=batch,
+                    platform=r["platform"],
+                    problem_url=r["problem_url"],
+                    import_job=job,
+                    imported_by=request.user,
+                    is_validated=True,
+                )
+            )
+        if to_create:
+            BatchProblem.objects.bulk_create(to_create, batch_size=500)
+
+        job.created_count = len(to_create)
+        job.duplicate_count += dup_runtime
+        job.completed_at = timezone.now()
+        job.status = (
+            ProblemPoolImportJob.Status.COMPLETED
+            if (job.invalid_count == 0 and job.duplicate_count == 0)
+            else ProblemPoolImportJob.Status.PARTIAL
+        )
+        job.save()
+
+        reqs = calculate_batch_problem_requirements(batch)
+        notify_superadmins_batch_ready(batch)
+        log_audit(
+            action="PROBLEM_POOL_IMPORTED",
+            target_type="ProblemPoolImportJob",
+            target_id=job.id,
+            college_id=batch.department.college_id,
+            batch_id=batch.id,
+            after_data={"created_count": job.created_count, "is_ready": reqs["is_ready"]},
+            request=request,
+        )
+        return Response(
+            {
+                "job_id": str(job.id),
+                "status": job.status,
+                "created_count": job.created_count,
+                "requirements": reqs,
+            }
+        )
+
+
+class TutorBatchProblemSampleCsvView(APIView):
+    permission_classes = [IsTutorRole]
+
+    def get(self, request):
+        from django.http import HttpResponse
+
+        csv_text = (
+            "Platform,Problem Link\n"
+            "LEETCODE,https://leetcode.com/problems/two-sum/\n"
+            "LEETCODE,https://leetcode.com/problems/valid-parentheses/\n"
+            "HACKERRANK,https://www.hackerrank.com/challenges/solve-me-first/problem\n"
+            "HACKERRANK,https://www.hackerrank.com/challenges/simple-array-sum/problem\n"
+        )
+        resp = HttpResponse(csv_text, content_type="text/csv; charset=utf-8")
+        resp["Content-Disposition"] = 'attachment; filename="csl_problem_pool_template.csv"'
+        return resp
+
+
+class TutorBatchProblemSampleXlsxView(APIView):
+    permission_classes = [IsTutorRole]
+
+    def get(self, request):
+        import io
+        import openpyxl
+        from django.http import HttpResponse
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Problems"
+        ws.append(["Platform", "Problem Link"])
+        ws.append(["LEETCODE", "https://leetcode.com/problems/two-sum/"])
+        ws.append(["LEETCODE", "https://leetcode.com/problems/valid-parentheses/"])
+        ws.append(["HACKERRANK", "https://www.hackerrank.com/challenges/solve-me-first/problem"])
+        ws.append(["HACKERRANK", "https://www.hackerrank.com/challenges/simple-array-sum/problem"])
+        buf = io.BytesIO()
+        wb.save(buf)
+        resp = HttpResponse(
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        resp["Content-Disposition"] = 'attachment; filename="csl_problem_pool_template.xlsx"'
+        return resp

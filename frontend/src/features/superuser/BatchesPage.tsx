@@ -1,22 +1,40 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Pencil, Plus, Power, Users } from 'lucide-react';
+import {
+  AlertTriangle,
+  CalendarClock,
+  CheckCircle2,
+  Pencil,
+  Plus,
+  Rocket,
+  ShieldCheck,
+  UserPlus,
+  Users,
+  XCircle,
+} from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
-import type { Batch, Department, PaginatedResponse, TutorRecord } from '../../types';
+import type {
+  Batch,
+  BatchProblemRequirements,
+  College,
+  Department,
+  PaginatedResponse,
+  TutorRecord,
+} from '../../types';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Input, Select } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { StatusBadge } from '../../components/ui/Badge';
 import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
+import { BatchLifecycleBadge, BatchTimelineBar } from '../../components/shared/BatchLifecycleBadge';
 
-const batchSchema = z.object({
+const editBatchSchema = z.object({
   department: z.string().min(1, 'Select a department.'),
   name: z.string().min(2, 'Batch name is required.'),
   timezone: z.string().min(2, 'Timezone is required.'),
@@ -30,25 +48,79 @@ interface AssignedTutorItem {
   assigned_at: string;
 }
 
+interface PreparationResponse {
+  batch: Batch;
+  assigned_tutors: AssignedTutorItem[];
+  requirements: BatchProblemRequirements;
+  import_jobs: Array<{
+    id: string;
+    original_filename: string;
+    status: string;
+    created_count: number;
+    duplicate_count: number;
+    invalid_count: number;
+    uploaded_by_name: string;
+    created_at: string;
+  }>;
+}
+
 export function BatchesPage() {
   const { notify } = useToast();
   const qc = useQueryClient();
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
+  const [lifecycleFilter, setLifecycleFilter] = useState('');
   const [page, setPage] = useState(1);
-  const [modalOpen, setModalOpen] = useState(false);
+
+  // Edit modal
+  const [editModalOpen, setEditModalOpen] = useState(false);
   const [editing, setEditing] = useState<Batch | null>(null);
+
+  // Tutors modal
   const [tutorModalBatch, setTutorModalBatch] = useState<Batch | null>(null);
   const [selectedTutorId, setSelectedTutorId] = useState('');
 
+  // Preparation & Activation modal
+  const [prepBatch, setPrepBatch] = useState<Batch | null>(null);
+  const [actualStartDate, setActualStartDate] = useState('');
+
+  // 4-step Batch Wizard state
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const [wizCollegeId, setWizCollegeId] = useState('');
+  const [wizDepartmentId, setWizDepartmentId] = useState('');
+  const [wizName, setWizName] = useState('');
+  const [wizTimezone, setWizTimezone] = useState('Asia/Kolkata');
+  const [wizPlannedStart, setWizPlannedStart] = useState('');
+  const [wizEndDate, setWizEndDate] = useState('');
+  const [wizTutorIds, setWizTutorIds] = useState<string[]>([]);
+  const [showInlineTutorForm, setShowInlineTutorForm] = useState(false);
+  const [newTutorName, setNewTutorName] = useState('');
+  const [newTutorEmail, setNewTutorEmail] = useState('');
+  const [newTutorPassword, setNewTutorPassword] = useState('');
+
+  const collegesQuery = useQuery({
+    queryKey: ['colleges-all'],
+    queryFn: async () =>
+      (await api.get<PaginatedResponse<College>>('/organisations/colleges/', { params: { page_size: 100 } })).data
+        .results,
+  });
+
   const deptsQuery = useQuery({
     queryKey: ['departments-all'],
-    queryFn: async () => (await api.get<PaginatedResponse<Department>>('/organisations/departments/', { params: { page_size: 100 } })).data.results,
+    queryFn: async () =>
+      (await api.get<PaginatedResponse<Department>>('/organisations/departments/', { params: { page_size: 100 } })).data
+        .results,
   });
 
   const tutorsQuery = useQuery({
     queryKey: ['tutors-all'],
-    queryFn: async () => (await api.get<PaginatedResponse<TutorRecord>>('/admin/tutors/', { params: { page_size: 100, is_active: 'true' } })).data.results,
+    queryFn: async () =>
+      (
+        await api.get<PaginatedResponse<TutorRecord>>('/admin/tutors/', {
+          params: { page_size: 100, is_active: 'true' },
+        })
+      ).data.results,
   });
 
   const batchTutorsQuery = useQuery({
@@ -57,12 +129,19 @@ export function BatchesPage() {
     queryFn: async () => (await api.get<AssignedTutorItem[]>(`/organisations/batches/${tutorModalBatch!.id}/tutors/`)).data,
   });
 
+  const prepQuery = useQuery({
+    queryKey: ['batch-preparation', prepBatch?.id],
+    enabled: Boolean(prepBatch),
+    queryFn: async () => (await api.get<PreparationResponse>(`/organisations/batches/${prepBatch!.id}/preparation/`)).data,
+  });
+
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['batches', search, deptFilter, page],
+    queryKey: ['batches', search, deptFilter, lifecycleFilter, page],
     queryFn: async () => {
       const params: Record<string, string | number> = { page };
       if (search) params.search = search;
       if (deptFilter) params.department = deptFilter;
+      if (lifecycleFilter) params.lifecycle_status = lifecycleFilter;
       return (await api.get<PaginatedResponse<Batch>>('/organisations/batches/', { params })).data;
     },
   });
@@ -72,40 +151,122 @@ export function BatchesPage() {
     handleSubmit,
     reset,
     formState: { errors, isSubmitting },
-  } = useForm<z.infer<typeof batchSchema>>({ resolver: zodResolver(batchSchema) });
+  } = useForm<z.infer<typeof editBatchSchema>>({ resolver: zodResolver(editBatchSchema) });
 
-  const openCreate = () => {
-    setEditing(null);
-    reset({ department: deptFilter || '', name: '', timezone: 'Asia/Kolkata' });
-    setModalOpen(true);
+  const openWizard = () => {
+    setWizardStep(1);
+    setWizCollegeId('');
+    setWizDepartmentId(deptFilter || '');
+    setWizName('');
+    setWizTimezone('Asia/Kolkata');
+    setWizPlannedStart('');
+    setWizEndDate('');
+    setWizTutorIds([]);
+    setShowInlineTutorForm(false);
+    setNewTutorName('');
+    setNewTutorEmail('');
+    setNewTutorPassword('');
+    setWizardOpen(true);
   };
 
   const openEdit = (b: Batch) => {
     setEditing(b);
     reset({ department: b.department, name: b.name, timezone: b.timezone });
-    setModalOpen(true);
+    setEditModalOpen(true);
   };
 
-  const onSubmit = async (values: z.infer<typeof batchSchema>) => {
+  const openPreparation = (b: Batch) => {
+    setPrepBatch(b);
+    setActualStartDate(b.actual_start_date || b.planned_start_date || new Date().toISOString().slice(0, 10));
+  };
+
+  const onEditSubmit = async (values: z.infer<typeof editBatchSchema>) => {
+    if (!editing) return;
     try {
-      if (editing) {
-        await api.patch(`/organisations/batches/${editing.id}/`, values);
-        notify('Batch updated. Stable batch code preserved.', 'success');
-      } else {
-        await api.post('/organisations/batches/', values);
-        notify('Batch created with generated unique batch code.', 'success');
-      }
-      setModalOpen(false);
+      await api.patch(`/organisations/batches/${editing.id}/`, values);
+      notify('Batch updated. Stable batch code preserved.', 'success');
+      setEditModalOpen(false);
       qc.invalidateQueries({ queryKey: ['batches'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
     }
   };
 
-  const toggleMutation = useMutation({
-    mutationFn: async (id: string) => (await api.post(`/organisations/batches/${id}/toggle-active/`)).data,
+  const wizardCreateMutation = useMutation({
+    mutationFn: async () =>
+      (
+        await api.post('/organisations/batches/wizard/', {
+          college_id: wizCollegeId || undefined,
+          department_id: wizDepartmentId,
+          name: wizName,
+          timezone: wizTimezone,
+          planned_start_date: wizPlannedStart,
+          end_date: wizEndDate,
+          tutor_ids: wizTutorIds,
+        })
+      ).data,
     onSuccess: () => {
-      notify('Batch status updated.', 'success');
+      notify('Batch created in INACTIVE preparation state. Assigned tutors have been notified.', 'success');
+      setWizardOpen(false);
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['auth-notifications'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const inlineCreateTutorMutation = useMutation({
+    mutationFn: async () =>
+      (
+        await api.post<TutorRecord>('/admin/tutors/', {
+          full_name: newTutorName,
+          email: newTutorEmail,
+          password: newTutorPassword,
+          confirm_password: newTutorPassword,
+          is_active: true,
+        })
+      ).data,
+    onSuccess: (created) => {
+      notify(`Tutor ${created.full_name} created and selected.`, 'success');
+      setWizTutorIds((prev) => Array.from(new Set([...prev, created.id])));
+      setShowInlineTutorForm(false);
+      setNewTutorName('');
+      setNewTutorEmail('');
+      setNewTutorPassword('');
+      qc.invalidateQueries({ queryKey: ['tutors-all'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const activateMutation = useMutation({
+    mutationFn: async ({ id, actual_start_date }: { id: string; actual_start_date: string }) =>
+      (await api.post(`/organisations/batches/${id}/activate/`, { actual_start_date })).data,
+    onSuccess: () => {
+      notify('Batch activated! Randomized student problem assignments have been generated.', 'success');
+      setPrepBatch(null);
+      qc.invalidateQueries({ queryKey: ['batches'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: async (id: string) => (await api.post(`/organisations/batches/${id}/cancel/`)).data,
+    onSuccess: () => {
+      notify('Batch cancelled.', 'success');
+      setPrepBatch(null);
+      qc.invalidateQueries({ queryKey: ['batches'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const completeExpiredMutation = useMutation({
+    mutationFn: async () => (await api.post('/organisations/batches/complete-expired/')).data as { completed_count: number },
+    onSuccess: (res) => {
+      notify(
+        res.completed_count > 0
+          ? `${res.completed_count} expired batch(es) transitioned to COMPLETED.`
+          : 'All active batch timelines are up to date.',
+        'success'
+      );
       qc.invalidateQueries({ queryKey: ['batches'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
@@ -115,7 +276,7 @@ export function BatchesPage() {
     mutationFn: async ({ batchId, tutorId }: { batchId: string; tutorId: string }) =>
       (await api.post(`/organisations/batches/${batchId}/assign-tutors/`, { tutor_ids: [tutorId] })).data,
     onSuccess: () => {
-      notify('Tutor assigned to batch.', 'success');
+      notify('Tutor assigned to batch and notified to import problems.', 'success');
       setSelectedTutorId('');
       qc.invalidateQueries({ queryKey: ['batch-tutors', tutorModalBatch?.id] });
       qc.invalidateQueries({ queryKey: ['batches'] });
@@ -139,25 +300,46 @@ export function BatchesPage() {
     label: `${d.college_code} · ${d.name} (${d.code})`,
   }));
 
+  const wizardDeptOptions = useMemo(() => {
+    return (deptsQuery.data || [])
+      .filter((d) => !wizCollegeId || d.college === wizCollegeId)
+      .map((d) => ({
+        value: d.id,
+        label: `${d.college_code} · ${d.name} (${d.code})`,
+      }));
+  }, [deptsQuery.data, wizCollegeId]);
+
   const assignedIds = new Set((batchTutorsQuery.data || []).map((t) => t.id));
   const availableTutors = (tutorsQuery.data || [])
     .filter((t) => !assignedIds.has(t.id))
     .map((t) => ({ value: t.id, label: `${t.full_name} (${t.email})` }));
 
+  const selectedDeptObj = (deptsQuery.data || []).find((d) => d.id === wizDepartmentId);
+
   return (
     <div className="space-y-5">
       <PageHeader
         title="Batches"
-        description="Manage cohorts, backend-generated batch codes, and multi-tutor allocations."
+        description="Guided batch creation, problem pool readiness validation, lifecycle activation, and tutor allocations."
         actions={
-          <Button onClick={openCreate} icon={<Plus className="h-4 w-4" />}>
-            Create Batch
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={() => completeExpiredMutation.mutate()}
+              loading={completeExpiredMutation.isPending}
+              icon={<CalendarClock className="h-4 w-4" />}
+            >
+              Sync Expired Batches
+            </Button>
+            <Button onClick={openWizard} icon={<Plus className="h-4 w-4" />}>
+              Create Batch (Wizard)
+            </Button>
+          </div>
         }
       />
 
       <Card>
-        <div className="p-4 border-b border-slate-100">
+        <div className="border-b border-slate-100 p-4">
           <SearchFilterBar
             search={search}
             onSearchChange={(v) => {
@@ -175,6 +357,20 @@ export function BatchesPage() {
               placeholder="All Departments"
               options={deptOptions}
             />
+            <Select
+              value={lifecycleFilter}
+              onChange={(e) => {
+                setLifecycleFilter(e.target.value);
+                setPage(1);
+              }}
+              placeholder="All Lifecycle States"
+              options={[
+                { value: 'INACTIVE', label: 'Inactive (Prep)' },
+                { value: 'ACTIVE', label: 'Active' },
+                { value: 'COMPLETED', label: 'Completed' },
+                { value: 'CANCELLED', label: 'Cancelled' },
+              ]}
+            />
           </SearchFilterBar>
         </div>
 
@@ -188,15 +384,24 @@ export function BatchesPage() {
               rowKey={(r) => r.id}
               data={data?.results || []}
               emptyTitle="No batches found"
-              emptyDescription="Create a batch under a department to start allocating students and tutors."
+              emptyDescription="Launch the batch wizard to create a new cohort with timeline and tutor assignments."
               columns={[
                 {
                   key: 'batch',
-                  header: 'Batch',
+                  header: 'Batch & Timeline',
                   render: (r) => (
-                    <div>
-                      <p className="font-semibold text-slate-900">{r.name}</p>
-                      <p className="text-xs font-mono text-slate-500">{r.code}</p>
+                    <div className="space-y-1">
+                      <div>
+                        <p className="font-semibold text-slate-900">{r.name}</p>
+                        <p className="font-mono text-xs text-slate-500">{r.code}</p>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        {r.actual_start_date
+                          ? `Active: ${r.actual_start_date} -> ${r.end_date || '—'}`
+                          : r.planned_start_date
+                            ? `Planned: ${r.planned_start_date} -> ${r.end_date || '—'}`
+                            : 'No timeline set'}
+                      </p>
                     </div>
                   ),
                 },
@@ -214,30 +419,45 @@ export function BatchesPage() {
                   key: 'counts',
                   header: 'Allocation',
                   render: (r) => (
-                    <span className="text-xs text-slate-600 tabular-nums">
+                    <span className="text-xs tabular-nums text-slate-600">
                       {r.students_count} students · {r.tutors_count} tutors
                     </span>
                   ),
                 },
                 {
                   key: 'status',
-                  header: 'Status',
-                  render: (r) => <StatusBadge status={r.is_active ? 'ACTIVE' : 'INACTIVE'} />,
+                  header: 'Lifecycle',
+                  render: (r) => <BatchLifecycleBadge status={r.lifecycle_status} />,
                 },
                 {
                   key: 'actions',
                   header: 'Actions',
                   className: 'text-right',
                   render: (r) => (
-                    <div className="flex items-center justify-end gap-1.5">
-                      <Button size="sm" variant="secondary" onClick={() => setTutorModalBatch(r)} icon={<Users className="h-3.5 w-3.5" />}>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <Button
+                        size="sm"
+                        variant={r.lifecycle_status === 'INACTIVE' ? 'primary' : 'outline'}
+                        onClick={() => openPreparation(r)}
+                        icon={<Rocket className="h-3.5 w-3.5" />}
+                      >
+                        {r.lifecycle_status === 'INACTIVE' ? 'Prepare / Activate' : 'Readiness'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setTutorModalBatch(r)}
+                        icon={<Users className="h-3.5 w-3.5" />}
+                      >
                         Tutors
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => openEdit(r)} icon={<Pencil className="h-3.5 w-3.5" />}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openEdit(r)}
+                        icon={<Pencil className="h-3.5 w-3.5" />}
+                      >
                         Edit
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => toggleMutation.mutate(r.id)} icon={<Power className="h-3.5 w-3.5" />}>
-                        {r.is_active ? 'Deactivate' : 'Activate'}
                       </Button>
                     </div>
                   ),
@@ -249,10 +469,345 @@ export function BatchesPage() {
         )}
       </Card>
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? 'Edit Batch' : 'Create Batch'}>
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+      {/* 4-Step Batch Creation Wizard */}
+      <Modal
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        title={`Create Batch Wizard — Step ${wizardStep} of 4`}
+        description="Creates the batch in INACTIVE preparation state until tutors import the required problem pool."
+        maxWidth="max-w-2xl"
+      >
+        <div className="space-y-5">
+          <div className="grid grid-cols-4 gap-2 text-xs font-medium">
+            {['1. Cohort Info', '2. Timeline', '3. Assign Tutors', '4. Review'].map((label, idx) => {
+              const stepNum = (idx + 1) as 1 | 2 | 3 | 4;
+              const active = wizardStep === stepNum;
+              const done = wizardStep > stepNum;
+              return (
+                <div
+                  key={label}
+                  className={`rounded-lg border px-2.5 py-2 text-center ${
+                    active
+                      ? 'border-[#114b9a] bg-sky-50 text-[#114b9a]'
+                      : done
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-slate-200 bg-slate-50 text-slate-500'
+                  }`}
+                >
+                  {label}
+                </div>
+              );
+            })}
+          </div>
+
+          {wizardStep === 1 && (
+            <div className="space-y-4">
+              <Select
+                label="College (Optional Filter)"
+                placeholder="All Colleges"
+                value={wizCollegeId}
+                onChange={(e) => {
+                  setWizCollegeId(e.target.value);
+                  setWizDepartmentId('');
+                }}
+                options={(collegesQuery.data || []).map((c) => ({
+                  value: c.id,
+                  label: `${c.name} (${c.code})`,
+                }))}
+              />
+              <Select
+                label="Department"
+                placeholder="Select Department"
+                value={wizDepartmentId}
+                onChange={(e) => setWizDepartmentId(e.target.value)}
+                options={wizardDeptOptions}
+              />
+              <Input
+                label="Batch Name"
+                placeholder="e.g. 2026 Placement Cohort A"
+                value={wizName}
+                onChange={(e) => setWizName(e.target.value)}
+              />
+              <Input
+                label="Batch Timezone"
+                placeholder="Asia/Kolkata"
+                value={wizTimezone}
+                onChange={(e) => setWizTimezone(e.target.value)}
+              />
+            </div>
+          )}
+
+          {wizardStep === 2 && (
+            <div className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Input
+                  label="Planned Start Date"
+                  type="date"
+                  value={wizPlannedStart}
+                  onChange={(e) => setWizPlannedStart(e.target.value)}
+                />
+                <Input
+                  label="Batch End Date"
+                  type="date"
+                  value={wizEndDate}
+                  onChange={(e) => setWizEndDate(e.target.value)}
+                />
+              </div>
+              {wizPlannedStart && wizEndDate && wizEndDate <= wizPlannedStart && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                  End date must be strictly after planned start date.
+                </div>
+              )}
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                Each working day requires <strong>3 LeetCode</strong> and <strong>3 HackerRank</strong> problems in the
+                batch pool before activation.
+              </div>
+            </div>
+          )}
+
+          {wizardStep === 3 && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-slate-600">Select existing tutors or create a new tutor inline:</p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowInlineTutorForm((v) => !v)}
+                  icon={<UserPlus className="h-3.5 w-3.5" />}
+                >
+                  {showInlineTutorForm ? 'Close New Tutor Form' : 'Create New Tutor'}
+                </Button>
+              </div>
+
+              {showInlineTutorForm && (
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <Input
+                      label="Full Name"
+                      placeholder="Tutor Name"
+                      value={newTutorName}
+                      onChange={(e) => setNewTutorName(e.target.value)}
+                    />
+                    <Input
+                      label="Email"
+                      type="email"
+                      placeholder="tutor@csl.edu"
+                      value={newTutorEmail}
+                      onChange={(e) => setNewTutorEmail(e.target.value)}
+                    />
+                    <Input
+                      label="Initial Password"
+                      type="password"
+                      placeholder="Min 8 chars"
+                      value={newTutorPassword}
+                      onChange={(e) => setNewTutorPassword(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <Button
+                      size="sm"
+                      disabled={!newTutorName || !newTutorEmail || newTutorPassword.length < 8}
+                      loading={inlineCreateTutorMutation.isPending}
+                      onClick={() => inlineCreateTutorMutation.mutate()}
+                    >
+                      Save & Select Tutor
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
+                {(tutorsQuery.data || []).map((t) => {
+                  const checked = wizTutorIds.includes(t.id);
+                  return (
+                    <label
+                      key={t.id}
+                      className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-sm hover:bg-slate-50"
+                    >
+                      <div>
+                        <p className="font-medium text-slate-900">{t.full_name}</p>
+                        <p className="text-xs text-slate-500">{t.email}</p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setWizTutorIds((prev) =>
+                            checked ? prev.filter((id) => id !== t.id) : [...prev, t.id]
+                          )
+                        }
+                        className="h-4 w-4 accent-[#114b9a]"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {wizardStep === 4 && (
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Department</span>
+                <span className="font-semibold text-slate-900">
+                  {selectedDeptObj ? `${selectedDeptObj.college_name} · ${selectedDeptObj.name}` : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Batch Name & Timezone</span>
+                <span className="font-semibold text-slate-900">
+                  {wizName} ({wizTimezone})
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Planned Timeline</span>
+                <span className="font-semibold text-slate-900">
+                  {wizPlannedStart} → {wizEndDate}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Assigned Tutors</span>
+                <span className="font-semibold text-slate-900">{wizTutorIds.length} selected</span>
+              </div>
+              <div className="flex items-center justify-between border-t border-slate-200 pt-2">
+                <span className="text-slate-500">Initial Lifecycle Status</span>
+                <BatchLifecycleBadge status="INACTIVE" />
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between border-t border-slate-100 pt-3">
+            <Button
+              variant="outline"
+              disabled={wizardStep === 1}
+              onClick={() => setWizardStep((s) => (s > 1 ? ((s - 1) as 1 | 2 | 3 | 4) : s))}
+            >
+              Back
+            </Button>
+            {wizardStep < 4 ? (
+              <Button
+                disabled={
+                  (wizardStep === 1 && (!wizDepartmentId || wizName.trim().length < 2)) ||
+                  (wizardStep === 2 && (!wizPlannedStart || !wizEndDate || wizEndDate <= wizPlannedStart))
+                }
+                onClick={() => setWizardStep((s) => (s < 4 ? ((s + 1) as 1 | 2 | 3 | 4) : s))}
+              >
+                Next
+              </Button>
+            ) : (
+              <Button
+                loading={wizardCreateMutation.isPending}
+                onClick={() => wizardCreateMutation.mutate()}
+                icon={<CheckCircle2 className="h-4 w-4" />}
+              >
+                Create Inactive Batch
+              </Button>
+            )}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Preparation & Activation Modal */}
+      <Modal
+        open={Boolean(prepBatch)}
+        onClose={() => setPrepBatch(null)}
+        title={`Batch Preparation — ${prepBatch?.name || ''}`}
+        description={`Code: ${prepBatch?.code || ''}. Validate working-day problem pools before activation.`}
+        maxWidth="max-w-2xl"
+      >
+        {prepQuery.isLoading ? (
+          <LoadingState />
+        ) : prepQuery.isError ? (
+          <ErrorState message={extractApiError(prepQuery.error)} onRetry={prepQuery.refetch} />
+        ) : prepQuery.data ? (
+          <div className="space-y-4">
+            <BatchTimelineBar
+              lifecycleStatus={prepQuery.data.batch.lifecycle_status}
+              plannedStart={prepQuery.data.batch.planned_start_date}
+              actualStart={prepQuery.data.batch.actual_start_date}
+              endDate={prepQuery.data.batch.end_date}
+            />
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-xs text-slate-500">Working Days</p>
+                <p className="mt-1 text-lg font-bold text-slate-900">{prepQuery.data.requirements.working_days}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-xs text-slate-500">LeetCode Pool</p>
+                <p className="mt-1 text-lg font-bold text-slate-900">
+                  {prepQuery.data.requirements.imported_leetcode} / {prepQuery.data.requirements.required_leetcode}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-xs text-slate-500">HackerRank Pool</p>
+                <p className="mt-1 text-lg font-bold text-slate-900">
+                  {prepQuery.data.requirements.imported_hackerrank} / {prepQuery.data.requirements.required_hackerrank}
+                </p>
+              </div>
+            </div>
+
+            {!prepQuery.data.requirements.is_ready ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle className="h-4 w-4" />
+                  Activation Blocked — Problem Pool Shortages
+                </div>
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
+                  {prepQuery.data.requirements.shortages.map((s) => (
+                    <li key={s}>{s}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-900">
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                Problem pool meets 100% of working-day requirements. Ready to activate.
+              </div>
+            )}
+
+            {(prepQuery.data.batch.lifecycle_status === 'INACTIVE' ||
+              prepQuery.data.batch.lifecycle_status === 'DRAFT') && (
+              <div className="flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-3">
+                <div className="w-56">
+                  <Input
+                    label="Actual Start Date"
+                    type="date"
+                    value={actualStartDate}
+                    onChange={(e) => setActualStartDate(e.target.value)}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    loading={cancelMutation.isPending}
+                    onClick={() => prepBatch && cancelMutation.mutate(prepBatch.id)}
+                    icon={<XCircle className="h-4 w-4" />}
+                  >
+                    Cancel Batch
+                  </Button>
+                  <Button
+                    disabled={!prepQuery.data.requirements.is_ready || !actualStartDate}
+                    loading={activateMutation.isPending}
+                    onClick={() =>
+                      prepBatch && activateMutation.mutate({ id: prepBatch.id, actual_start_date: actualStartDate })
+                    }
+                    icon={<Rocket className="h-4 w-4" />}
+                  >
+                    Activate Batch
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : null}
+      </Modal>
+
+      {/* Edit Batch Modal */}
+      <Modal open={editModalOpen} onClose={() => setEditModalOpen(false)} title="Edit Batch">
+        <form onSubmit={handleSubmit(onEditSubmit)} className="space-y-4">
           {editing && (
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
               Immutable Batch Code: <strong className="font-mono text-slate-900">{editing.code}</strong>
             </div>
           )}
@@ -265,18 +820,24 @@ export function BatchesPage() {
             {...register('department')}
           />
           <Input label="Batch Name" placeholder="e.g. 2026 Cohort A" error={errors.name?.message} {...register('name')} />
-          <Input label="Batch Timezone" placeholder="Asia/Kolkata" error={errors.timezone?.message} {...register('timezone')} />
+          <Input
+            label="Batch Timezone"
+            placeholder="Asia/Kolkata"
+            error={errors.timezone?.message}
+            {...register('timezone')}
+          />
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" type="button" onClick={() => setModalOpen(false)}>
+            <Button variant="outline" type="button" onClick={() => setEditModalOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" loading={isSubmitting}>
-              {editing ? 'Save Changes' : 'Create Batch'}
+              Save Changes
             </Button>
           </div>
         </form>
       </Modal>
 
+      {/* Tutors Allocation Modal */}
       <Modal
         open={Boolean(tutorModalBatch)}
         onClose={() => setTutorModalBatch(null)}
@@ -298,20 +859,22 @@ export function BatchesPage() {
             <Button
               disabled={!selectedTutorId || !tutorModalBatch}
               loading={assignTutorMutation.isPending}
-              onClick={() => tutorModalBatch && assignTutorMutation.mutate({ batchId: tutorModalBatch.id, tutorId: selectedTutorId })}
+              onClick={() =>
+                tutorModalBatch && assignTutorMutation.mutate({ batchId: tutorModalBatch.id, tutorId: selectedTutorId })
+              }
             >
               Assign
             </Button>
           </div>
 
-          <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+          <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
             {batchTutorsQuery.isLoading ? (
               <p className="p-4 text-xs text-slate-500">Loading assigned tutors...</p>
             ) : (batchTutorsQuery.data || []).length === 0 ? (
-              <p className="p-4 text-xs text-slate-500 text-center">No tutors currently assigned to this batch.</p>
+              <p className="p-4 text-center text-xs text-slate-500">No tutors currently assigned to this batch.</p>
             ) : (
               (batchTutorsQuery.data || []).map((t) => (
-                <div key={t.id} className="px-3.5 py-2.5 flex items-center justify-between">
+                <div key={t.id} className="flex items-center justify-between px-3.5 py-2.5">
                   <div>
                     <p className="text-sm font-medium text-slate-900">{t.full_name}</p>
                     <p className="text-xs text-slate-500">{t.email}</p>
@@ -320,7 +883,9 @@ export function BatchesPage() {
                     size="sm"
                     variant="outline"
                     loading={removeTutorMutation.isPending}
-                    onClick={() => tutorModalBatch && removeTutorMutation.mutate({ batchId: tutorModalBatch.id, tutorId: t.id })}
+                    onClick={() =>
+                      tutorModalBatch && removeTutorMutation.mutate({ batchId: tutorModalBatch.id, tutorId: t.id })
+                    }
                   >
                     Remove
                   </Button>

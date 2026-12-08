@@ -2,6 +2,7 @@ from django.conf import settings
 from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
@@ -296,8 +297,240 @@ class BatchViewSet(viewsets.ModelViewSet):
             after_data={"tutor_ids": assigned},
             request=request,
         )
+        from apps.accounts.notifications import notify_tutors_problem_import_required
+
+        notify_tutors_problem_import_required(batch, tutors)
         assignments = TutorBatchAssignment.objects.filter(batch=batch, is_active=True).select_related("tutor")
         return Response(TutorSummarySerializer(assignments, many=True).data)
+
+    @action(detail=False, methods=["post"], url_path="wizard")
+    @transaction.atomic
+    def create_wizard(self, request):
+        from datetime import date as dt_date
+        from apps.accounts.notifications import notify_tutors_problem_import_required
+        from apps.coding.pool_services import calculate_batch_problem_requirements
+
+        college_id = request.data.get("college_id")
+        department_id = request.data.get("department_id") or request.data.get("department")
+        name = (request.data.get("name") or "").strip()
+        tz_name = (request.data.get("timezone") or settings.DEFAULT_ORG_TIMEZONE).strip()
+        planned_start_raw = request.data.get("planned_start_date")
+        end_date_raw = request.data.get("end_date")
+        tutor_ids = request.data.get("tutor_ids") or []
+
+        if not department_id or not name:
+            return Response(
+                {"error": {"code": "invalid_payload", "message": "Department and batch name are required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        department = get_object_or_404(Department.objects.select_related("college"), id=department_id, is_active=True)
+        if college_id and str(department.college_id) != str(college_id):
+            return Response(
+                {"error": {"code": "college_mismatch", "message": "Selected department does not belong to selected college.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            planned_start = dt_date.fromisoformat(str(planned_start_raw))
+            end_date = dt_date.fromisoformat(str(end_date_raw))
+        except (TypeError, ValueError):
+            return Response(
+                {"error": {"code": "invalid_dates", "message": "Valid planned_start_date and end_date (YYYY-MM-DD) are required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if end_date <= planned_start:
+            return Response(
+                {"error": {"code": "invalid_timeline", "message": "End date must be after planned start date.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        tutors = []
+        if tutor_ids:
+            tutors = list(User.objects.filter(id__in=tutor_ids, role=User.Role.TUTOR, is_active=True))
+            if len(tutors) != len(set(str(t) for t in tutor_ids)):
+                return Response(
+                    {"error": {"code": "invalid_tutor", "message": "One or more selected tutors are invalid or inactive.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        batch = Batch.objects.create(
+            department=department,
+            name=name,
+            timezone=tz_name,
+            lifecycle_status=Batch.LifecycleStatus.INACTIVE,
+            is_active=False,
+            planned_start_date=planned_start,
+            end_date=end_date,
+        )
+
+        now = timezone.now()
+        for tutor in tutors:
+            TutorBatchAssignment.objects.create(
+                tutor=tutor,
+                batch=batch,
+                is_active=True,
+                assigned_by=request.user,
+                assigned_at=now,
+            )
+
+        notify_tutors_problem_import_required(batch, tutors)
+        reqs = calculate_batch_problem_requirements(batch)
+        log_audit(
+            action="BATCH_CREATED_WIZARD",
+            target_type="Batch",
+            target_id=batch.id,
+            college_id=department.college_id,
+            batch_id=batch.id,
+            after_data={
+                "name": batch.name,
+                "code": batch.code,
+                "lifecycle_status": batch.lifecycle_status,
+                "planned_start_date": planned_start.isoformat(),
+                "end_date": end_date.isoformat(),
+                "tutor_ids": [str(t.id) for t in tutors],
+            },
+            request=request,
+        )
+        return Response(
+            {
+                "batch": BatchSerializer(self.get_queryset().get(id=batch.id)).data,
+                "requirements": reqs,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["get"], url_path="preparation")
+    def preparation(self, request, pk=None):
+        from apps.coding.models import ProblemPoolImportJob
+        from apps.coding.pool_services import calculate_batch_problem_requirements
+        from apps.organisations.lifecycle import ensure_batch_current_lifecycle
+
+        batch = ensure_batch_current_lifecycle(self.get_object())
+        reqs = calculate_batch_problem_requirements(batch)
+        tutors = TutorBatchAssignment.objects.filter(batch=batch, is_active=True).select_related("tutor")
+        imports = ProblemPoolImportJob.objects.filter(batch=batch).select_related("uploaded_by").order_by("-created_at")[:10]
+        return Response(
+            {
+                "batch": BatchSerializer(self.get_queryset().get(id=batch.id)).data,
+                "assigned_tutors": TutorSummarySerializer(tutors, many=True).data,
+                "requirements": reqs,
+                "import_jobs": [
+                    {
+                        "id": str(j.id),
+                        "original_filename": j.original_filename,
+                        "status": j.status,
+                        "created_count": j.created_count,
+                        "duplicate_count": j.duplicate_count,
+                        "invalid_count": j.invalid_count,
+                        "uploaded_by_name": j.uploaded_by.full_name,
+                        "created_at": j.created_at,
+                    }
+                    for j in imports
+                ],
+            }
+        )
+
+    @action(detail=True, methods=["post"], url_path="activate")
+    @transaction.atomic
+    def activate(self, request, pk=None):
+        from datetime import date as dt_date
+        from apps.coding.pool_services import calculate_batch_problem_requirements, generate_student_assignments_for_batch
+
+        batch = Batch.objects.select_for_update().select_related("department").get(id=pk)
+        if batch.lifecycle_status not in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE):
+            return Response(
+                {"error": {"code": "invalid_transition", "message": f"Batch cannot be activated from status {batch.lifecycle_status}.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        actual_start_raw = request.data.get("actual_start_date") or (
+            batch.planned_start_date.isoformat() if batch.planned_start_date else timezone.now().date().isoformat()
+        )
+        try:
+            actual_start = dt_date.fromisoformat(str(actual_start_raw))
+        except (TypeError, ValueError):
+            return Response(
+                {"error": {"code": "invalid_date", "message": "Valid actual_start_date (YYYY-MM-DD) is required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if batch.end_date and actual_start > batch.end_date:
+            return Response(
+                {"error": {"code": "invalid_timeline", "message": "Actual activation date cannot exceed the declared end date.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reqs = calculate_batch_problem_requirements(batch, start_date=actual_start, end_date=batch.end_date)
+        if not reqs["is_ready"]:
+            return Response(
+                {
+                    "error": {
+                        "code": "insufficient_problem_pool",
+                        "message": "Batch cannot be activated until required LeetCode and HackerRank problem pools are imported.",
+                        "details": reqs,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        batch.actual_start_date = actual_start
+        batch.lifecycle_status = Batch.LifecycleStatus.ACTIVE
+        batch.is_active = True
+        batch.activated_by = request.user
+        batch.activated_at = timezone.now()
+        batch.save()
+
+        assignments_created = generate_student_assignments_for_batch(
+            batch, start_date=actual_start, end_date=batch.end_date
+        )
+        log_audit(
+            action="BATCH_ACTIVATED",
+            target_type="Batch",
+            target_id=batch.id,
+            college_id=batch.department.college_id,
+            batch_id=batch.id,
+            after_data={
+                "actual_start_date": actual_start.isoformat(),
+                "assignments_created": assignments_created,
+            },
+            request=request,
+        )
+        return Response(
+            {
+                "batch": BatchSerializer(self.get_queryset().get(id=batch.id)).data,
+                "requirements": reqs,
+                "assignments_created": assignments_created,
+            }
+        )
+
+    @action(detail=True, methods=["post"], url_path="cancel")
+    @transaction.atomic
+    def cancel(self, request, pk=None):
+        batch = Batch.objects.select_for_update().select_related("department").get(id=pk)
+        if batch.lifecycle_status not in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE):
+            return Response(
+                {"error": {"code": "invalid_transition", "message": "Only unactivated batches can be cancelled.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        batch.lifecycle_status = Batch.LifecycleStatus.CANCELLED
+        batch.is_active = False
+        batch.cancelled_at = timezone.now()
+        batch.save()
+        log_audit(
+            action="BATCH_CANCELLED",
+            target_type="Batch",
+            target_id=batch.id,
+            college_id=batch.department.college_id,
+            batch_id=batch.id,
+            request=request,
+        )
+        return Response(BatchSerializer(self.get_queryset().get(id=batch.id)).data)
+
+    @action(detail=False, methods=["post"], url_path="complete-expired")
+    def complete_expired(self, request):
+        from apps.organisations.lifecycle import complete_expired_batches
+
+        completed_count = complete_expired_batches()
+        return Response({"completed_count": completed_count})
 
     @action(detail=True, methods=["post"], url_path="remove-tutor")
     @transaction.atomic

@@ -95,6 +95,7 @@ class BatchSerializer(serializers.ModelSerializer):
     department_code = serializers.CharField(source="department.code", read_only=True)
     college_id = serializers.UUIDField(source="department.college_id", read_only=True)
     college_name = serializers.CharField(source="department.college.name", read_only=True)
+    activated_by_name = serializers.CharField(source="activated_by.full_name", read_only=True, default=None)
     students_count = serializers.IntegerField(read_only=True, default=0)
     tutors_count = serializers.IntegerField(read_only=True, default=0)
 
@@ -110,13 +111,31 @@ class BatchSerializer(serializers.ModelSerializer):
             "name",
             "code",
             "timezone",
+            "lifecycle_status",
+            "planned_start_date",
+            "actual_start_date",
+            "end_date",
+            "activated_by",
+            "activated_by_name",
+            "activated_at",
+            "completed_at",
+            "cancelled_at",
             "is_active",
             "students_count",
             "tutors_count",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "code", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "code",
+            "activated_by",
+            "activated_at",
+            "completed_at",
+            "cancelled_at",
+            "created_at",
+            "updated_at",
+        ]
 
     def validate_department(self, dept: Department) -> Department:
         if self.instance and dept.id != self.instance.department_id:

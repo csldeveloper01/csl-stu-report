@@ -101,6 +101,13 @@ class CodingSubmission(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     student = models.ForeignKey(StudentProfile, on_delete=models.PROTECT, related_name="coding_submissions")
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="coding_submissions")
+    student_assignment = models.ForeignKey(
+        "coding.StudentProblemAssignment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="submissions",
+    )
     date = models.DateField(db_index=True)
     platform = models.CharField(max_length=16, choices=Platform.choices, db_index=True)
     slot_number = models.PositiveSmallIntegerField()
@@ -195,3 +202,93 @@ class CodingReviewHistory(models.Model):
 
     class Meta:
         ordering = ["created_at"]
+
+
+class ProblemPoolImportJob(models.Model):
+    """Tracks CSV/XLSX problem-pool imports per Batch."""
+
+    class Status(models.TextChoices):
+        PARSED = "PARSED", "Parsed"
+        VALIDATED = "VALIDATED", "Validated"
+        COMPLETED = "COMPLETED", "Completed"
+        PARTIAL = "PARTIAL", "Completed with Skipped Rows"
+        FAILED = "FAILED", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="problem_import_jobs")
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="problem_import_jobs")
+    original_filename = models.CharField(max_length=255)
+    file_type = models.CharField(max_length=8)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PARSED, db_index=True)
+    total_rows = models.PositiveIntegerField(default=0)
+    valid_rows = models.PositiveIntegerField(default=0)
+    created_count = models.PositiveIntegerField(default=0)
+    duplicate_count = models.PositiveIntegerField(default=0)
+    invalid_count = models.PositiveIntegerField(default=0)
+    preview_rows = models.JSONField(default=list, blank=True)
+    error_rows = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class BatchProblem(models.Model):
+    """Imported LeetCode/HackerRank problem link belonging to a Batch's problem pool."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="problem_pool")
+    platform = models.CharField(max_length=16, choices=CodingSubmission.Platform.choices, db_index=True)
+    problem_url = models.URLField(max_length=500)
+    import_job = models.ForeignKey(
+        ProblemPoolImportJob,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="imported_problems",
+    )
+    imported_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="imported_batch_problems")
+    is_validated = models.BooleanField(default=True)
+    imported_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["platform", "imported_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["batch", "platform", "problem_url"], name="uniq_batch_problem_url"),
+        ]
+        indexes = [
+            models.Index(fields=["batch", "platform"]),
+        ]
+
+    def __str__(self):
+        return f"{self.batch.code} [{self.platform}] {self.problem_url}"
+
+
+class StudentProblemAssignment(models.Model):
+    """Persisted randomized daily problem assignment for a student (3 LC + 3 HR per working day)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student = models.ForeignKey(StudentProfile, on_delete=models.PROTECT, related_name="problem_assignments")
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="student_problem_assignments")
+    batch_problem = models.ForeignKey(BatchProblem, on_delete=models.PROTECT, related_name="student_assignments")
+    scheduled_date = models.DateField(db_index=True)
+    platform = models.CharField(max_length=16, choices=CodingSubmission.Platform.choices, db_index=True)
+    slot_number = models.PositiveSmallIntegerField()
+    assigned_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["scheduled_date", "platform", "slot_number"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["student", "scheduled_date", "platform", "slot_number"],
+                name="uniq_student_problem_slot",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["batch", "scheduled_date", "platform"]),
+            models.Index(fields=["student", "scheduled_date"]),
+        ]
+
+    def __str__(self):
+        return f"{self.student.registration_number} {self.scheduled_date} {self.platform}#{self.slot_number}"

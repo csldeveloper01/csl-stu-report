@@ -30,11 +30,44 @@ from apps.students.services import build_student_full_profile_payload, extract_a
 
 
 class SuperuserOverviewView(APIView):
-    """Real organisational & account metrics for the Superuser Dashboard."""
+    """Real organisational, batch lifecycle, attendance, assessment & account metrics for Superuser Dashboard."""
 
     permission_classes = [IsSuperuserRole]
 
     def get(self, request):
+        from apps.assessments.models import Assessment
+        from apps.attendance.models import AttendanceSession, StudentAttendance
+        from apps.coding.pool_services import calculate_batch_problem_requirements
+        from apps.organisations.lifecycle import complete_expired_batches, get_batch_today
+
+        now_utc = timezone.now()
+        complete_expired_batches(now_utc=now_utc)
+
+        all_batches = list(Batch.objects.select_related("department__college").all())
+        inactive_batches = [b for b in all_batches if b.lifecycle_status in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE)]
+        active_batches = [b for b in all_batches if b.lifecycle_status == Batch.LifecycleStatus.ACTIVE]
+        completed_batches = [b for b in all_batches if b.lifecycle_status == Batch.LifecycleStatus.COMPLETED]
+
+        awaiting_problems = 0
+        ready_for_activation = 0
+        for b in inactive_batches:
+            if b.planned_start_date and b.end_date:
+                reqs = calculate_batch_problem_requirements(b)
+                if reqs["is_ready"]:
+                    ready_for_activation += 1
+                else:
+                    awaiting_problems += 1
+
+        nearing_completion = sum(
+            1
+            for b in active_batches
+            if b.end_date and 0 <= (b.end_date - get_batch_today(b, now_utc)).days <= 7
+        )
+
+        total_att_records = StudentAttendance.objects.count()
+        present_att_records = StudentAttendance.objects.filter(is_present=True).count()
+        overall_att_pct = round((present_att_records / total_att_records) * 100, 1) if total_att_records > 0 else 0.0
+
         recent_imports = ImportJob.objects.select_related("uploaded_by", "college", "department", "batch").order_by("-created_at")[:5]
         recent_audit = AuditLog.objects.order_by("-created_at")[:8]
         return Response(
@@ -43,13 +76,21 @@ class SuperuserOverviewView(APIView):
                     "colleges_total": College.objects.count(),
                     "colleges_active": College.objects.filter(is_active=True).count(),
                     "departments_total": Department.objects.count(),
-                    "batches_total": Batch.objects.count(),
-                    "batches_active": Batch.objects.filter(is_active=True).count(),
+                    "batches_total": len(all_batches),
+                    "batches_active": len(active_batches),
+                    "batches_inactive": len(inactive_batches),
+                    "batches_completed": len(completed_batches),
+                    "batches_awaiting_problems": awaiting_problems,
+                    "batches_ready_for_activation": ready_for_activation,
+                    "batches_nearing_completion": nearing_completion,
                     "students_total": StudentProfile.objects.count(),
                     "students_active": StudentProfile.objects.filter(user__is_active=True).count(),
                     "tutors_total": User.objects.filter(role=User.Role.TUTOR).count(),
                     "tutors_active": User.objects.filter(role=User.Role.TUTOR, is_active=True).count(),
                     "college_admins_total": CollegeAdminProfile.objects.count(),
+                    "attendance_sessions_total": AttendanceSession.objects.count(),
+                    "overall_attendance_percentage": overall_att_pct,
+                    "assessments_total": Assessment.objects.count(),
                 },
                 "recent_imports": ImportJobSerializer(recent_imports, many=True).data,
                 "recent_audit_logs": AuditLogSerializer(recent_audit, many=True).data,
@@ -187,6 +228,34 @@ class CollegeAdminOverviewView(APIView):
                     }
                 )
 
+        from apps.assessments.models import Assessment, AssessmentResult
+        from apps.attendance.models import AttendanceSession, StudentAttendance
+
+        att_qs = StudentAttendance.objects.filter(session__batch__department__college=college)
+        att_total = att_qs.count()
+        att_present = att_qs.filter(is_present=True).count()
+        att_sessions = AttendanceSession.objects.filter(batch__department__college=college).count()
+
+        assess_qs = Assessment.objects.filter(batch__department__college=college)
+        assess_results = list(
+            AssessmentResult.objects.filter(assessment__batch__department__college=college).select_related("assessment")
+        )
+        avg_assess_pct = (
+            round(
+                sum(
+                    (float(r.marks_obtained) / float(r.assessment.maximum_marks)) * 100
+                    for r in assess_results
+                    if r.assessment.maximum_marks > 0
+                )
+                / len(assess_results),
+                1,
+            )
+            if assess_results
+            else 0.0
+        )
+
+        batches_qs = Batch.objects.filter(department__college=college)
+
         return Response(
             {
                 "college": {"id": str(college.id), "name": college.name, "code": college.code},
@@ -195,6 +264,20 @@ class CollegeAdminOverviewView(APIView):
                     "active_students": active_students,
                     "total_departments": total_departments,
                     "total_batches": total_batches,
+                    "active_batches": batches_qs.filter(lifecycle_status=Batch.LifecycleStatus.ACTIVE).count(),
+                    "inactive_batches": batches_qs.filter(lifecycle_status__in=[Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE]).count(),
+                    "completed_batches": batches_qs.filter(lifecycle_status=Batch.LifecycleStatus.COMPLETED).count(),
+                },
+                "attendance_progress": {
+                    "total_sessions": att_sessions,
+                    "total_records": att_total,
+                    "present_records": att_present,
+                    "attendance_percentage": round((att_present / att_total) * 100, 1) if att_total > 0 else 0.0,
+                },
+                "assessment_progress": {
+                    "total_assessments": assess_qs.count(),
+                    "total_results": len(assess_results),
+                    "average_percentage": avg_assess_pct,
                 },
                 "coding_progress": coding_progress,
                 "course_progress": course_progress,

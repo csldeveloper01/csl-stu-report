@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Eye } from 'lucide-react';
+import { ArrowLeft, Download, Eye } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import type { PaginatedResponse, StudentProfileDetailsPayload } from '../../types';
 import { Button } from '../../components/ui/Button';
@@ -9,6 +9,7 @@ import { Card } from '../../components/ui/Card';
 import { Select } from '../../components/ui/Input';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { AccountLifecycleBadge, StatusBadge } from '../../components/ui/Badge';
+import { BatchLifecycleBadge } from '../../components/shared/BatchLifecycleBadge';
 import { StudentDetailsView } from '../../components/shared/StudentDetailsView';
 import { DataTable, Pagination, SearchFilterBar } from '../../components/ui/Table';
 import { ErrorState, LoadingState } from '../../components/ui/States';
@@ -147,7 +148,39 @@ export function CollegeAdminBatchesPage() {
                 { key: 'students', header: 'Students', render: (r) => <span className="tabular-nums">{r.students_count}</span> },
                 { key: 'coding', header: 'Coding Verified', render: (r) => <span className="tabular-nums">{r.verified_coding}</span> },
                 { key: 'projects', header: 'Projects Approved', render: (r) => <span className="tabular-nums">{r.approved_projects}/{r.total_projects}</span> },
-                { key: 'status', header: 'Status', render: (r) => <StatusBadge status={r.is_active ? 'ACTIVE' : 'INACTIVE'} /> },
+                {
+                  key: 'status',
+                  header: 'Status',
+                  render: (r) => {
+                    const rowAny = r as BatchMetricRow & { lifecycle_status?: string };
+                    return <BatchLifecycleBadge status={rowAny.lifecycle_status || (r.is_active ? 'ACTIVE' : 'INACTIVE')} />;
+                  },
+                },
+                {
+                  key: 'export',
+                  header: 'Attendance',
+                  render: (r) => (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Download className="h-3.5 w-3.5" />}
+                      onClick={async () => {
+                        const res = await api.get('/college-admin/attendance/export/', {
+                          params: { batch_id: r.id },
+                          responseType: 'blob',
+                        });
+                        const url = URL.createObjectURL(res.data);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `attendance_${r.code}.xlsx`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                    >
+                      Export .xlsx
+                    </Button>
+                  ),
+                },
               ]}
             />
             <Pagination page={page} totalCount={data?.count || 0} onPageChange={setPage} />

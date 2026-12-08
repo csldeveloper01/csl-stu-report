@@ -277,6 +277,45 @@ class TutorDashboardView(APIView):
                     }
                 )
 
+        from apps.assessments.models import Assessment
+        from apps.attendance.services import get_session_availability
+        from apps.coding.pool_services import calculate_batch_problem_requirements
+        from apps.organisations.lifecycle import ensure_batch_current_lifecycle, get_batch_today
+
+        now_utc = timezone.now()
+        all_assigned_batches = list(
+            Batch.objects.filter(id__in=batch_ids)
+            .select_related("department__college")
+            .annotate(
+                students_count=Count("students", filter=Q(students__user__is_active=True), distinct=True)
+            )
+            .order_by("-created_at", "name")
+        )
+        batch_readiness = []
+        pending_problem_imports = 0
+        for b in all_assigned_batches:
+            b = ensure_batch_current_lifecycle(b, now_utc=now_utc)
+            reqs = calculate_batch_problem_requirements(b)
+            if b.lifecycle_status in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE) and not reqs["is_ready"]:
+                pending_problem_imports += 1
+            today_local = get_batch_today(b, now_utc)
+            att_avail = get_session_availability(b, today_local, now_utc=now_utc) if b.lifecycle_status == Batch.LifecycleStatus.ACTIVE else None
+            batch_readiness.append(
+                {
+                    "id": str(b.id),
+                    "name": b.name,
+                    "code": b.code,
+                    "lifecycle_status": b.lifecycle_status,
+                    "planned_start_date": b.planned_start_date.isoformat() if b.planned_start_date else None,
+                    "actual_start_date": b.actual_start_date.isoformat() if b.actual_start_date else None,
+                    "end_date": b.end_date.isoformat() if b.end_date else None,
+                    "students_count": b.students_count,
+                    "problem_requirements": reqs,
+                    "attendance_today": att_avail,
+                }
+            )
+        assessments_count = Assessment.objects.filter(batch_id__in=batch_ids).count()
+
         return Response(
             {
                 "assigned_batches": [
@@ -284,12 +323,17 @@ class TutorDashboardView(APIView):
                         "id": str(b.id),
                         "name": b.name,
                         "code": b.code,
+                        "lifecycle_status": b.lifecycle_status,
+                        "planned_start_date": b.planned_start_date.isoformat() if b.planned_start_date else None,
+                        "actual_start_date": b.actual_start_date.isoformat() if b.actual_start_date else None,
+                        "end_date": b.end_date.isoformat() if b.end_date else None,
                         "department_name": b.department.name,
                         "college_name": b.department.college.name,
                         "students_count": b.students_count,
                     }
                     for b in batches
                 ],
+                "batch_readiness": batch_readiness,
                 "metrics": {
                     "assigned_batches_count": len(batch_ids),
                     "total_students": total_students,
@@ -297,6 +341,8 @@ class TutorDashboardView(APIView):
                     "pending_project_reviews": pending_projects,
                     "pending_course_approvals": pending_topics,
                     "pending_course_completions": pending_course_completions,
+                    "pending_problem_imports": pending_problem_imports,
+                    "assessments_count": assessments_count,
                     "coding_verification_rate": round((verified_coding / total_coding) * 100, 1) if total_coding > 0 else 0.0,
                     "project_approval_rate": round((approved_projects / total_projects) * 100, 1) if total_projects > 0 else 0.0,
                 },
@@ -310,6 +356,9 @@ class TutorBatchListView(APIView):
     permission_classes = [IsTutorRole]
 
     def get(self, request):
+        from apps.coding.pool_services import calculate_batch_problem_requirements
+        from apps.organisations.lifecycle import ensure_batch_current_lifecycle
+
         batch_ids = get_tutor_active_batch_ids(request.user)
         batches = (
             Batch.objects.filter(id__in=batch_ids)
@@ -320,6 +369,7 @@ class TutorBatchListView(APIView):
         )
         result = []
         for b in batches:
+            b = ensure_batch_current_lifecycle(b)
             co_tutors = [
                 {"id": str(a.tutor_id), "full_name": a.tutor.full_name, "email": a.tutor.email}
                 for a in b.tutor_assignments.all()
@@ -335,10 +385,15 @@ class TutorBatchListView(APIView):
                     "code": b.code,
                     "timezone": b.timezone,
                     "is_active": b.is_active,
+                    "lifecycle_status": b.lifecycle_status,
+                    "planned_start_date": b.planned_start_date.isoformat() if b.planned_start_date else None,
+                    "actual_start_date": b.actual_start_date.isoformat() if b.actual_start_date else None,
+                    "end_date": b.end_date.isoformat() if b.end_date else None,
                     "department_name": b.department.name,
                     "college_name": b.department.college.name,
                     "students_count": b.students_count,
                     "co_tutors": co_tutors,
+                    "problem_requirements": calculate_batch_problem_requirements(b),
                     "current_schedule": {
                         "effective_from": latest_sched.effective_from.isoformat() if latest_sched else None,
                         "saturday_working": latest_sched.saturday_working if latest_sched else False,

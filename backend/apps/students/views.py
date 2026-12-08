@@ -245,11 +245,42 @@ class StudentDashboardView(APIView):
             .values("id", "date", "platform", "slot_number", "status", "tutor_feedback", "submitted_at")
         )
 
+        from apps.assessments.models import AssessmentResult
+        from apps.attendance.services import get_student_attendance_summary
+        from apps.organisations.lifecycle import ensure_batch_current_lifecycle
+
+        batch = ensure_batch_current_lifecycle(student.batch, now_utc=now_utc)
+        attendance_summary = get_student_attendance_summary(student, now_utc=now_utc)
+        assessment_results = [
+            {
+                "id": str(ar.id),
+                "assessment_id": str(ar.assessment_id),
+                "title": ar.assessment.title,
+                "assessment_date": ar.assessment.assessment_date.isoformat(),
+                "marks_obtained": float(ar.marks_obtained),
+                "maximum_marks": float(ar.assessment.maximum_marks),
+                "percentage": round((float(ar.marks_obtained) / float(ar.assessment.maximum_marks)) * 100, 1)
+                if ar.assessment.maximum_marks > 0
+                else 0.0,
+            }
+            for ar in AssessmentResult.objects.filter(student=student)
+            .select_related("assessment")
+            .order_by("-assessment__assessment_date")[:10]
+        ]
+
         return Response(
             {
                 "student": UserContextSerializer(request.user).data,
+                "batch_timeline": {
+                    "lifecycle_status": batch.lifecycle_status,
+                    "planned_start_date": batch.planned_start_date.isoformat() if batch.planned_start_date else None,
+                    "actual_start_date": batch.actual_start_date.isoformat() if batch.actual_start_date else None,
+                    "end_date": batch.end_date.isoformat() if batch.end_date else None,
+                },
                 "today_coding": today_detail,
                 "coding_stats": lifetime_coding,
+                "attendance": attendance_summary,
+                "assessments": assessment_results,
                 "course_summary": {
                     "assigned_courses": len(courses_list),
                     "total_topics": total_topics,

@@ -36,15 +36,23 @@ urlpatterns = [
     path("api/admin/tutors/", include("apps.tutors.admin_urls")),
     path("api/admin/college-admins/", include("apps.organisations.college_admin_urls")),
     path("api/admin/super-admins/", include("apps.accounts.admin_urls")),
+    path("api/admin/attendance/", include("apps.attendance.admin_urls")),
+    path("api/admin/assessments/", include("apps.assessments.admin_urls")),
     path("api/tutor/", include("apps.tutors.urls")),
     path("api/tutor/coding/", include("apps.coding.tutor_urls")),
     path("api/tutor/courses/", include("apps.courses.tutor_urls")),
     path("api/tutor/projects/", include("apps.projects.tutor_urls")),
+    path("api/tutor/attendance/", include("apps.attendance.tutor_urls")),
+    path("api/tutor/assessments/", include("apps.assessments.tutor_urls")),
     path("api/student/", include("apps.students.urls")),
     path("api/student/coding/", include("apps.coding.student_urls")),
     path("api/student/courses/", include("apps.courses.student_urls")),
     path("api/student/projects/", include("apps.projects.student_urls")),
+    path("api/student/attendance/", include("apps.attendance.student_urls")),
+    path("api/student/assessments/", include("apps.assessments.student_urls")),
     path("api/college-admin/", include("apps.analytics.college_admin_urls")),
+    path("api/college-admin/attendance/", include("apps.attendance.college_admin_urls")),
+    path("api/college-admin/assessments/", include("apps.assessments.college_admin_urls")),
 ]
 
 if settings.DEBUG:

@@ -215,3 +215,40 @@ class InvitationOutbox(models.Model):
 
     def __str__(self):
         return f"InvitationOutbox({self.user_id}, {self.purpose}, {self.status})"
+
+
+class Notification(models.Model):
+    """Persistent role-scoped notifications for batch readiness, problem imports, and lifecycle events."""
+
+    class Type(models.TextChoices):
+        PROBLEM_IMPORT_REQUIRED = "PROBLEM_IMPORT_REQUIRED", "Problem Import Required"
+        BATCH_READY_FOR_ACTIVATION = "BATCH_READY_FOR_ACTIVATION", "Batch Ready for Activation"
+        BATCH_ACTIVATED = "BATCH_ACTIVATED", "Batch Activated"
+        BATCH_COMPLETED = "BATCH_COMPLETED", "Batch Completed"
+        INFO = "INFO", "Information"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    recipient = models.ForeignKey(User, on_delete=models.CASCADE, related_name="notifications")
+    notification_type = models.CharField(max_length=40, choices=Type.choices, default=Type.INFO, db_index=True)
+    title = models.CharField(max_length=200)
+    message = models.TextField()
+    batch = models.ForeignKey(
+        "organisations.Batch",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="notifications",
+    )
+    metadata = models.JSONField(default=dict, blank=True)
+    is_read = models.BooleanField(default=False, db_index=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["recipient", "is_read", "created_at"]),
+        ]
+
+    def __str__(self):
+        return f"Notification({self.recipient_id}, {self.notification_type}, read={self.is_read})"

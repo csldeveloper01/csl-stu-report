@@ -146,6 +146,52 @@ export function SuperuserDashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle>Batch Lifecycle, Attendance & Assessments</CardTitle>
+          <Link to="/admin/batches" className="text-xs font-medium text-[#114b9a] hover:underline">
+            Manage Batches
+          </Link>
+        </CardHeader>
+        <CardContent>
+          {(() => {
+            const m = data.metrics as unknown as Record<string, number>;
+            return (
+              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Inactive (Prep)</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">{m.batches_inactive ?? 0}</p>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                  <p className="text-xs text-amber-800">Awaiting Problems</p>
+                  <p className="mt-1 text-lg font-bold text-amber-900">{m.batches_awaiting_problems ?? 0}</p>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                  <p className="text-xs text-emerald-800">Ready to Activate</p>
+                  <p className="mt-1 text-lg font-bold text-emerald-900">{m.batches_ready_for_activation ?? 0}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Completed / Ending &le;7d</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">
+                    {m.batches_completed ?? 0} / {m.batches_nearing_completion ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Overall Attendance</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">
+                    {m.overall_attendance_percentage ?? 0}% ({m.attendance_sessions_total ?? 0} sess.)
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Total Assessments</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">{m.assessments_total ?? 0}</p>
+                </div>
+              </div>
+            );
+          })()}
+        </CardContent>
+      </Card>
     </div>
   );
 }

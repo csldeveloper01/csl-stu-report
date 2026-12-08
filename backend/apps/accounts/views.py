@@ -13,7 +13,7 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.accounts.email_diagnostics import diagnose_email_configuration
-from apps.accounts.models import InvitationOutbox, PasswordSetupToken, User
+from apps.accounts.models import InvitationOutbox, Notification, PasswordSetupToken, User
 from apps.accounts.permissions import IsSuperuserRole
 from apps.accounts.rls import clear_rls_context, rls_context, set_rls_context_for_user
 from apps.accounts.serializers import (
@@ -393,3 +393,54 @@ class AdminInvitationOutboxProcessView(APIView):
             limit = 50
         summary = process_pending_invitation_outbox(limit=limit, force=force)
         return Response(summary, status=status.HTTP_200_OK)
+
+
+class NotificationListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        qs = Notification.objects.filter(recipient=request.user).select_related("batch")[:30]
+        unread_count = Notification.objects.filter(recipient=request.user, is_read=False).count()
+        return Response(
+            {
+                "unread_count": unread_count,
+                "results": [
+                    {
+                        "id": str(n.id),
+                        "notification_type": n.notification_type,
+                        "title": n.title,
+                        "message": n.message,
+                        "batch_id": str(n.batch_id) if n.batch_id else None,
+                        "batch_name": n.batch.name if n.batch else None,
+                        "batch_code": n.batch.code if n.batch else None,
+                        "metadata": n.metadata,
+                        "is_read": n.is_read,
+                        "created_at": n.created_at,
+                    }
+                    for n in qs
+                ],
+            }
+        )
+
+
+class NotificationReadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        notif = Notification.objects.filter(id=pk, recipient=request.user).first()
+        if not notif:
+            return Response({"detail": "Notification not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not notif.is_read:
+            notif.is_read = True
+            notif.read_at = timezone.now()
+            notif.save(update_fields=["is_read", "read_at"])
+        return Response({"id": str(notif.id), "is_read": True})
+
+
+class NotificationReadAllView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        now = timezone.now()
+        Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True, read_at=now)
+        return Response({"detail": "All notifications marked as read."})

@@ -13,7 +13,9 @@ from apps.coding.models import (
     CodingSubmission,
     CodingTargetPolicy,
     DailyCodingProgress,
+    StudentProblemAssignment,
 )
+from apps.organisations.lifecycle import ensure_batch_current_lifecycle
 from apps.organisations.models import Batch
 from apps.students.models import StudentProfile
 
@@ -158,10 +160,10 @@ def compute_effective_slot_state(
 def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=None) -> dict:
     """Build complete six-slot daily coding breakdown and metrics for a student on target_date."""
     now_utc = now_utc or timezone.now()
-    batch = student.batch
+    batch = ensure_batch_current_lifecycle(student.batch, now_utc=now_utc)
     tz = get_batch_timezone(batch)
     today_local = now_utc.astimezone(tz).date()
-    student_start_date = student.created_at.astimezone(tz).date()
+    student_start_date = batch.actual_start_date or student.created_at.astimezone(tz).date()
     is_working_fn = build_working_day_checker(batch)
     is_working = is_working_fn(target_date)
 
@@ -170,11 +172,23 @@ def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=N
         .select_related("verified_by", "locked_by")
     )
     sub_map = {(s.platform, s.slot_number): s for s in submissions}
+    assign_map = {
+        (a.platform, a.slot_number): a
+        for a in StudentProblemAssignment.objects.filter(
+            student=student, batch=batch, scheduled_date=target_date
+        ).select_related("batch_problem")
+    }
 
     progress = DailyCodingProgress.objects.filter(student=student, date=target_date).first()
     progress_map = {target_date: progress} if progress else {}
     base_lc, base_hr = resolve_daily_targets_for_date(target_date, progress_by_date=progress_map)
-    is_applicable = target_date >= student_start_date or bool(submissions)
+    within_batch_window = True
+    if batch.actual_start_date and target_date < batch.actual_start_date:
+        within_batch_window = False
+    if batch.end_date and target_date > batch.end_date:
+        within_batch_window = False
+    batch_is_active = batch.lifecycle_status == Batch.LifecycleStatus.ACTIVE
+    is_applicable = (batch_is_active and within_batch_window and target_date >= student_start_date) or bool(submissions)
     req_lc = base_lc if (is_working and is_applicable) else 0
     req_hr = base_hr if (is_working and is_applicable) else 0
 
@@ -190,16 +204,20 @@ def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=N
     ]:
         for slot_num in range(1, max_slots + 1):
             sub = sub_map.get((platform, slot_num))
+            assigned = assign_map.get((platform, slot_num))
             slot_info = compute_effective_slot_state(
                 submission=sub,
                 target_date=target_date,
                 today_local=today_local,
                 student_start_date=student_start_date,
-                is_working=is_working,
+                is_working=is_working and is_applicable,
                 now_utc=now_utc,
             )
             slot_info["platform"] = platform
             slot_info["slot_number"] = slot_num
+            slot_info["assigned_problem_label"] = f"Problem {slot_num}"
+            slot_info["student_assignment_id"] = str(assigned.id) if assigned else None
+            slot_info["assigned_problem_url"] = assigned.batch_problem.problem_url if assigned else None
             slots.append(slot_info)
 
             c = counts[platform]
@@ -235,9 +253,10 @@ def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=N
         "date": target_date.isoformat(),
         "timezone": str(tz),
         "today_local": today_local.isoformat(),
+        "batch_lifecycle_status": batch.lifecycle_status,
         "is_working_day": is_working,
         "is_future": target_date > today_local,
-        "can_submit": target_date <= today_local and is_working,
+        "can_submit": batch_is_active and within_batch_window and target_date <= today_local and is_working,
         "leetcode": counts["LEETCODE"],
         "hackerrank": counts["HACKERRANK"],
         "totals": {
@@ -256,8 +275,9 @@ def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=N
 
 
 def get_student_lifetime_coding_stats(student: StudentProfile, now_utc=None) -> dict:
-    """Compute lifetime, currently active (within 45 days), decayed, pending, and missed metrics."""
+    """Compute lifetime, currently active (within 45 days), decayed, pending, missed, and assigned-pool metrics."""
     now_utc = now_utc or timezone.now()
+    batch = ensure_batch_current_lifecycle(student.batch, now_utc=now_utc)
     decay_cutoff = now_utc - timedelta(days=settings.CODING_DECAY_DAYS)
     qs = CodingSubmission.objects.filter(student=student)
 
@@ -267,38 +287,48 @@ def get_student_lifetime_coding_stats(student: StudentProfile, now_utc=None) -> 
     pending_review = qs.filter(status=CodingSubmission.Status.PENDING_REVIEW).count()
     changes_requested = qs.filter(status=CodingSubmission.Status.CHANGES_REQUESTED).count()
 
-    # Calculate missed working days since student enrollment up to yesterday using historical snapshots/policies
-    tz = get_batch_timezone(student.batch)
+    lc_completed = qs.filter(platform=CodingSubmission.Platform.LEETCODE, status=CodingSubmission.Status.VERIFIED).count()
+    hr_completed = qs.filter(platform=CodingSubmission.Platform.HACKERRANK, status=CodingSubmission.Status.VERIFIED).count()
+
+    assign_qs = StudentProblemAssignment.objects.filter(student=student, batch=batch)
+    lc_assigned = assign_qs.filter(platform=CodingSubmission.Platform.LEETCODE).count()
+    hr_assigned = assign_qs.filter(platform=CodingSubmission.Platform.HACKERRANK).count()
+    total_assigned = lc_assigned + hr_assigned
+
+    # Calculate missed working days within active batch window up to yesterday
+    tz = get_batch_timezone(batch)
     today_local = now_utc.astimezone(tz).date()
-    start_date = student.created_at.astimezone(tz).date()
-    is_working_fn = build_working_day_checker(student.batch)
+    start_date = batch.actual_start_date or student.created_at.astimezone(tz).date()
+    end_bound = min(today_local, batch.end_date + timedelta(days=1)) if batch.end_date else today_local
+    is_working_fn = build_working_day_checker(batch)
     policies = list(CodingTargetPolicy.objects.order_by("-effective_from"))
     progress_by_date = {
         p.date: p
-        for p in DailyCodingProgress.objects.filter(student=student, date__gte=start_date, date__lt=today_local)
+        for p in DailyCodingProgress.objects.filter(student=student, date__gte=start_date, date__lt=end_bound)
     }
 
     subs_by_date_platform: dict[tuple[date, str], int] = {}
-    for sub_date, platform in qs.filter(date__gte=start_date, date__lt=today_local).values_list("date", "platform"):
+    for sub_date, platform in qs.filter(date__gte=start_date, date__lt=end_bound).values_list("date", "platform"):
         key = (sub_date, platform)
         subs_by_date_platform[key] = subs_by_date_platform.get(key, 0) + 1
 
     missed_slots = 0
     missed_days = 0
-    cur = start_date
-    while cur < today_local:
-        if is_working_fn(cur):
-            req_lc, req_hr = resolve_daily_targets_for_date(
-                cur, progress_by_date=progress_by_date, policies=policies
-            )
-            sub_lc = min(req_lc, subs_by_date_platform.get((cur, CodingSubmission.Platform.LEETCODE), 0))
-            sub_hr = min(req_hr, subs_by_date_platform.get((cur, CodingSubmission.Platform.HACKERRANK), 0))
-            day_missed = (req_lc - sub_lc) + (req_hr - sub_hr)
-            if day_missed > 0:
-                missed_slots += day_missed
-                if (sub_lc + sub_hr) == 0:
-                    missed_days += 1
-        cur += timedelta(days=1)
+    if batch.lifecycle_status in (Batch.LifecycleStatus.ACTIVE, Batch.LifecycleStatus.COMPLETED):
+        cur = start_date
+        while cur < end_bound:
+            if is_working_fn(cur):
+                req_lc, req_hr = resolve_daily_targets_for_date(
+                    cur, progress_by_date=progress_by_date, policies=policies
+                )
+                sub_lc = min(req_lc, subs_by_date_platform.get((cur, CodingSubmission.Platform.LEETCODE), 0))
+                sub_hr = min(req_hr, subs_by_date_platform.get((cur, CodingSubmission.Platform.HACKERRANK), 0))
+                day_missed = (req_lc - sub_lc) + (req_hr - sub_hr)
+                if day_missed > 0:
+                    missed_slots += day_missed
+                    if (sub_lc + sub_hr) == 0:
+                        missed_days += 1
+            cur += timedelta(days=1)
 
     return {
         "lifetime_verified": lifetime_verified,
@@ -309,6 +339,14 @@ def get_student_lifetime_coding_stats(student: StudentProfile, now_utc=None) -> 
         "missed_slots": missed_slots,
         "missed_days": missed_days,
         "decay_window_days": settings.CODING_DECAY_DAYS,
+        "has_assigned_pool": total_assigned > 0,
+        "total_assigned": total_assigned,
+        "total_completed": lifetime_verified,
+        "leetcode_assigned": lc_assigned,
+        "leetcode_completed": lc_completed,
+        "hackerrank_assigned": hr_assigned,
+        "hackerrank_completed": hr_completed,
+        "overall_completion_percentage": round((lifetime_verified / total_assigned) * 100, 1) if total_assigned > 0 else 0.0,
     }
 
 

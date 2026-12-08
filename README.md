@@ -60,10 +60,16 @@ The frontend runs on `http://localhost:5173` and proxies `/api` requests to `htt
 
 ## Running Automated Tests
 
-### Backend Tests (RBAC, Coding Tracker, 45-Day Decay, Course Locking, Projects, CSV/XLSX Import, 18-Step E2E, Bulk Import Perf)
+### Backend Tests (RBAC, Coding Tracker, 45-Day Decay, Course Locking, Projects, CSV/XLSX Import, Batch Lifecycle, Attendance, Assessments, E2E)
 ```bash
 cd backend
 python manage.py test tests --verbosity=2
+```
+
+### Batch Lifecycle Scheduler
+```bash
+cd backend
+python manage.py complete_expired_batches
 ```
 
 ### Frontend Tests, Typecheck & Build

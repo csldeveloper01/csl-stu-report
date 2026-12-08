@@ -69,3 +69,33 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO cs
 - Use the schema owner / migration role exclusively for `python manage.py migrate`, and set `DATABASE_URL` in the running web service to `csl_app_user`.
 - If a managed serverless PostgreSQL provider (e.g., Neon default project role) uses transaction/connection pooling with owner privileges or restricts `CREATE ROLE` permissions, `FORCE ROW LEVEL SECURITY` still enforces policies against the owner role unless `BYPASSRLS` / `SUPERUSER` is set on that role, and `RLSContextMiddleware` explicitly resets all `app.current_*` GUCs on every request enter and exit.
 - Background CLI / management commands executed outside HTTP requests should explicitly enter `with rls_context(role="SYSTEM"):` if they query RLS-protected tables directly on PostgreSQL.
+
+---
+
+## 5. Batch Lifecycle, Problem Pools, Attendance & Assessments (2026 Redesign)
+
+### Migration Order
+All migrations are dependency-ordered and safe for zero-downtime rollout:
+1. `organisations.0002_batch_activated_at_batch_activated_by_and_more` & `organisations.0003_sync_existing_batch_lifecycle` (adds `lifecycle_status`, timeline dates, and safely backfills existing batches).
+2. `accounts.0006_notification` (persistent in-app notifications for tutors and superusers).
+3. `coding.0005_problempoolimportjob_batchproblem_and_more` (problem pool import jobs, `BatchProblem`, `StudentProblemAssignment`, and nullable `student_assignment` FK on `CodingSubmission`).
+4. `attendance.0001_initial` (`AttendanceSession`, `StudentAttendance` with unique constraints).
+5. `assessments.0001_initial` (`Assessment`, `AssessmentResult`, `AssessmentResultHistory`).
+6. `accounts.0007_postgresql_rls_new_tables` (enables & forces PostgreSQL RLS on all 8 new tables).
+
+### Scheduled Batch Completion Job
+Configure a daily Render Cron Job (e.g., every hour or daily at `00:05 UTC`) running:
+```bash
+cd backend && python manage.py complete_expired_batches
+```
+This command is idempotent and transitions any `ACTIVE` batch whose `end_date` has passed in its local batch timezone to `COMPLETED`. Dashboard and batch views also perform opportunistic expiration checks.
+
+### Production Smoke-Test Checklist
+1. Superuser creates a batch via Wizard -> verify `INACTIVE` status and tutor `PROBLEM_IMPORT_REQUIRED` notification.
+2. Tutor imports LeetCode + HackerRank CSV/XLSX pool -> verify `BATCH_READY_FOR_ACTIVATION` notification to Superuser.
+3. Superuser activates batch with `actual_start_date` -> verify `ACTIVE` status and deterministic `StudentProblemAssignment` generation.
+4. Tutor marks Morning (`08:30+`) / Afternoon (`12:00+`) attendance, confirms absentees, and verifies permanent session lock + `.xlsx` 8-column export.
+5. Tutor creates an assessment, imports CSV/XLSX marks, edits a score, and verifies immutable `AssessmentResultHistory` + Student & College Admin read views.
+
+### Rollback Guidance
+- If an application rollback is needed before schema revert, keep the additive migrations applied (all new columns/FKs are nullable or defaulted) and redeploy the previous release tag, or run `python manage.py migrate <app> <previous_migration>` after restoring from the pre-deploy `pg_dump` snapshot.

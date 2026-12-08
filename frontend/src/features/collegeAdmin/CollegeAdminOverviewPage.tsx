@@ -126,6 +126,50 @@ export function CollegeAdminOverviewPage() {
           )}
         </CardContent>
       </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle>Attendance &amp; Assessments Summary</CardTitle>
+          <Link to="/college-admin/assessments" className="text-xs font-medium text-[#114b9a] hover:underline">
+            View Assessments
+          </Link>
+        </CardHeader>
+        <CardContent>
+          {(() => {
+            const extra = data as unknown as {
+              attendance_summary?: {
+                overall_percentage: number;
+                sessions_recorded: number;
+              };
+              assessments_summary?: {
+                total_assessments: number;
+              };
+            };
+            return (
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">College Attendance Rate</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">
+                    {extra.attendance_summary?.overall_percentage ?? 0}%
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Attendance Sessions Recorded</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">
+                    {extra.attendance_summary?.sessions_recorded ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Assessments Conducted</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">
+                    {extra.assessments_summary?.total_assessments ?? 0}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+        </CardContent>
+      </Card>
     </div>
   );
 }

@@ -70,13 +70,39 @@ def generate_unique_batch_code(department: Department) -> str:
 
 
 class Batch(models.Model):
-    """Student cohort belonging to exactly one department."""
+    """Student cohort belonging to exactly one department with explicit lifecycle and timeline."""
+
+    class LifecycleStatus(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        INACTIVE = "INACTIVE", "Inactive (Preparing)"
+        ACTIVE = "ACTIVE", "Active"
+        COMPLETED = "COMPLETED", "Completed"
+        CANCELLED = "CANCELLED", "Cancelled"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="batches")
     name = models.CharField(max_length=200)
     code = models.CharField(max_length=40, unique=True, editable=False, db_index=True)
     timezone = models.CharField(max_length=64, default=settings.DEFAULT_ORG_TIMEZONE)
+    lifecycle_status = models.CharField(
+        max_length=16,
+        choices=LifecycleStatus.choices,
+        default=LifecycleStatus.ACTIVE,
+        db_index=True,
+    )
+    planned_start_date = models.DateField(null=True, blank=True)
+    actual_start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True, db_index=True)
+    activated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="activated_batches",
+    )
+    activated_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -85,16 +111,26 @@ class Batch(models.Model):
         ordering = ["-created_at", "name"]
         indexes = [
             models.Index(fields=["department", "is_active"]),
+            models.Index(fields=["lifecycle_status", "end_date"]),
         ]
 
     def save(self, *args, **kwargs):
         self.name = self.name.strip()
         if not self.code:
             self.code = generate_unique_batch_code(self.department)
+        # Keep compatibility field is_active strictly synchronized with lifecycle_status
+        if "lifecycle_status" not in (kwargs.get("update_fields") or []) and self._state.adding:
+            if not self.is_active and self.lifecycle_status == self.LifecycleStatus.ACTIVE:
+                self.lifecycle_status = self.LifecycleStatus.INACTIVE
+        self.is_active = self.lifecycle_status == self.LifecycleStatus.ACTIVE
         super().save(*args, **kwargs)
 
+    @property
+    def effective_start_date(self):
+        return self.actual_start_date or self.planned_start_date or self.created_at.date()
+
     def __str__(self):
-        return f"{self.name} [{self.code}]"
+        return f"{self.name} [{self.code}] ({self.lifecycle_status})"
 
 
 class CollegeAdminProfile(models.Model):

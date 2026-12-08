@@ -77,6 +77,13 @@ export interface Department {
   updated_at: string;
 }
 
+export type BatchLifecycleStatus =
+  | 'DRAFT'
+  | 'INACTIVE'
+  | 'ACTIVE'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
 export interface Batch {
   id: string;
   department: string;
@@ -87,6 +94,15 @@ export interface Batch {
   name: string;
   code: string;
   timezone: string;
+  lifecycle_status: BatchLifecycleStatus;
+  planned_start_date?: string | null;
+  actual_start_date?: string | null;
+  end_date?: string | null;
+  activated_by?: string | null;
+  activated_by_name?: string | null;
+  activated_at?: string | null;
+  completed_at?: string | null;
+  cancelled_at?: string | null;
   is_active: boolean;
   students_count: number;
   tutors_count: number;
@@ -148,7 +164,31 @@ export interface StudentProfileDetailsPayload {
     decayed_verified: number;
     pending_review: number;
     missed_days: number;
+    total_assigned?: number;
+    completed_assigned?: number;
+    assigned_leetcode?: number;
+    completed_leetcode?: number;
+    assigned_hackerrank?: number;
+    completed_hackerrank?: number;
   };
+  batch_timeline?: {
+    lifecycle_status: BatchLifecycleStatus;
+    planned_start_date: string | null;
+    actual_start_date: string | null;
+    end_date: string | null;
+    activated_at: string | null;
+    completed_at: string | null;
+  } | null;
+  attendance?: AttendanceSummary;
+  assessments?: Array<{
+    assessment_id: string;
+    title: string;
+    assessment_date: string;
+    maximum_marks: string | number;
+    marks_obtained: string | number;
+    percentage: number;
+    updated_at: string;
+  }>;
   coding_platform_breakdown?: {
     LEETCODE: { total: number; verified: number; pending: number; rejected: number };
     HACKERRANK: { total: number; verified: number; pending: number; rejected: number };
@@ -238,4 +278,112 @@ export interface SuperAdminRecord {
   must_change_password: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  notification_type: string;
+  title: string;
+  message: string;
+  related_batch: string | null;
+  related_batch_name?: string | null;
+  metadata?: Record<string, unknown>;
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface BatchProblemRequirements {
+  working_days: number;
+  daily_leetcode_target: number;
+  daily_hackerrank_target: number;
+  required_leetcode: number;
+  required_hackerrank: number;
+  total_required: number;
+  imported_leetcode: number;
+  imported_hackerrank: number;
+  total_imported: number;
+  is_ready: boolean;
+  shortages: string[];
+}
+
+export interface BatchProblemItem {
+  id: string;
+  platform: 'LEETCODE' | 'HACKERRANK';
+  problem_url: string;
+  sequence_number: number;
+  is_validated: boolean;
+  uploaded_by_name?: string | null;
+  created_at: string;
+}
+
+export interface AttendanceSessionAvailability {
+  session_type: 'MORNING' | 'AFTERNOON';
+  is_submitted: boolean;
+  is_locked: boolean;
+  can_submit: boolean;
+  reason?: string;
+  submitted_by_name?: string;
+  submitted_at?: string;
+  present_count?: number;
+  absent_count?: number;
+  total_students?: number;
+}
+
+export interface AttendanceCalendarDay {
+  date: string;
+  day_status: 'PRESENT' | 'PARTIAL' | 'ABSENT' | 'NOT_RECORDED' | 'NON_WORKING';
+  morning: 'PRESENT' | 'ABSENT' | 'NOT_RECORDED';
+  afternoon: 'PRESENT' | 'ABSENT' | 'NOT_RECORDED';
+  is_working_day: boolean;
+}
+
+export interface AttendanceSummary {
+  total_recorded_sessions: number;
+  attended_sessions: number;
+  absent_sessions: number;
+  attendance_percentage: number;
+  morning_attended: number;
+  morning_recorded: number;
+  afternoon_attended: number;
+  afternoon_recorded: number;
+  calendar?: AttendanceCalendarDay[];
+}
+
+export interface AssessmentItem {
+  id: string;
+  batch: string;
+  batch_name?: string;
+  college_name?: string;
+  title: string;
+  description?: string;
+  assessment_date: string;
+  maximum_marks: string;
+  results_count?: number;
+  average_marks?: number | null;
+  created_by_name?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface AssessmentResultItem {
+  id: string;
+  student_id: string;
+  registration_number: string;
+  student_name: string;
+  marks_obtained: string;
+  percentage: number;
+  updated_by_name?: string;
+  updated_at: string;
+}
+
+export interface AssessmentResultHistoryItem {
+  id: string;
+  student_name: string;
+  registration_number: string;
+  previous_marks: string | null;
+  new_marks: string;
+  changed_by_name: string;
+  reason: string;
+  changed_at: string;
 }

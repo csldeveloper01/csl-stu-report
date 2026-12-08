@@ -172,6 +172,9 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             registration_number=reg_no,
             mobile_number=validated_data.get("mobile_number", ""),
         )
+        from apps.coding.pool_services import ensure_student_assignments_if_active_pool
+
+        ensure_student_assignments_if_active_pool(profile)
         # Keep in memory strictly for one-time response presentation by StudentManagementViewSet.create()
         profile._generated_initial_password = initial_password
         return profile

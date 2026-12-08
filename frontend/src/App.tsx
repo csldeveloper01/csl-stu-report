@@ -38,7 +38,11 @@ import { TutorStudentDetailPage, TutorStudentsPage } from './features/tutor/Tuto
 import { TutorCourseBuilderPage, TutorCoursesPage } from './features/tutor/TutorCoursesPage';
 import { TutorProjectsPage } from './features/tutor/TutorProjectsPage';
 import { TutorDailyCodingPage } from './features/tutor/TutorDailyCodingPage';
+import { TutorProblemPoolPage } from './features/tutor/TutorProblemPoolPage';
+import { TutorAttendancePage } from './features/tutor/TutorAttendancePage';
+import { TutorAssessmentsPage } from './features/tutor/TutorAssessmentsPage';
 import { TutorReviewsPage } from './features/tutor/TutorReviewsPage';
+import { CollegeAdminAssessmentsPage } from './features/collegeAdmin/CollegeAdminAssessmentsPage';
 
 import { CollegeAdminOverviewPage } from './features/collegeAdmin/CollegeAdminOverviewPage';
 import {
@@ -128,6 +132,9 @@ export function AppRoutes() {
       <Route path="/tutor/courses/:courseId" element={<ProtectedRoleRoute role="TUTOR"><TutorCourseBuilderPage /></ProtectedRoleRoute>} />
       <Route path="/tutor/projects" element={<ProtectedRoleRoute role="TUTOR"><TutorProjectsPage /></ProtectedRoleRoute>} />
       <Route path="/tutor/coding" element={<ProtectedRoleRoute role="TUTOR"><TutorDailyCodingPage /></ProtectedRoleRoute>} />
+      <Route path="/tutor/problems" element={<ProtectedRoleRoute role="TUTOR"><TutorProblemPoolPage /></ProtectedRoleRoute>} />
+      <Route path="/tutor/attendance" element={<ProtectedRoleRoute role="TUTOR"><TutorAttendancePage /></ProtectedRoleRoute>} />
+      <Route path="/tutor/assessments" element={<ProtectedRoleRoute role="TUTOR"><TutorAssessmentsPage /></ProtectedRoleRoute>} />
       <Route path="/tutor/reviews" element={<ProtectedRoleRoute role="TUTOR"><TutorReviewsPage /></ProtectedRoleRoute>} />
       <Route path="/tutor/profile" element={<ProtectedRoleRoute role="TUTOR"><ProfilePage /></ProtectedRoleRoute>} />
 
@@ -140,6 +147,7 @@ export function AppRoutes() {
       <Route path="/college-admin/analytics/coding" element={<ProtectedRoleRoute role="COLLEGE_ADMIN"><CollegeAdminCodingAnalyticsPage /></ProtectedRoleRoute>} />
       <Route path="/college-admin/analytics/projects" element={<ProtectedRoleRoute role="COLLEGE_ADMIN"><CollegeAdminProjectAnalyticsPage /></ProtectedRoleRoute>} />
       <Route path="/college-admin/analytics/courses" element={<ProtectedRoleRoute role="COLLEGE_ADMIN"><CollegeAdminCourseAnalyticsPage /></ProtectedRoleRoute>} />
+      <Route path="/college-admin/assessments" element={<ProtectedRoleRoute role="COLLEGE_ADMIN"><CollegeAdminAssessmentsPage /></ProtectedRoleRoute>} />
       <Route path="/college-admin/reports" element={<ProtectedRoleRoute role="COLLEGE_ADMIN"><CollegeAdminReportsPage /></ProtectedRoleRoute>} />
       <Route path="/college-admin/profile" element={<ProtectedRoleRoute role="COLLEGE_ADMIN"><ProfilePage /></ProtectedRoleRoute>} />
 

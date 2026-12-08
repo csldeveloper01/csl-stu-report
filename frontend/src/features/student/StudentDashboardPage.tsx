@@ -6,6 +6,8 @@ import { Button } from '../../components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle, StatCard } from '../../components/ui/Card';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/Badge';
+import { AttendanceCalendarCard } from '../../components/shared/AttendanceCalendarCard';
+import { BatchTimelineBar } from '../../components/shared/BatchLifecycleBadge';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
 interface StudentDashboardResponse {
@@ -194,6 +196,97 @@ export function StudentDashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      {(() => {
+        const extra = data as unknown as {
+          batch_timeline?: {
+            lifecycle_status: string;
+            planned_start_date: string | null;
+            actual_start_date: string | null;
+            end_date: string | null;
+          } | null;
+          coding_stats: {
+            total_assigned?: number;
+            completed_assigned?: number;
+            assigned_leetcode?: number;
+            completed_leetcode?: number;
+            assigned_hackerrank?: number;
+            completed_hackerrank?: number;
+          };
+          attendance?: import('../../types').AttendanceSummary;
+          assessments?: Array<{
+            assessment_id: string;
+            title: string;
+            assessment_date: string;
+            maximum_marks: string | number;
+            marks_obtained: string | number;
+            percentage: number;
+          }>;
+        };
+        return (
+          <>
+            {extra.batch_timeline && (
+              <Card className="p-4">
+                <p className="mb-2 text-xs font-semibold uppercase text-slate-500">Batch Lifecycle &amp; Timeline</p>
+                <BatchTimelineBar
+                  lifecycleStatus={extra.batch_timeline.lifecycle_status}
+                  plannedStart={extra.batch_timeline.planned_start_date}
+                  actualStart={extra.batch_timeline.actual_start_date}
+                  endDate={extra.batch_timeline.end_date}
+                />
+                {typeof extra.coding_stats.total_assigned === 'number' && extra.coding_stats.total_assigned > 0 && (
+                  <p className="mt-2 text-xs text-slate-600">
+                    Coding Pool Progress:{' '}
+                    <strong className="text-slate-900">
+                      {extra.coding_stats.completed_assigned ?? 0} / {extra.coding_stats.total_assigned}
+                    </strong>{' '}
+                    completed (LC: {extra.coding_stats.completed_leetcode ?? 0}/
+                    {extra.coding_stats.assigned_leetcode ?? 0} · HR:{' '}
+                    {extra.coding_stats.completed_hackerrank ?? 0}/
+                    {extra.coding_stats.assigned_hackerrank ?? 0})
+                  </p>
+                )}
+              </Card>
+            )}
+
+            <AttendanceCalendarCard attendance={extra.attendance} />
+
+            {extra.assessments && extra.assessments.length > 0 && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Assessment Results ({extra.assessments.length})</CardTitle>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <div className="overflow-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-100 bg-slate-50 text-slate-600">
+                        <tr>
+                          <th className="px-4 py-2.5">Assessment</th>
+                          <th className="px-4 py-2.5">Date</th>
+                          <th className="px-4 py-2.5">Marks</th>
+                          <th className="px-4 py-2.5">%</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {extra.assessments.map((a) => (
+                          <tr key={a.assessment_id}>
+                            <td className="px-4 py-2 font-medium text-slate-900">{a.title}</td>
+                            <td className="px-4 py-2 font-mono">{a.assessment_date}</td>
+                            <td className="px-4 py-2 tabular-nums">
+                              {a.marks_obtained} / {a.maximum_marks}
+                            </td>
+                            <td className="px-4 py-2 tabular-nums">{a.percentage}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </>
+        );
+      })()}
 
       <Card>
         <CardHeader>

@@ -204,8 +204,21 @@ export function StudentDailyCodingPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="text-sm font-semibold text-slate-900">
-                          {slot.platform === 'LEETCODE' ? 'LeetCode' : 'HackerRank'} · Slot #{slot.slot_number}
+                          {slot.platform === 'LEETCODE' ? 'LeetCode' : 'HackerRank'} ·{' '}
+                          {(slot as CodingSlot & { assigned_problem_label?: string }).assigned_problem_label ||
+                            `Problem ${slot.slot_number}`}
                         </p>
+                        {(slot as CodingSlot & { assigned_problem_url?: string | null }).assigned_problem_url && (
+                          <a
+                            href={(slot as CodingSlot & { assigned_problem_url?: string }).assigned_problem_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline break-all"
+                          >
+                            Open Assigned Problem
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        )}
                         {slot.submission_url ? (
                           <a
                             href={slot.submission_url}

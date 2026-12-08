@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle, StatCard } from '../../compon
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/Badge';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
+import { BatchLifecycleBadge } from '../../components/shared/BatchLifecycleBadge';
 
 interface TutorDashboardData {
   assigned_batches: Array<{
@@ -142,17 +143,38 @@ export function TutorDashboardPage() {
                 </Link>
               </CardHeader>
               <CardContent className="p-0 divide-y divide-slate-100">
-                {data.assigned_batches.map((b) => (
-                  <div key={b.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">{b.name}</p>
-                      <p className="text-xs text-slate-500">
-                        <span className="font-mono">{b.code}</span> · {b.department_name}, {b.college_name}
-                      </p>
+                {data.assigned_batches.map((b) => {
+                  const batchAny = b as typeof b & {
+                    lifecycle_status?: string;
+                    end_date?: string | null;
+                    problem_pool_ready?: boolean;
+                  };
+                  return (
+                    <div key={b.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-semibold text-slate-900">{b.name}</p>
+                          <BatchLifecycleBadge status={batchAny.lifecycle_status} />
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          <span className="font-mono">{b.code}</span> · {b.department_name}, {b.college_name}
+                          {batchAny.end_date ? ` · Ends ${batchAny.end_date}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 text-xs">
+                        {batchAny.lifecycle_status === 'INACTIVE' && (
+                          <Link
+                            to="/tutor/problems"
+                            className="font-medium text-amber-700 hover:underline"
+                          >
+                            {batchAny.problem_pool_ready ? 'Pool Ready' : 'Import Problems'}
+                          </Link>
+                        )}
+                        <span className="font-semibold text-slate-700 tabular-nums">{b.students_count} students</span>
+                      </div>
                     </div>
-                    <span className="text-xs font-semibold text-slate-700 tabular-nums">{b.students_count} students</span>
-                  </div>
-                ))}
+                  );
+                })}
               </CardContent>
             </Card>
 

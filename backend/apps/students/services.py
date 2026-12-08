@@ -30,13 +30,34 @@ def extract_assigned_courses_for_student(student: StudentProfile) -> list[dict]:
 
 
 def build_student_full_profile_payload(student: StudentProfile, *, now_utc=None) -> dict:
-    """Assemble full Personal, Academic, Coding, Project, and Account details from real DB records."""
+    """Assemble full Personal, Academic, Coding, Attendance, Assessment, Project, and Account details from real DB records."""
+    from apps.assessments.models import AssessmentResult
+    from apps.attendance.services import get_student_attendance_summary
     from apps.courses.views import build_student_courses_summary
+    from apps.organisations.lifecycle import ensure_batch_current_lifecycle
 
     now_utc = now_utc or timezone.now()
-    today_local = get_batch_local_today(student.batch, now_utc)
+    batch = ensure_batch_current_lifecycle(student.batch, now_utc=now_utc)
+    today_local = get_batch_local_today(batch, now_utc)
     today_coding = get_student_day_detail(student, today_local, now_utc=now_utc)
     coding_stats = get_student_lifetime_coding_stats(student, now_utc=now_utc)
+    attendance_summary = get_student_attendance_summary(student, now_utc=now_utc)
+    assessment_results = [
+        {
+            "id": str(ar.id),
+            "assessment_id": str(ar.assessment_id),
+            "title": ar.assessment.title,
+            "assessment_date": ar.assessment.assessment_date.isoformat(),
+            "marks_obtained": float(ar.marks_obtained),
+            "maximum_marks": float(ar.assessment.maximum_marks),
+            "percentage": round((float(ar.marks_obtained) / float(ar.assessment.maximum_marks)) * 100, 1)
+            if ar.assessment.maximum_marks > 0
+            else 0.0,
+        }
+        for ar in AssessmentResult.objects.filter(student=student)
+        .select_related("assessment")
+        .order_by("-assessment__assessment_date")
+    ]
 
     platform_rows = (
         CodingSubmission.objects.filter(student=student)
@@ -99,12 +120,23 @@ def build_student_full_profile_payload(student: StudentProfile, *, now_utc=None)
             "college_id": str(student.batch.department.college_id),
             "college_name": student.batch.department.college.name,
         },
+        "batch_timeline": {
+            "lifecycle_status": batch.lifecycle_status,
+            "planned_start_date": batch.planned_start_date.isoformat() if batch.planned_start_date else None,
+            "actual_start_date": batch.actual_start_date.isoformat() if batch.actual_start_date else None,
+            "end_date": batch.end_date.isoformat() if batch.end_date else None,
+            "remaining_days": max(0, (batch.end_date - today_local).days + 1)
+            if batch.end_date and batch.lifecycle_status == "ACTIVE" and batch.end_date >= today_local
+            else None,
+        },
         "today_coding": today_coding,
         "coding_stats": coding_stats,
         "coding_platform_breakdown": platform_breakdown,
         "recent_coding_submissions": CodingSubmissionSerializer(
             recent_submissions, many=True, context={"now_utc": now_utc}
         ).data,
+        "attendance": attendance_summary,
+        "assessments": assessment_results,
         "courses": courses,
         "projects": serialized_projects,
     }

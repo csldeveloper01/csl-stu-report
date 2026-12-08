@@ -3,6 +3,8 @@ import type { StudentProfileDetailsPayload } from '../../types';
 import { AccountLifecycleBadge, StatusBadge } from '../ui/Badge';
 import { Card, CardContent, CardHeader, CardTitle, StatCard } from '../ui/Card';
 import { DataTable } from '../ui/Table';
+import { AttendanceCalendarCard } from './AttendanceCalendarCard';
+import { BatchTimelineBar } from './BatchLifecycleBadge';
 
 export function StudentDetailsView({ data }: { data: StudentProfileDetailsPayload }) {
   const { student, coding_stats, coding_platform_breakdown, recent_coding_submissions = [], courses, projects } = data;
@@ -104,6 +106,64 @@ export function StudentDetailsView({ data }: { data: StudentProfileDetailsPayloa
             );
           })}
         </div>
+      )}
+
+      {data.batch_timeline && (
+        <Card className="p-4">
+          <p className="mb-2 text-xs font-semibold uppercase text-slate-500">Batch Lifecycle &amp; Timeline</p>
+          <BatchTimelineBar
+            lifecycleStatus={data.batch_timeline.lifecycle_status}
+            plannedStart={data.batch_timeline.planned_start_date}
+            actualStart={data.batch_timeline.actual_start_date}
+            endDate={data.batch_timeline.end_date}
+          />
+          {typeof coding_stats.total_assigned === 'number' && coding_stats.total_assigned > 0 && (
+            <p className="mt-2 text-xs text-slate-600">
+              Assigned Problem Pool Progress:{' '}
+              <strong className="text-slate-900">
+                {coding_stats.completed_assigned ?? 0} / {coding_stats.total_assigned}
+              </strong>{' '}
+              completed (LC: {coding_stats.completed_leetcode ?? 0}/{coding_stats.assigned_leetcode ?? 0} · HR:{' '}
+              {coding_stats.completed_hackerrank ?? 0}/{coding_stats.assigned_hackerrank ?? 0})
+            </p>
+          )}
+        </Card>
+      )}
+
+      <AttendanceCalendarCard attendance={data.attendance} />
+
+      {data.assessments && data.assessments.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Assessment Results ({data.assessments.length})</CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="overflow-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-100 bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5">Assessment</th>
+                    <th className="px-4 py-2.5">Date</th>
+                    <th className="px-4 py-2.5">Marks</th>
+                    <th className="px-4 py-2.5">%</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.assessments.map((a) => (
+                    <tr key={a.assessment_id}>
+                      <td className="px-4 py-2 font-medium text-slate-900">{a.title}</td>
+                      <td className="px-4 py-2 font-mono">{a.assessment_date}</td>
+                      <td className="px-4 py-2 tabular-nums">
+                        {a.marks_obtained} / {a.maximum_marks}
+                      </td>
+                      <td className="px-4 py-2 tabular-nums">{a.percentage}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

@@ -4,8 +4,10 @@ import {
   BarChart3,
   BookOpen,
   Building2,
+  CalendarCheck,
   CalendarDays,
   CheckSquare,
+  ClipboardList,
   Code2,
   FileSpreadsheet,
   FolderGit2,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import type { UserRole } from '../../types';
+import { NotificationsPopover } from '../shared/NotificationsPopover';
 
 interface NavItem {
   to: string;
@@ -46,6 +49,9 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
     { to: '/tutor/courses', label: 'Courses', icon: <BookOpen className="h-4 w-4" /> },
     { to: '/tutor/projects', label: 'Projects', icon: <FolderGit2 className="h-4 w-4" /> },
     { to: '/tutor/coding', label: 'Daily Coding', icon: <Code2 className="h-4 w-4" /> },
+    { to: '/tutor/problems', label: 'Problem Pool', icon: <FileSpreadsheet className="h-4 w-4" /> },
+    { to: '/tutor/attendance', label: 'Attendance', icon: <CalendarCheck className="h-4 w-4" /> },
+    { to: '/tutor/assessments', label: 'Assessments', icon: <ClipboardList className="h-4 w-4" /> },
     { to: '/tutor/reviews', label: 'Reviews', icon: <CheckSquare className="h-4 w-4" /> },
     { to: '/tutor/profile', label: 'Profile', icon: <UserCircle2 className="h-4 w-4" /> },
   ],
@@ -57,6 +63,7 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
     { to: '/college-admin/analytics/coding', label: 'Coding Analytics', icon: <Code2 className="h-4 w-4" /> },
     { to: '/college-admin/analytics/projects', label: 'Project Analytics', icon: <FolderGit2 className="h-4 w-4" /> },
     { to: '/college-admin/analytics/courses', label: 'Course Analytics', icon: <BookOpen className="h-4 w-4" /> },
+    { to: '/college-admin/assessments', label: 'Assessments', icon: <ClipboardList className="h-4 w-4" /> },
     { to: '/college-admin/reports', label: 'Reports', icon: <BarChart3 className="h-4 w-4" /> },
     { to: '/college-admin/profile', label: 'Profile', icon: <UserCircle2 className="h-4 w-4" /> },
   ],
@@ -133,14 +140,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </nav>
 
       <div className="p-3 border-t border-slate-100 bg-slate-50/70">
-        <div className="px-2 py-2">
-          <p className="text-xs font-semibold text-slate-900 truncate">{user.full_name}</p>
-          <p className="text-[11px] text-slate-500 truncate">
-            {user.email ||
-              (user.organisational_context && 'registration_number' in user.organisational_context
-                ? user.organisational_context.registration_number
-                : 'CSL Student')}
-          </p>
+        <div className="px-2 py-2 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-slate-900 truncate">{user.full_name}</p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {user.email ||
+                (user.organisational_context && 'registration_number' in user.organisational_context
+                  ? user.organisational_context.registration_number
+                  : 'CSL Student')}
+            </p>
+          </div>
+          <NotificationsPopover />
         </div>
         <button
           type="button"

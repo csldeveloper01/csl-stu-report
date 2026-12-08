@@ -8,8 +8,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../..
 import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { StatusBadge } from '../../components/ui/Badge';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
+import { BatchLifecycleBadge, BatchTimelineBar } from '../../components/shared/BatchLifecycleBadge';
 
 interface TutorBatch {
   id: string;
@@ -112,9 +112,15 @@ export function TutorBatchesPage() {
                     <span className="font-mono">{b.code}</span> · {b.department_name}, {b.college_name}
                   </CardDescription>
                 </div>
-                <StatusBadge status={b.is_active ? 'ACTIVE' : 'INACTIVE'} />
+                <BatchLifecycleBadge status={(b as TutorBatch & { lifecycle_status?: string }).lifecycle_status} />
               </CardHeader>
               <CardContent className="space-y-3 text-xs text-slate-600">
+                <BatchTimelineBar
+                  lifecycleStatus={(b as TutorBatch & { lifecycle_status?: string }).lifecycle_status}
+                  plannedStart={(b as TutorBatch & { planned_start_date?: string | null }).planned_start_date}
+                  actualStart={(b as TutorBatch & { actual_start_date?: string | null }).actual_start_date}
+                  endDate={(b as TutorBatch & { end_date?: string | null }).end_date}
+                />
                 <div className="flex items-center justify-between">
                   <span>Active Students</span>
                   <strong className="text-slate-900 tabular-nums">{b.students_count}</strong>
