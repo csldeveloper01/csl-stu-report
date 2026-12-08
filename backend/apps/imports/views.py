@@ -179,7 +179,41 @@ class ImportValidateView(APIView):
         department = get_object_or_404(Department, id=data["department_id"], college=college, is_active=True)
         batch = None
         if data.get("batch_id"):
-            batch = get_object_or_404(Batch, id=data["batch_id"], department=department, is_active=True)
+            batch = Batch.objects.filter(id=data["batch_id"]).select_related("department").first()
+            if batch is None:
+                return Response(
+                    {"error": {"code": "batch_not_found", "message": "Selected batch does not exist.", "details": None}},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            if batch.department_id != department.id:
+                return Response(
+                    {
+                        "error": {
+                            "code": "batch_department_mismatch",
+                            "message": "Selected batch does not belong to the chosen department and college.",
+                            "details": None,
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if batch.lifecycle_status not in (
+                Batch.LifecycleStatus.DRAFT,
+                Batch.LifecycleStatus.INACTIVE,
+                Batch.LifecycleStatus.ACTIVE,
+            ):
+                return Response(
+                    {
+                        "error": {
+                            "code": "ineligible_batch_status",
+                            "message": (
+                                f"Students cannot be imported into a {batch.lifecycle_status} batch. "
+                                "Only DRAFT, INACTIVE (Preparing), or ACTIVE batches are eligible."
+                            ),
+                            "details": {"lifecycle_status": batch.lifecycle_status},
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         sheet = data.get("sheet_name") or job.selected_sheet or None
         parsed = parse_uploaded_tabular_file(job.uploaded_file.path, job.file_type, sheet_name=sheet)
@@ -595,6 +629,28 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
     else:
         job.status = ImportJob.Status.COMPLETED
     job.save()
+
+    # If importing into an already ACTIVE batch that uses a problem pool, generate assignments for new students only.
+    if (
+        created_count > 0
+        and target_batch.lifecycle_status == Batch.LifecycleStatus.ACTIVE
+        and target_batch.end_date
+        and target_batch.problem_pool.exists()
+    ):
+        from apps.coding.pool_services import generate_student_assignments_for_batch
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        newly_created_students = [
+            r.created_student
+            for r in job.rows.filter(status=ImportRow.Status.CREATED, created_student__isnull=False).select_related(
+                "created_student"
+            )
+        ]
+        if newly_created_students:
+            try:
+                generate_student_assignments_for_batch(target_batch, students=newly_created_students)
+            except DRFValidationError:
+                pass
 
     log_audit(
         action="STUDENTS_IMPORTED" if not allow_retry else "STUDENTS_IMPORT_RETRIED",

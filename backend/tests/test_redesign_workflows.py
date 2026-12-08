@@ -382,3 +382,169 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
         self.assertEqual(td_res.data["assigned_batches"][0]["lifecycle_status"], "INACTIVE")
         categories = {item["category"] for item in td_res.data["action_needed"]}
         self.assertIn("PROBLEM_POOL", categories)
+
+    def test_student_import_into_inactive_draft_active_and_ineligible_batches(self):
+        # 1. Create an INACTIVE batch via wizard (2 working days: 2026-06-08..2026-06-09)
+        wiz = self.super_client.post(
+            "/api/organisations/batches/wizard/",
+            {
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "name": "Import Prep Batch",
+                "timezone": "Asia/Kolkata",
+                "planned_start_date": "2026-06-08",
+                "duration_days": 2,
+                "tutor_ids": [str(self.tutor1.id)],
+            },
+            format="json",
+        )
+        self.assertEqual(wiz.status_code, status.HTTP_201_CREATED)
+        inactive_batch = Batch.objects.get(id=wiz.data["batch"]["id"])
+
+        # 2. Import students into INACTIVE batch (parse -> validate -> confirm)
+        csv_data = (
+            "Full Name,Registration Number\n"
+            "Prep Student One,PREP26001\n"
+            "Prep Student Two,PREP26002\n"
+            "Prep Student Two,PREP26002\n"
+        ).encode("utf-8")
+        parse_res = self.super_client.post(
+            "/api/admin/imports/parse/",
+            {"file": SimpleUploadedFile("prep.csv", csv_data, content_type="text/csv")},
+            format="multipart",
+        )
+        self.assertEqual(parse_res.status_code, status.HTTP_201_CREATED)
+        job_id = parse_res.data["job"]["id"]
+
+        val_res = self.super_client.post(
+            f"/api/admin/imports/{job_id}/validate/",
+            {
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "batch_id": str(inactive_batch.id),
+                "column_mapping": {"full_name": "Full Name", "registration_number": "Registration Number"},
+            },
+            format="json",
+        )
+        self.assertEqual(val_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(val_res.data["job"]["valid_rows"], 2)
+
+        conf_res = self.super_client.post(f"/api/admin/imports/{job_id}/confirm/", format="json")
+        self.assertEqual(conf_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(conf_res.data["job"]["created_count"], 2)
+        self.assertEqual(conf_res.data["job"]["skipped_count"], 1)  # duplicate prevented
+
+        # Batch must remain INACTIVE and have 0 problem assignments before activation
+        inactive_batch.refresh_from_db()
+        self.assertEqual(inactive_batch.lifecycle_status, Batch.LifecycleStatus.INACTIVE)
+        self.assertFalse(inactive_batch.is_active)
+        self.assertEqual(StudentProfile.objects.filter(batch=inactive_batch).count(), 2)
+        self.assertEqual(StudentProblemAssignment.objects.filter(batch=inactive_batch).count(), 0)
+
+        # 3. Tutor imports problem pool & Superuser activates batch -> generates assignments for imported students
+        pool_lines = ["Platform,Problem Link"]
+        for i in range(1, 7):
+            pool_lines.append(f"LEETCODE,https://leetcode.com/problems/prep-lc-{i}/")
+            pool_lines.append(f"HACKERRANK,https://www.hackerrank.com/challenges/prep-hr-{i}/problem")
+        p_parse = self.tutor_client.post(
+            f"/api/tutor/coding/batches/{inactive_batch.id}/pool/parse/",
+            {"file": SimpleUploadedFile("pool.csv", "\n".join(pool_lines).encode("utf-8"), content_type="text/csv")},
+            format="multipart",
+        )
+        self.tutor_client.post(
+            f"/api/tutor/coding/batches/{inactive_batch.id}/pool/confirm/",
+            {"job_id": p_parse.data["job_id"]},
+            format="json",
+        )
+        act_res = self.super_client.post(
+            f"/api/organisations/batches/{inactive_batch.id}/activate/",
+            {"actual_start_date": "2026-06-08"},
+            format="json",
+        )
+        self.assertEqual(act_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(StudentProblemAssignment.objects.filter(batch=inactive_batch).count(), 24)  # 2 students * 12
+
+        # 4. Import an additional student into the now-ACTIVE batch -> auto-generates 12 assignments without duplicating existing
+        csv_active = "Full Name,Registration Number\nLate Active Student,PREP26003\n".encode("utf-8")
+        p2 = self.super_client.post(
+            "/api/admin/imports/parse/",
+            {"file": SimpleUploadedFile("late.csv", csv_active, content_type="text/csv")},
+            format="multipart",
+        )
+        j2 = p2.data["job"]["id"]
+        v2 = self.super_client.post(
+            f"/api/admin/imports/{j2}/validate/",
+            {
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "batch_id": str(inactive_batch.id),
+                "column_mapping": {"full_name": "Full Name", "registration_number": "Registration Number"},
+            },
+            format="json",
+        )
+        self.assertEqual(v2.status_code, status.HTTP_200_OK)
+        c2 = self.super_client.post(f"/api/admin/imports/{j2}/confirm/", format="json")
+        self.assertEqual(c2.status_code, status.HTTP_200_OK)
+        self.assertEqual(StudentProblemAssignment.objects.filter(batch=inactive_batch).count(), 36)  # 3 students * 12
+
+        # 5. DRAFT batch is eligible; COMPLETED, CANCELLED, wrong department, and wrong college are rejected
+        draft_batch = Batch.objects.create(
+            department=self.dept1, name="Draft Cohort", lifecycle_status=Batch.LifecycleStatus.DRAFT, is_active=False
+        )
+        completed_batch = Batch.objects.create(
+            department=self.dept1, name="Done Cohort", lifecycle_status=Batch.LifecycleStatus.COMPLETED, is_active=False
+        )
+        cancelled_batch = Batch.objects.create(
+            department=self.dept1, name="Cancelled Cohort", lifecycle_status=Batch.LifecycleStatus.CANCELLED, is_active=False
+        )
+
+        p3 = self.super_client.post(
+            "/api/admin/imports/parse/",
+            {"file": SimpleUploadedFile("draft.csv", b"Full Name,Registration Number\nDraft Stu,DRF26001\n", content_type="text/csv")},
+            format="multipart",
+        )
+        j3 = p3.data["job"]["id"]
+
+        for ineligible in (completed_batch, cancelled_batch):
+            bad_status = self.super_client.post(
+                f"/api/admin/imports/{j3}/validate/",
+                {
+                    "college_id": str(self.college1.id),
+                    "department_id": str(self.dept1.id),
+                    "batch_id": str(ineligible.id),
+                    "column_mapping": {"full_name": "Full Name", "registration_number": "Registration Number"},
+                },
+                format="json",
+            )
+            self.assertEqual(bad_status.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(bad_status.data["error"]["code"], "ineligible_batch_status")
+
+        wrong_dept = self.super_client.post(
+            f"/api/admin/imports/{j3}/validate/",
+            {
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "batch_id": str(self.batch2.id),  # belongs to dept2 / college2
+                "column_mapping": {"full_name": "Full Name", "registration_number": "Registration Number"},
+            },
+            format="json",
+        )
+        self.assertEqual(wrong_dept.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(wrong_dept.data["error"]["code"], "batch_department_mismatch")
+
+        ok_draft = self.super_client.post(
+            f"/api/admin/imports/{j3}/validate/",
+            {
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "batch_id": str(draft_batch.id),
+                "column_mapping": {"full_name": "Full Name", "registration_number": "Registration Number"},
+            },
+            format="json",
+        )
+        self.assertEqual(ok_draft.status_code, status.HTTP_200_OK)
+        ok_draft_conf = self.super_client.post(f"/api/admin/imports/{j3}/confirm/", format="json")
+        self.assertEqual(ok_draft_conf.status_code, status.HTTP_200_OK)
+        draft_batch.refresh_from_db()
+        self.assertEqual(draft_batch.lifecycle_status, Batch.LifecycleStatus.DRAFT)
+        self.assertEqual(StudentProfile.objects.filter(batch=draft_batch).count(), 1)

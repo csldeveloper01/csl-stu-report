@@ -158,6 +158,8 @@ export function StudentImportPage() {
           qc.invalidateQueries({ queryKey: ['import-history'] });
           qc.invalidateQueries({ queryKey: ['admin-students'] });
           qc.invalidateQueries({ queryKey: ['batches'] });
+          qc.invalidateQueries({ queryKey: ['batches-by-dept'] });
+          qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
           if (job.status !== 'PROCESSING') {
             setActionError(job.last_error || null);
             setStep('SUMMARY');
@@ -870,14 +872,54 @@ export function StudentImportPage() {
                 </div>
 
                 {batchMode === 'EXISTING' ? (
-                  <Select
-                    label="Select Existing Batch"
-                    placeholder="Choose batch"
-                    value={batchId}
-                    disabled={!departmentId}
-                    onChange={(e) => setBatchId(e.target.value)}
-                    options={(batchesQuery.data || []).filter((b) => b.is_active).map((b) => ({ value: b.id, label: `${b.name} (${b.code})` }))}
-                  />
+                  <div className="space-y-1.5">
+                    {(() => {
+                      const LIFECYCLE_LABELS: Record<string, string> = {
+                        INACTIVE: 'Preparing',
+                        DRAFT: 'Draft',
+                        ACTIVE: 'Active',
+                      };
+                      const eligibleBatches = (batchesQuery.data || []).filter((b) => {
+                        const status = b.lifecycle_status || (b.is_active ? 'ACTIVE' : 'INACTIVE');
+                        return status === 'DRAFT' || status === 'INACTIVE' || status === 'ACTIVE';
+                      });
+                      return (
+                        <>
+                          <Select
+                            label="Select Existing Batch"
+                            placeholder={
+                              !departmentId
+                                ? 'Select a department first'
+                                : batchesQuery.isLoading
+                                  ? 'Loading batches...'
+                                  : 'Choose batch'
+                            }
+                            value={batchId}
+                            disabled={!departmentId || batchesQuery.isLoading}
+                            onChange={(e) => setBatchId(e.target.value)}
+                            options={eligibleBatches.map((b) => {
+                              const status = b.lifecycle_status || (b.is_active ? 'ACTIVE' : 'INACTIVE');
+                              const labelSuffix = LIFECYCLE_LABELS[status] || status;
+                              return {
+                                value: b.id,
+                                label: `${b.name} (${b.code}) — ${labelSuffix}`,
+                              };
+                            })}
+                          />
+                          {departmentId && batchesQuery.isError && (
+                            <p className="text-xs text-rose-700">
+                              Unable to load batches for this department. Please retry.
+                            </p>
+                          )}
+                          {departmentId && !batchesQuery.isLoading && !batchesQuery.isError && eligibleBatches.length === 0 && (
+                            <p className="text-xs text-amber-700">
+                              No eligible Draft, Preparing, or Active batches found in this department.
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
                 ) : (
                   <Input
                     label="New Batch Name"

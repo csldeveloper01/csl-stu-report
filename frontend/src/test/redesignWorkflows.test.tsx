@@ -9,6 +9,7 @@ import { BatchesPage } from '../features/superuser/BatchesPage';
 import { TutorProblemPoolPage } from '../features/tutor/TutorProblemPoolPage';
 import { TutorAttendancePage } from '../features/tutor/TutorAttendancePage';
 import { TutorAssessmentsPage } from '../features/tutor/TutorAssessmentsPage';
+import { StudentImportPage } from '../features/superuser/StudentImportPage';
 
 function renderWithProviders(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -342,5 +343,94 @@ describe('Redesign Workflows UI', () => {
 
     await user.type(screen.getByLabelText(/planned opening \/ start date/i), '2026-01-10');
     expect(screen.getByText('2026-02-23')).toBeInTheDocument();
+  });
+
+  it('shows DRAFT, INACTIVE (Preparing), and ACTIVE batches in Student Import while excluding COMPLETED/CANCELLED', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/organisations/colleges/') {
+        return { data: { results: [{ id: 'col1', name: 'Alpha College', code: 'ALPHA', is_active: true }] } };
+      }
+      if (url === '/organisations/departments/') {
+        return { data: { results: [{ id: 'dep1', college: 'col1', name: 'CSE', code: 'CSE', is_active: true }] } };
+      }
+      if (url === '/organisations/batches/') {
+        return {
+          data: {
+            results: [
+              { id: 'b-prep', name: 'Prep Batch', code: 'CSL-PREP', lifecycle_status: 'INACTIVE', is_active: false },
+              { id: 'b-draft', name: 'Draft Batch', code: 'CSL-DRAFT', lifecycle_status: 'DRAFT', is_active: false },
+              { id: 'b-act', name: 'Active Batch', code: 'CSL-ACT', lifecycle_status: 'ACTIVE', is_active: true },
+              { id: 'b-done', name: 'Done Batch', code: 'CSL-DONE', lifecycle_status: 'COMPLETED', is_active: false },
+              { id: 'b-canc', name: 'Cancelled Batch', code: 'CSL-CANC', lifecycle_status: 'CANCELLED', is_active: false },
+            ],
+          },
+        };
+      }
+      if (url === '/admin/imports/') {
+        return { data: { count: 0, results: [] } };
+      }
+      return { data: { results: [] } };
+    });
+
+    const postSpy = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/admin/imports/parse/') {
+        return {
+          data: {
+            job: {
+              id: 'job1',
+              original_filename: 'students.csv',
+              file_type: 'CSV',
+              detected_encoding: 'utf-8',
+              detected_delimiter: ',',
+              available_sheets: [],
+              selected_sheet: '',
+              headers: ['Full Name', 'Registration Number'],
+              total_rows: 1,
+            },
+            suggested_mapping: {
+              full_name: 'Full Name',
+              registration_number: 'Registration Number',
+              email: '',
+              mobile_number: '',
+            },
+            sample_rows: [{ 'Full Name': 'Ananya Rao', 'Registration Number': 'ALPHA26001' }],
+          },
+        };
+      }
+      return {
+        data: {
+          job: { id: 'job1', status: 'VALIDATED', total_rows: 1, valid_rows: 1 },
+          rows: [],
+        },
+      };
+    });
+
+    renderWithProviders(<StudentImportPage />);
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const csvFile = new File(['Full Name,Registration Number\nAnanya Rao,ALPHA26001\n'], 'students.csv', {
+      type: 'text/csv',
+    });
+    await user.upload(input, csvFile);
+    await user.click(screen.getByRole('button', { name: /upload & parse/i }));
+
+    await user.selectOptions(await screen.findByLabelText(/target college/i), 'col1');
+    await user.selectOptions(await screen.findByLabelText(/target department/i), 'dep1');
+
+    expect(await screen.findByRole('option', { name: 'Prep Batch (CSL-PREP) — Preparing' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Draft Batch (CSL-DRAFT) — Draft' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Active Batch (CSL-ACT) — Active' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Done Batch/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Cancelled Batch/i })).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText(/select existing batch/i), 'b-prep');
+    await user.click(screen.getByRole('button', { name: /validate & preview records/i }));
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenCalledWith(
+        '/admin/imports/job1/validate/',
+        expect.objectContaining({ batch_id: 'b-prep' }),
+        expect.anything()
+      )
+    );
   });
 });
