@@ -92,6 +92,7 @@ class Batch(models.Model):
     )
     planned_start_date = models.DateField(null=True, blank=True)
     actual_start_date = models.DateField(null=True, blank=True)
+    duration_days = models.PositiveIntegerField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True, db_index=True)
     activated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

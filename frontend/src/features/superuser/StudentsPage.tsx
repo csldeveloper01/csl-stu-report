@@ -131,6 +131,12 @@ export function StudentsPage() {
         });
       }
       qc.invalidateQueries({ queryKey: ['admin-students'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batches-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      qc.invalidateQueries({ queryKey: ['college-admin-overview'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
     }
@@ -148,6 +154,12 @@ export function StudentsPage() {
       notify('Student account updated.', 'success');
       setEditing(null);
       qc.invalidateQueries({ queryKey: ['admin-students'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batches-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      qc.invalidateQueries({ queryKey: ['college-admin-overview'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
     }
@@ -161,6 +173,12 @@ export function StudentsPage() {
       setCorrecting(null);
       corrForm.reset();
       qc.invalidateQueries({ queryKey: ['admin-students'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batches-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      qc.invalidateQueries({ queryKey: ['college-admin-overview'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
     }
@@ -171,6 +189,12 @@ export function StudentsPage() {
     onSuccess: () => {
       notify('Student account status updated.', 'success');
       qc.invalidateQueries({ queryKey: ['admin-students'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batches-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      qc.invalidateQueries({ queryKey: ['college-admin-overview'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });

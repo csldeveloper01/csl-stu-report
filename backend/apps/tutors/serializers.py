@@ -119,9 +119,13 @@ class TutorAdminSerializer(serializers.ModelSerializer):
             onboarding_status=User.OnboardingStatus.ACTIVE,
         )
         if batch_ids:
-            batches = list(Batch.objects.filter(id__in=batch_ids, is_active=True))
+            batches = list(
+                Batch.objects.filter(id__in=batch_ids).exclude(
+                    lifecycle_status__in=[Batch.LifecycleStatus.CANCELLED, Batch.LifecycleStatus.COMPLETED]
+                )
+            )
             if len(batches) != len(set(str(x) for x in batch_ids)):
-                raise serializers.ValidationError({"batch_ids": "One or more selected batches are invalid or inactive."})
+                raise serializers.ValidationError({"batch_ids": "One or more selected batches are invalid, completed, or cancelled."})
             now = timezone.now()
             for b in batches:
                 TutorBatchAssignment.objects.create(

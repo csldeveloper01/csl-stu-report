@@ -283,4 +283,64 @@ describe('Redesign Workflows UI', () => {
     expect(await screen.findByText('Ananya Rao')).toBeInTheDocument();
     expect(screen.getByText('92%')).toBeInTheDocument();
   });
+
+  it('hides Activate button on ACTIVE batches and computes duration end date in Wizard', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/organisations/colleges/') {
+        return { data: { results: [{ id: 'col1', name: 'Alpha College', code: 'ALPHA' }] } };
+      }
+      if (url === '/organisations/departments/') {
+        return { data: { results: [{ id: 'dep1', college: 'col1', college_code: 'ALPHA', name: 'CSE', code: 'CSE' }] } };
+      }
+      if (url === '/admin/tutors/') {
+        return { data: { results: [{ id: 'tut1', full_name: 'Tutor One', email: 't1@csl.local' }] } };
+      }
+      if (url === '/organisations/batches/') {
+        return {
+          data: {
+            count: 1,
+            results: [
+              {
+                id: 'bat-active',
+                department: 'dep1',
+                department_name: 'CSE',
+                department_code: 'CSE',
+                college_id: 'col1',
+                college_name: 'Alpha College',
+                name: 'Active Cohort',
+                code: 'ALPHA-CSE-ACT',
+                timezone: 'Asia/Kolkata',
+                lifecycle_status: 'ACTIVE',
+                planned_start_date: '2026-01-10',
+                actual_start_date: '2026-01-10',
+                duration_days: 45,
+                end_date: '2026-02-23',
+                is_active: true,
+                students_count: 10,
+                tutors_count: 1,
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-10T00:00:00Z',
+              },
+            ],
+          },
+        };
+      }
+      return { data: { results: [] } };
+    });
+
+    renderWithProviders(<BatchesPage />);
+    expect(await screen.findByText('Active Cohort')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /prepare \/ activate/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /timeline \/ pool/i })).toBeInTheDocument();
+
+    // Open Wizard, fill Step 1, verify Step 2 calculates 2026-01-10 + 45 days = 2026-02-23
+    await user.click(screen.getByRole('button', { name: /create batch \(wizard\)/i }));
+    await user.selectOptions(screen.getByLabelText(/department/i), 'dep1');
+    await user.type(screen.getByLabelText(/batch name/i), 'New Duration Cohort');
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+
+    await user.type(screen.getByLabelText(/planned opening \/ start date/i), '2026-01-10');
+    expect(screen.getByText('2026-02-23')).toBeInTheDocument();
+  });
 });

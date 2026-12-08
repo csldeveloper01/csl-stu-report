@@ -114,6 +114,7 @@ class BatchSerializer(serializers.ModelSerializer):
             "lifecycle_status",
             "planned_start_date",
             "actual_start_date",
+            "duration_days",
             "end_date",
             "activated_by",
             "activated_by_name",

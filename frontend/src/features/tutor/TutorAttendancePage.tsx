@@ -134,6 +134,11 @@ export function TutorAttendancePage() {
       notify(`${sessionType} attendance submitted and permanently locked.`, 'success');
       setConfirmOpen(false);
       qc.invalidateQueries({ queryKey: ['tutor-attendance-availability', selectedBatchId, selectedDate] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['college-admin-overview'] });
+      qc.invalidateQueries({ queryKey: ['student-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['student-profile-details'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });

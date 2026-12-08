@@ -37,7 +37,8 @@ class SuperuserOverviewView(APIView):
     def get(self, request):
         from apps.assessments.models import Assessment
         from apps.attendance.models import AttendanceSession, StudentAttendance
-        from apps.coding.pool_services import calculate_batch_problem_requirements
+        from apps.coding.models import BatchProblem
+        from apps.coding.pool_services import compute_working_dates
         from apps.organisations.lifecycle import complete_expired_batches, get_batch_today
 
         now_utc = timezone.now()
@@ -48,12 +49,26 @@ class SuperuserOverviewView(APIView):
         active_batches = [b for b in all_batches if b.lifecycle_status == Batch.LifecycleStatus.ACTIVE]
         completed_batches = [b for b in all_batches if b.lifecycle_status == Batch.LifecycleStatus.COMPLETED]
 
+        inactive_ids = [b.id for b in inactive_batches if b.planned_start_date and b.end_date]
+        pool_counts = {}
+        if inactive_ids:
+            for row in (
+                BatchProblem.objects.filter(batch_id__in=inactive_ids, is_validated=True)
+                .values("batch_id", "platform")
+                .annotate(c=Count("id"))
+            ):
+                pool_counts[(str(row["batch_id"]), row["platform"])] = row["c"]
+
         awaiting_problems = 0
         ready_for_activation = 0
+        lc_per_day = settings.CODING_DAILY_LEETCODE_TARGET
+        hr_per_day = settings.CODING_DAILY_HACKERRANK_TARGET
         for b in inactive_batches:
             if b.planned_start_date and b.end_date:
-                reqs = calculate_batch_problem_requirements(b)
-                if reqs["is_ready"]:
+                wd = len(compute_working_dates(b))
+                imp_lc = pool_counts.get((str(b.id), CodingSubmission.Platform.LEETCODE), 0)
+                imp_hr = pool_counts.get((str(b.id), CodingSubmission.Platform.HACKERRANK), 0)
+                if wd > 0 and imp_lc >= wd * lc_per_day and imp_hr >= wd * hr_per_day:
                     ready_for_activation += 1
                 else:
                     awaiting_problems += 1
@@ -64,17 +79,34 @@ class SuperuserOverviewView(APIView):
             if b.end_date and 0 <= (b.end_date - get_batch_today(b, now_utc)).days <= 7
         )
 
-        total_att_records = StudentAttendance.objects.count()
-        present_att_records = StudentAttendance.objects.filter(is_present=True).count()
+        att_agg = StudentAttendance.objects.aggregate(
+            total=Count("id"),
+            present=Count("id", filter=Q(is_present=True)),
+        )
+        total_att_records = att_agg["total"] or 0
+        present_att_records = att_agg["present"] or 0
         overall_att_pct = round((present_att_records / total_att_records) * 100, 1) if total_att_records > 0 else 0.0
+
+        college_agg = College.objects.aggregate(
+            total=Count("id"),
+            active=Count("id", filter=Q(is_active=True)),
+        )
+        student_agg = StudentProfile.objects.aggregate(
+            total=Count("id"),
+            active=Count("id", filter=Q(user__is_active=True)),
+        )
+        tutor_agg = User.objects.filter(role=User.Role.TUTOR).aggregate(
+            total=Count("id"),
+            active=Count("id", filter=Q(is_active=True)),
+        )
 
         recent_imports = ImportJob.objects.select_related("uploaded_by", "college", "department", "batch").order_by("-created_at")[:5]
         recent_audit = AuditLog.objects.order_by("-created_at")[:8]
         return Response(
             {
                 "metrics": {
-                    "colleges_total": College.objects.count(),
-                    "colleges_active": College.objects.filter(is_active=True).count(),
+                    "colleges_total": college_agg["total"] or 0,
+                    "colleges_active": college_agg["active"] or 0,
                     "departments_total": Department.objects.count(),
                     "batches_total": len(all_batches),
                     "batches_active": len(active_batches),
@@ -83,10 +115,10 @@ class SuperuserOverviewView(APIView):
                     "batches_awaiting_problems": awaiting_problems,
                     "batches_ready_for_activation": ready_for_activation,
                     "batches_nearing_completion": nearing_completion,
-                    "students_total": StudentProfile.objects.count(),
-                    "students_active": StudentProfile.objects.filter(user__is_active=True).count(),
-                    "tutors_total": User.objects.filter(role=User.Role.TUTOR).count(),
-                    "tutors_active": User.objects.filter(role=User.Role.TUTOR, is_active=True).count(),
+                    "students_total": student_agg["total"] or 0,
+                    "students_active": student_agg["active"] or 0,
+                    "tutors_total": tutor_agg["total"] or 0,
+                    "tutors_active": tutor_agg["active"] or 0,
                     "college_admins_total": CollegeAdminProfile.objects.count(),
                     "attendance_sessions_total": AttendanceSession.objects.count(),
                     "overall_attendance_percentage": overall_att_pct,

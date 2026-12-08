@@ -74,6 +74,8 @@ export function TutorsPage() {
       setModalOpen(false);
       createForm.reset();
       qc.invalidateQueries({ queryKey: ['admin-tutors'] });
+      qc.invalidateQueries({ queryKey: ['tutors-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
     }
@@ -86,6 +88,8 @@ export function TutorsPage() {
       notify('Tutor updated.', 'success');
       setModalOpen(false);
       qc.invalidateQueries({ queryKey: ['admin-tutors'] });
+      qc.invalidateQueries({ queryKey: ['tutors-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
     } catch (err) {
       notify(extractApiError(err), 'error');
     }
@@ -96,6 +100,8 @@ export function TutorsPage() {
     onSuccess: () => {
       notify('Tutor status updated.', 'success');
       qc.invalidateQueries({ queryKey: ['admin-tutors'] });
+      qc.invalidateQueries({ queryKey: ['tutors-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -108,6 +114,12 @@ export function TutorsPage() {
       setSelectedBatchId('');
       setBatchModalTutor(updated);
       qc.invalidateQueries({ queryKey: ['admin-tutors'] });
+      qc.invalidateQueries({ queryKey: ['tutors-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      qc.invalidateQueries({ queryKey: ['auth-notifications'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -119,13 +131,18 @@ export function TutorsPage() {
       notify('Tutor removed from batch.', 'success');
       setBatchModalTutor(updated);
       qc.invalidateQueries({ queryKey: ['admin-tutors'] });
+      qc.invalidateQueries({ queryKey: ['tutors-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
   const assignedSet = new Set((batchModalTutor?.assigned_batches || []).map((b) => b.batch_id));
   const availableBatchOptions = (batchesQuery.data || [])
-    .filter((b) => b.is_active && !assignedSet.has(b.id))
+    .filter((b) => b.lifecycle_status !== 'CANCELLED' && b.lifecycle_status !== 'COMPLETED' && !assignedSet.has(b.id))
     .map((b) => ({ value: b.id, label: `${b.college_name} · ${b.name} (${b.code})` }));
 
   return (

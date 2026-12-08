@@ -1,13 +1,36 @@
 import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
+const ACCESS_TOKEN_STORAGE_KEY = 'csl_access_token';
 
-let accessToken: string | null = null;
+function readStoredAccessToken(): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage.getItem(ACCESS_TOKEN_STORAGE_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredAccessToken(token: string | null) {
+  try {
+    if (typeof window === 'undefined') return;
+    if (token) {
+      window.sessionStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
+let accessToken: string | null = readStoredAccessToken();
 let refreshPromise: Promise<string | null> | null = null;
 let onSessionExpiredCallback: (() => void) | null = null;
 
 export function setAccessToken(token: string | null) {
   accessToken = token;
+  writeStoredAccessToken(token);
 }
 
 export function getAccessToken(): string | null {
@@ -46,11 +69,11 @@ export async function refreshAccessToken(): Promise<string | null> {
     refreshPromise = axios
       .post<{ access: string }>(`${API_BASE_URL}/auth/refresh/`, {}, { withCredentials: true, timeout: 10000 })
       .then((res) => {
-        accessToken = res.data.access;
+        setAccessToken(res.data.access);
         return accessToken;
       })
       .catch(() => {
-        accessToken = null;
+        setAccessToken(null);
         return null;
       })
       .finally(() => {

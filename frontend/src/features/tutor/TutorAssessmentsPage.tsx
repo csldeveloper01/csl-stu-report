@@ -116,6 +116,9 @@ export function TutorAssessmentsPage() {
       setNewTitle('');
       setSelectedAssessmentId(created.id);
       qc.invalidateQueries({ queryKey: ['tutor-assessments'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['ca-assessments'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -151,6 +154,14 @@ export function TutorAssessmentsPage() {
       setFile(null);
       qc.invalidateQueries({ queryKey: ['tutor-assessment-detail', selectedAssessmentId] });
       qc.invalidateQueries({ queryKey: ['tutor-assessments'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['ca-assessments'] });
+      qc.invalidateQueries({ queryKey: ['ca-assessment-detail', selectedAssessmentId] });
+      qc.invalidateQueries({ queryKey: ['student-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['student-profile-details'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['ca-assessments'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -170,6 +181,14 @@ export function TutorAssessmentsPage() {
       setEditReason('');
       qc.invalidateQueries({ queryKey: ['tutor-assessment-detail', selectedAssessmentId] });
       qc.invalidateQueries({ queryKey: ['tutor-assessments'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['ca-assessments'] });
+      qc.invalidateQueries({ queryKey: ['ca-assessment-detail', selectedAssessmentId] });
+      qc.invalidateQueries({ queryKey: ['student-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['student-profile-details'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['ca-assessments'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });

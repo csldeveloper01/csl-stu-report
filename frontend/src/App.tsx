@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -15,48 +15,47 @@ import {
 } from './features/auth/AuthPages';
 import { ForceChangePasswordPage, ProfilePage } from './features/shared/ProfilePage';
 
-import { SuperuserDashboardPage } from './features/superuser/SuperuserDashboardPage';
-import { CollegesPage } from './features/superuser/CollegesPage';
-import { DepartmentsPage } from './features/superuser/DepartmentsPage';
-import { BatchesPage } from './features/superuser/BatchesPage';
-import { StudentsPage } from './features/superuser/StudentsPage';
-import { TutorsPage } from './features/superuser/TutorsPage';
-import { CollegeAdminsPage } from './features/superuser/CollegeAdminsPage';
-import { SuperAdminsPage } from './features/superuser/SuperAdminsPage';
-import { StudentImportPage } from './features/superuser/StudentImportPage';
-import { AuditLogsPage } from './features/superuser/AuditLogsPage';
+const SuperuserDashboardPage = lazy(() => import('./features/superuser/SuperuserDashboardPage').then((m) => ({ default: m.SuperuserDashboardPage })));
+const CollegesPage = lazy(() => import('./features/superuser/CollegesPage').then((m) => ({ default: m.CollegesPage })));
+const DepartmentsPage = lazy(() => import('./features/superuser/DepartmentsPage').then((m) => ({ default: m.DepartmentsPage })));
+const BatchesPage = lazy(() => import('./features/superuser/BatchesPage').then((m) => ({ default: m.BatchesPage })));
+const StudentsPage = lazy(() => import('./features/superuser/StudentsPage').then((m) => ({ default: m.StudentsPage })));
+const TutorsPage = lazy(() => import('./features/superuser/TutorsPage').then((m) => ({ default: m.TutorsPage })));
+const CollegeAdminsPage = lazy(() => import('./features/superuser/CollegeAdminsPage').then((m) => ({ default: m.CollegeAdminsPage })));
+const SuperAdminsPage = lazy(() => import('./features/superuser/SuperAdminsPage').then((m) => ({ default: m.SuperAdminsPage })));
+const StudentImportPage = lazy(() => import('./features/superuser/StudentImportPage').then((m) => ({ default: m.StudentImportPage })));
+const AuditLogsPage = lazy(() => import('./features/superuser/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })));
 
-import { StudentDashboardPage } from './features/student/StudentDashboardPage';
-import { StudentDailyCodingPage } from './features/student/StudentDailyCodingPage';
-import { StudentCalendarPage } from './features/student/StudentCalendarPage';
-import { StudentProjectsPage } from './features/student/StudentProjectsPage';
-import { StudentCourseDetailPage, StudentCoursesPage } from './features/student/StudentCoursesPage';
+const StudentDashboardPage = lazy(() => import('./features/student/StudentDashboardPage').then((m) => ({ default: m.StudentDashboardPage })));
+const StudentDailyCodingPage = lazy(() => import('./features/student/StudentDailyCodingPage').then((m) => ({ default: m.StudentDailyCodingPage })));
+const StudentCalendarPage = lazy(() => import('./features/student/StudentCalendarPage').then((m) => ({ default: m.StudentCalendarPage })));
+const StudentProjectsPage = lazy(() => import('./features/student/StudentProjectsPage').then((m) => ({ default: m.StudentProjectsPage })));
+const StudentCoursesPage = lazy(() => import('./features/student/StudentCoursesPage').then((m) => ({ default: m.StudentCoursesPage })));
+const StudentCourseDetailPage = lazy(() => import('./features/student/StudentCoursesPage').then((m) => ({ default: m.StudentCourseDetailPage })));
 
-import { TutorDashboardPage } from './features/tutor/TutorDashboardPage';
-import { TutorBatchesPage } from './features/tutor/TutorBatchesPage';
-import { TutorStudentDetailPage, TutorStudentsPage } from './features/tutor/TutorStudentsPage';
-import { TutorCourseBuilderPage, TutorCoursesPage } from './features/tutor/TutorCoursesPage';
-import { TutorProjectsPage } from './features/tutor/TutorProjectsPage';
-import { TutorDailyCodingPage } from './features/tutor/TutorDailyCodingPage';
-import { TutorProblemPoolPage } from './features/tutor/TutorProblemPoolPage';
-import { TutorAttendancePage } from './features/tutor/TutorAttendancePage';
-import { TutorAssessmentsPage } from './features/tutor/TutorAssessmentsPage';
-import { TutorReviewsPage } from './features/tutor/TutorReviewsPage';
-import { CollegeAdminAssessmentsPage } from './features/collegeAdmin/CollegeAdminAssessmentsPage';
+const TutorDashboardPage = lazy(() => import('./features/tutor/TutorDashboardPage').then((m) => ({ default: m.TutorDashboardPage })));
+const TutorBatchesPage = lazy(() => import('./features/tutor/TutorBatchesPage').then((m) => ({ default: m.TutorBatchesPage })));
+const TutorStudentsPage = lazy(() => import('./features/tutor/TutorStudentsPage').then((m) => ({ default: m.TutorStudentsPage })));
+const TutorStudentDetailPage = lazy(() => import('./features/tutor/TutorStudentsPage').then((m) => ({ default: m.TutorStudentDetailPage })));
+const TutorCoursesPage = lazy(() => import('./features/tutor/TutorCoursesPage').then((m) => ({ default: m.TutorCoursesPage })));
+const TutorCourseBuilderPage = lazy(() => import('./features/tutor/TutorCoursesPage').then((m) => ({ default: m.TutorCourseBuilderPage })));
+const TutorProjectsPage = lazy(() => import('./features/tutor/TutorProjectsPage').then((m) => ({ default: m.TutorProjectsPage })));
+const TutorDailyCodingPage = lazy(() => import('./features/tutor/TutorDailyCodingPage').then((m) => ({ default: m.TutorDailyCodingPage })));
+const TutorProblemPoolPage = lazy(() => import('./features/tutor/TutorProblemPoolPage').then((m) => ({ default: m.TutorProblemPoolPage })));
+const TutorAttendancePage = lazy(() => import('./features/tutor/TutorAttendancePage').then((m) => ({ default: m.TutorAttendancePage })));
+const TutorAssessmentsPage = lazy(() => import('./features/tutor/TutorAssessmentsPage').then((m) => ({ default: m.TutorAssessmentsPage })));
+const TutorReviewsPage = lazy(() => import('./features/tutor/TutorReviewsPage').then((m) => ({ default: m.TutorReviewsPage })));
 
-import { CollegeAdminOverviewPage } from './features/collegeAdmin/CollegeAdminOverviewPage';
-import {
-  CollegeAdminBatchesPage,
-  CollegeAdminDepartmentsPage,
-  CollegeAdminStudentDetailPage,
-  CollegeAdminStudentsPage,
-} from './features/collegeAdmin/CollegeAdminDirectoryPages';
-import {
-  CollegeAdminCodingAnalyticsPage,
-  CollegeAdminCourseAnalyticsPage,
-  CollegeAdminProjectAnalyticsPage,
-  CollegeAdminReportsPage,
-} from './features/collegeAdmin/CollegeAdminAnalyticsPages';
+const CollegeAdminOverviewPage = lazy(() => import('./features/collegeAdmin/CollegeAdminOverviewPage').then((m) => ({ default: m.CollegeAdminOverviewPage })));
+const CollegeAdminBatchesPage = lazy(() => import('./features/collegeAdmin/CollegeAdminDirectoryPages').then((m) => ({ default: m.CollegeAdminBatchesPage })));
+const CollegeAdminDepartmentsPage = lazy(() => import('./features/collegeAdmin/CollegeAdminDirectoryPages').then((m) => ({ default: m.CollegeAdminDepartmentsPage })));
+const CollegeAdminStudentsPage = lazy(() => import('./features/collegeAdmin/CollegeAdminDirectoryPages').then((m) => ({ default: m.CollegeAdminStudentsPage })));
+const CollegeAdminStudentDetailPage = lazy(() => import('./features/collegeAdmin/CollegeAdminDirectoryPages').then((m) => ({ default: m.CollegeAdminStudentDetailPage })));
+const CollegeAdminCodingAnalyticsPage = lazy(() => import('./features/collegeAdmin/CollegeAdminAnalyticsPages').then((m) => ({ default: m.CollegeAdminCodingAnalyticsPage })));
+const CollegeAdminProjectAnalyticsPage = lazy(() => import('./features/collegeAdmin/CollegeAdminAnalyticsPages').then((m) => ({ default: m.CollegeAdminProjectAnalyticsPage })));
+const CollegeAdminCourseAnalyticsPage = lazy(() => import('./features/collegeAdmin/CollegeAdminAnalyticsPages').then((m) => ({ default: m.CollegeAdminCourseAnalyticsPage })));
+const CollegeAdminReportsPage = lazy(() => import('./features/collegeAdmin/CollegeAdminAnalyticsPages').then((m) => ({ default: m.CollegeAdminReportsPage })));
+const CollegeAdminAssessmentsPage = lazy(() => import('./features/collegeAdmin/CollegeAdminAssessmentsPage').then((m) => ({ default: m.CollegeAdminAssessmentsPage })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -82,7 +81,13 @@ function ProtectedRoleRoute({ role, children }: { role: UserRole; children: Reac
   if (!user) return <Navigate to="/login" replace />;
   if (user.must_change_password) return <Navigate to="/change-password-required" replace />;
   if (user.role !== role) return <Navigate to={getHomePathForRole(user.role)} replace />;
-  return <AppShell>{children}</AppShell>;
+  return (
+    <AppShell>
+      <Suspense fallback={<LoadingState message="Loading page..." />}>
+        {children}
+      </Suspense>
+    </AppShell>
+  );
 }
 
 export function AppRoutes() {

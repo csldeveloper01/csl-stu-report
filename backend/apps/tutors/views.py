@@ -199,36 +199,91 @@ class TutorDashboardView(APIView):
     permission_classes = [IsTutorRole]
 
     def get(self, request):
+        from datetime import time as dt_time
+        from django.conf import settings
+        from apps.assessments.models import Assessment
+        from apps.attendance.models import AttendanceSession
+        from apps.coding.models import BatchProblem
+        from apps.coding.pool_services import compute_working_dates
+        from apps.organisations.lifecycle import ensure_batch_current_lifecycle, get_batch_today, get_batch_zone
+
+        now_utc = timezone.now()
         batch_ids = list(get_tutor_active_batch_ids(request.user))
-        batches = (
-            Batch.objects.filter(id__in=batch_ids, is_active=True)
-            .select_related("department__college")
-            .annotate(
-                students_count=Count("students", filter=Q(students__user__is_active=True), distinct=True)
+
+        if not batch_ids:
+            return Response(
+                {
+                    "assigned_batches": [],
+                    "batch_readiness": [],
+                    "action_needed": [],
+                    "metrics": {
+                        "assigned_batches_count": 0,
+                        "total_students": 0,
+                        "pending_coding_reviews": 0,
+                        "pending_project_reviews": 0,
+                        "pending_course_approvals": 0,
+                        "pending_course_completions": 0,
+                        "pending_problem_imports": 0,
+                        "assessments_count": 0,
+                        "coding_verification_rate": 0.0,
+                        "project_approval_rate": 0.0,
+                    },
+                    "recent_activity": [],
+                    "students_requiring_attention": [],
+                }
             )
+
+        all_assigned_batches = list(
+            Batch.objects.filter(id__in=batch_ids)
+            .exclude(lifecycle_status=Batch.LifecycleStatus.CANCELLED)
+            .select_related("department__college")
+            .annotate(students_count=Count("students", filter=Q(students__user__is_active=True), distinct=True))
+            .order_by("-created_at", "name")
         )
-        total_students = StudentProfile.objects.filter(batch_id__in=batch_ids, user__is_active=True).count()
+        total_students = sum(b.students_count for b in all_assigned_batches)
 
+        # Single aggregate query for CodingSubmission metrics
         coding_qs = CodingSubmission.objects.filter(batch_id__in=batch_ids)
-        pending_coding = coding_qs.filter(status=CodingSubmission.Status.PENDING_REVIEW).count()
-        total_coding = coding_qs.count()
-        verified_coding = coding_qs.filter(status=CodingSubmission.Status.VERIFIED).count()
+        coding_agg = coding_qs.aggregate(
+            total=Count("id"),
+            pending=Count("id", filter=Q(status=CodingSubmission.Status.PENDING_REVIEW)),
+            verified=Count("id", filter=Q(status=CodingSubmission.Status.VERIFIED)),
+            changes_requested=Count("id", filter=Q(status=CodingSubmission.Status.CHANGES_REQUESTED)),
+        )
+        pending_coding = coding_agg["pending"] or 0
+        total_coding = coding_agg["total"] or 0
+        verified_coding = coding_agg["verified"] or 0
+        changes_requested_coding = coding_agg["changes_requested"] or 0
 
+        # Single aggregate query for ProjectAssignment metrics
         proj_qs = ProjectAssignment.objects.filter(batch_id__in=batch_ids)
-        pending_projects = proj_qs.filter(
-            status__in=[ProjectAssignment.Status.SUBMITTED, ProjectAssignment.Status.UNDER_REVIEW, ProjectAssignment.Status.RESUBMITTED]
-        ).count()
-        total_projects = proj_qs.count()
-        approved_projects = proj_qs.filter(status=ProjectAssignment.Status.APPROVED).count()
+        proj_agg = proj_qs.aggregate(
+            total=Count("id"),
+            pending=Count(
+                "id",
+                filter=Q(
+                    status__in=[
+                        ProjectAssignment.Status.SUBMITTED,
+                        ProjectAssignment.Status.UNDER_REVIEW,
+                        ProjectAssignment.Status.RESUBMITTED,
+                    ]
+                ),
+            ),
+            approved=Count("id", filter=Q(status=ProjectAssignment.Status.APPROVED)),
+        )
+        pending_projects = proj_agg["pending"] or 0
+        total_projects = proj_agg["total"] or 0
+        approved_projects = proj_agg["approved"] or 0
 
-        topic_qs = StudentTopicProgress.objects.filter(assignment__batch_id__in=batch_ids)
-        pending_topics = topic_qs.filter(status=StudentTopicProgress.Status.PENDING_APPROVAL).count()
+        pending_topics = StudentTopicProgress.objects.filter(
+            assignment__batch_id__in=batch_ids,
+            status=StudentTopicProgress.Status.PENDING_APPROVAL,
+        ).count()
         pending_course_completions = StudentCourseCompletion.objects.filter(
             assignment__batch_id__in=batch_ids,
             status=StudentCourseCompletion.Status.PENDING_TUTOR_APPROVAL,
         ).count()
 
-        # Recent academic activity
         recent_coding = [
             {
                 "type": "CODING",
@@ -243,7 +298,6 @@ class TutorDashboardView(APIView):
             for c in coding_qs.select_related("student__user", "batch").order_by("-submitted_at")[:6]
         ]
 
-        # Students requiring attention (changes requested or pending coding/project/topic backlog)
         attention_students = []
         students = (
             StudentProfile.objects.filter(batch_id__in=batch_ids, user__is_active=True)
@@ -277,29 +331,141 @@ class TutorDashboardView(APIView):
                     }
                 )
 
-        from apps.assessments.models import Assessment
-        from apps.attendance.services import get_session_availability
-        from apps.coding.pool_services import calculate_batch_problem_requirements
-        from apps.organisations.lifecycle import ensure_batch_current_lifecycle, get_batch_today
+        # Bulk-fetch problem pool counts by (batch_id, platform) -> 1 query
+        pool_counts = {}
+        for row in (
+            BatchProblem.objects.filter(batch_id__in=batch_ids, is_validated=True)
+            .values("batch_id", "platform")
+            .annotate(c=Count("id"))
+        ):
+            pool_counts[(str(row["batch_id"]), row["platform"])] = row["c"]
 
-        now_utc = timezone.now()
-        all_assigned_batches = list(
-            Batch.objects.filter(id__in=batch_ids)
-            .select_related("department__college")
-            .annotate(
-                students_count=Count("students", filter=Q(students__user__is_active=True), distinct=True)
-            )
-            .order_by("-created_at", "name")
+        # Bulk-fetch today's submitted attendance sessions -> 1 query
+        today_dates = {get_batch_today(b, now_utc) for b in all_assigned_batches}
+        submitted_sessions = {
+            (str(s.batch_id), s.date, s.session_type)
+            for s in AttendanceSession.objects.filter(batch_id__in=batch_ids, date__in=today_dates)
+        }
+
+        # Bulk-fetch assessments and result counts -> 1 query
+        assessments_rows = list(
+            Assessment.objects.filter(batch_id__in=batch_ids)
+            .select_related("batch")
+            .annotate(res_cnt=Count("results", distinct=True))
+            .order_by("-assessment_date")
         )
+        assessments_count = len(assessments_rows)
+
+        lc_per_day = settings.CODING_DAILY_LEETCODE_TARGET
+        hr_per_day = settings.CODING_DAILY_HACKERRANK_TARGET
         batch_readiness = []
+        action_needed = []
         pending_problem_imports = 0
+
         for b in all_assigned_batches:
             b = ensure_batch_current_lifecycle(b, now_utc=now_utc)
-            reqs = calculate_batch_problem_requirements(b)
-            if b.lifecycle_status in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE) and not reqs["is_ready"]:
-                pending_problem_imports += 1
-            today_local = get_batch_today(b, now_utc)
-            att_avail = get_session_availability(b, today_local, now_utc=now_utc) if b.lifecycle_status == Batch.LifecycleStatus.ACTIVE else None
+            working_days = len(compute_working_dates(b))
+            req_lc = working_days * lc_per_day
+            req_hr = working_days * hr_per_day
+            imp_lc = pool_counts.get((str(b.id), CodingSubmission.Platform.LEETCODE), 0)
+            imp_hr = pool_counts.get((str(b.id), CodingSubmission.Platform.HACKERRANK), 0)
+            shortages = []
+            if working_days == 0:
+                shortages.append("Batch timeline has 0 eligible working days.")
+            if imp_lc < req_lc:
+                shortages.append(f"LeetCode shortage: {imp_lc}/{req_lc} imported (need {req_lc - imp_lc} more).")
+            if imp_hr < req_hr:
+                shortages.append(f"HackerRank shortage: {imp_hr}/{req_hr} imported (need {req_hr - imp_hr} more).")
+            is_ready = working_days > 0 and imp_lc >= req_lc and imp_hr >= req_hr
+
+            reqs = {
+                "working_days": working_days,
+                "daily_leetcode_target": lc_per_day,
+                "daily_hackerrank_target": hr_per_day,
+                "required_leetcode": req_lc,
+                "required_hackerrank": req_hr,
+                "total_required": req_lc + req_hr,
+                "imported_leetcode": imp_lc,
+                "imported_hackerrank": imp_hr,
+                "total_imported": imp_lc + imp_hr,
+                "is_ready": is_ready,
+                "shortages": shortages,
+            }
+
+            if b.lifecycle_status in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE):
+                if not is_ready:
+                    pending_problem_imports += 1
+                    missing_total = max(0, req_lc - imp_lc) + max(0, req_hr - imp_hr)
+                    action_needed.append(
+                        {
+                            "id": f"pool-{b.id}",
+                            "category": "PROBLEM_POOL",
+                            "priority": "HIGH",
+                            "title": "Import Problem Pool",
+                            "description": f"{b.name} requires {max(0, req_lc - imp_lc)} LeetCode and {max(0, req_hr - imp_hr)} HackerRank problems before activation.",
+                            "batch_id": str(b.id),
+                            "batch_name": b.name,
+                            "count": missing_total,
+                            "deadline_hint": f"Planned start: {b.planned_start_date.isoformat()}" if b.planned_start_date else None,
+                            "action_url": "/tutor/problems",
+                        }
+                    )
+                else:
+                    action_needed.append(
+                        {
+                            "id": f"awaiting-act-{b.id}",
+                            "category": "AWAITING_ACTIVATION",
+                            "priority": "NORMAL",
+                            "title": "Ready for Super Admin Activation",
+                            "description": f"{b.name} has all {req_lc + req_hr} required problems imported and is awaiting activation.",
+                            "batch_id": str(b.id),
+                            "batch_name": b.name,
+                            "count": 1,
+                            "deadline_hint": f"Planned start: {b.planned_start_date.isoformat()}" if b.planned_start_date else None,
+                            "action_url": "/tutor/batches",
+                        }
+                    )
+
+            if b.lifecycle_status == Batch.LifecycleStatus.ACTIVE and b.students_count > 0:
+                tz = get_batch_zone(b)
+                now_local = now_utc.astimezone(tz)
+                today_local = now_local.date()
+                local_time = now_local.time()
+                within_timeline = (not b.actual_start_date or today_local >= b.actual_start_date) and (
+                    not b.end_date or today_local <= b.end_date
+                )
+                if within_timeline:
+                    if local_time >= dt_time(8, 30) and (str(b.id), today_local, AttendanceSession.SessionType.MORNING) not in submitted_sessions:
+                        action_needed.append(
+                            {
+                                "id": f"att-morning-{b.id}",
+                                "category": "ATTENDANCE",
+                                "priority": "HIGH",
+                                "title": "Submit Morning Attendance",
+                                "description": f"Today's Morning (08:30) attendance for {b.name} is open and not yet submitted.",
+                                "batch_id": str(b.id),
+                                "batch_name": b.name,
+                                "count": b.students_count,
+                                "deadline_hint": f"Today ({today_local.isoformat()})",
+                                "action_url": "/tutor/attendance",
+                            }
+                        )
+                    if local_time >= dt_time(12, 0) and (str(b.id), today_local, AttendanceSession.SessionType.AFTERNOON) not in submitted_sessions:
+                        action_needed.append(
+                            {
+                                "id": f"att-afternoon-{b.id}",
+                                "category": "ATTENDANCE",
+                                "priority": "HIGH",
+                                "title": "Submit Afternoon Attendance",
+                                "description": f"Today's Afternoon (12:00) attendance for {b.name} is open and not yet submitted.",
+                                "batch_id": str(b.id),
+                                "batch_name": b.name,
+                                "count": b.students_count,
+                                "deadline_hint": f"Today ({today_local.isoformat()})",
+                                "action_url": "/tutor/attendance",
+                            }
+                        )
+
             batch_readiness.append(
                 {
                     "id": str(b.id),
@@ -308,13 +474,92 @@ class TutorDashboardView(APIView):
                     "lifecycle_status": b.lifecycle_status,
                     "planned_start_date": b.planned_start_date.isoformat() if b.planned_start_date else None,
                     "actual_start_date": b.actual_start_date.isoformat() if b.actual_start_date else None,
+                    "duration_days": b.duration_days,
                     "end_date": b.end_date.isoformat() if b.end_date else None,
                     "students_count": b.students_count,
                     "problem_requirements": reqs,
-                    "attendance_today": att_avail,
                 }
             )
-        assessments_count = Assessment.objects.filter(batch_id__in=batch_ids).count()
+
+        if pending_coding > 0:
+            action_needed.append(
+                {
+                    "id": "coding-pending",
+                    "category": "CODING_REVIEW",
+                    "priority": "HIGH",
+                    "title": "Verify Pending Coding Submissions",
+                    "description": f"{pending_coding} student coding submission(s) are awaiting tutor verification.",
+                    "batch_id": None,
+                    "batch_name": "Assigned Batches",
+                    "count": pending_coding,
+                    "deadline_hint": "Pending review",
+                    "action_url": "/tutor/reviews",
+                }
+            )
+        if changes_requested_coding > 0:
+            action_needed.append(
+                {
+                    "id": "coding-changes",
+                    "category": "CODING_FOLLOWUP",
+                    "priority": "MEDIUM",
+                    "title": "Follow Up on Requested Coding Changes",
+                    "description": f"{changes_requested_coding} submission(s) marked Changes Requested await student resubmission.",
+                    "batch_id": None,
+                    "batch_name": "Assigned Batches",
+                    "count": changes_requested_coding,
+                    "deadline_hint": "Student follow-up",
+                    "action_url": "/tutor/coding",
+                }
+            )
+        if pending_projects > 0:
+            action_needed.append(
+                {
+                    "id": "projects-pending",
+                    "category": "PROJECT_REVIEW",
+                    "priority": "MEDIUM",
+                    "title": "Review Pending Project Submissions",
+                    "description": f"{pending_projects} project submission(s) are awaiting evaluation.",
+                    "batch_id": None,
+                    "batch_name": "Assigned Batches",
+                    "count": pending_projects,
+                    "deadline_hint": "Pending review",
+                    "action_url": "/tutor/projects",
+                }
+            )
+        if pending_topics + pending_course_completions > 0:
+            action_needed.append(
+                {
+                    "id": "courses-pending",
+                    "category": "COURSE_APPROVAL",
+                    "priority": "MEDIUM",
+                    "title": "Approve Course Topic / Completion Requests",
+                    "description": f"{pending_topics} topic(s) and {pending_course_completions} course completion request(s) await approval.",
+                    "batch_id": None,
+                    "batch_name": "Assigned Batches",
+                    "count": pending_topics + pending_course_completions,
+                    "deadline_hint": "Pending approval",
+                    "action_url": "/tutor/dashboard",
+                }
+            )
+        for assess in assessments_rows:
+            if assess.res_cnt == 0:
+                action_needed.append(
+                    {
+                        "id": f"assess-{assess.id}",
+                        "category": "ASSESSMENT_MARKS",
+                        "priority": "MEDIUM",
+                        "title": f"Enter Marks: {assess.title}",
+                        "description": f"Assessment '{assess.title}' for {assess.batch.name} has 0 recorded marks.",
+                        "batch_id": str(assess.batch_id),
+                        "batch_name": assess.batch.name,
+                        "count": 1,
+                        "deadline_hint": f"Date: {assess.assessment_date.isoformat()}",
+                        "action_url": "/tutor/assessments",
+                    }
+                )
+
+        priority_order = {"HIGH": 0, "MEDIUM": 1, "NORMAL": 2}
+        action_needed.sort(key=lambda item: priority_order.get(item["priority"], 9))
 
         return Response(
             {
@@ -326,16 +571,18 @@ class TutorDashboardView(APIView):
                         "lifecycle_status": b.lifecycle_status,
                         "planned_start_date": b.planned_start_date.isoformat() if b.planned_start_date else None,
                         "actual_start_date": b.actual_start_date.isoformat() if b.actual_start_date else None,
+                        "duration_days": b.duration_days,
                         "end_date": b.end_date.isoformat() if b.end_date else None,
                         "department_name": b.department.name,
                         "college_name": b.department.college.name,
                         "students_count": b.students_count,
                     }
-                    for b in batches
+                    for b in all_assigned_batches
                 ],
                 "batch_readiness": batch_readiness,
+                "action_needed": action_needed,
                 "metrics": {
-                    "assigned_batches_count": len(batch_ids),
+                    "assigned_batches_count": len(all_assigned_batches),
                     "total_students": total_students,
                     "pending_coding_reviews": pending_coding,
                     "pending_project_reviews": pending_projects,

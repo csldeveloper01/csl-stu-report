@@ -97,6 +97,7 @@ export interface Batch {
   lifecycle_status: BatchLifecycleStatus;
   planned_start_date?: string | null;
   actual_start_date?: string | null;
+  duration_days?: number | null;
   end_date?: string | null;
   activated_by?: string | null;
   activated_by_name?: string | null;

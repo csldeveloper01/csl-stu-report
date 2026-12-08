@@ -306,7 +306,7 @@ class BatchViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["post"], url_path="wizard")
     @transaction.atomic
     def create_wizard(self, request):
-        from datetime import date as dt_date
+        from datetime import date as dt_date, timedelta
         from apps.accounts.notifications import notify_tutors_problem_import_required
         from apps.coding.pool_services import calculate_batch_problem_requirements
 
@@ -315,6 +315,7 @@ class BatchViewSet(viewsets.ModelViewSet):
         name = (request.data.get("name") or "").strip()
         tz_name = (request.data.get("timezone") or settings.DEFAULT_ORG_TIMEZONE).strip()
         planned_start_raw = request.data.get("planned_start_date")
+        duration_raw = request.data.get("duration_days")
         end_date_raw = request.data.get("end_date")
         tutor_ids = request.data.get("tutor_ids") or []
 
@@ -332,17 +333,41 @@ class BatchViewSet(viewsets.ModelViewSet):
 
         try:
             planned_start = dt_date.fromisoformat(str(planned_start_raw))
-            end_date = dt_date.fromisoformat(str(end_date_raw))
         except (TypeError, ValueError):
             return Response(
-                {"error": {"code": "invalid_dates", "message": "Valid planned_start_date and end_date (YYYY-MM-DD) are required.", "details": None}},
+                {"error": {"code": "invalid_dates", "message": "Valid planned_start_date (YYYY-MM-DD) is required.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if end_date <= planned_start:
-            return Response(
-                {"error": {"code": "invalid_timeline", "message": "End date must be after planned start date.", "details": None}},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+
+        duration_days = None
+        if duration_raw not in (None, ""):
+            try:
+                duration_days = int(duration_raw)
+            except (TypeError, ValueError):
+                return Response(
+                    {"error": {"code": "invalid_duration", "message": "Duration must be a positive integer number of days.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if duration_days < 1 or duration_days > 3650:
+                return Response(
+                    {"error": {"code": "invalid_duration", "message": "Duration must be between 1 and 3650 days.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            end_date = planned_start + timedelta(days=duration_days - 1)
+        else:
+            try:
+                end_date = dt_date.fromisoformat(str(end_date_raw))
+            except (TypeError, ValueError):
+                return Response(
+                    {"error": {"code": "invalid_timeline", "message": "Either duration_days or a valid end_date is required.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if end_date < planned_start:
+                return Response(
+                    {"error": {"code": "invalid_timeline", "message": "End date must be on or after planned start date.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            duration_days = (end_date - planned_start).days + 1
 
         tutors = []
         if tutor_ids:
@@ -360,6 +385,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             lifecycle_status=Batch.LifecycleStatus.INACTIVE,
             is_active=False,
             planned_start_date=planned_start,
+            duration_days=duration_days,
             end_date=end_date,
         )
 
@@ -433,7 +459,7 @@ class BatchViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="activate")
     @transaction.atomic
     def activate(self, request, pk=None):
-        from datetime import date as dt_date
+        from datetime import date as dt_date, timedelta
         from apps.coding.pool_services import calculate_batch_problem_requirements, generate_student_assignments_for_batch
 
         batch = Batch.objects.select_for_update().select_related("department").get(id=pk)
@@ -453,13 +479,19 @@ class BatchViewSet(viewsets.ModelViewSet):
                 {"error": {"code": "invalid_date", "message": "Valid actual_start_date (YYYY-MM-DD) is required.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if batch.end_date and actual_start > batch.end_date:
+
+        calculated_end_date = (
+            actual_start + timedelta(days=batch.duration_days - 1)
+            if batch.duration_days and batch.duration_days >= 1
+            else batch.end_date
+        )
+        if calculated_end_date and actual_start > calculated_end_date:
             return Response(
                 {"error": {"code": "invalid_timeline", "message": "Actual activation date cannot exceed the declared end date.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        reqs = calculate_batch_problem_requirements(batch, start_date=actual_start, end_date=batch.end_date)
+        reqs = calculate_batch_problem_requirements(batch, start_date=actual_start, end_date=calculated_end_date)
         if not reqs["is_ready"]:
             return Response(
                 {
@@ -473,6 +505,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             )
 
         batch.actual_start_date = actual_start
+        batch.end_date = calculated_end_date
         batch.lifecycle_status = Batch.LifecycleStatus.ACTIVE
         batch.is_active = True
         batch.activated_by = request.user
@@ -480,7 +513,7 @@ class BatchViewSet(viewsets.ModelViewSet):
         batch.save()
 
         assignments_created = generate_student_assignments_for_batch(
-            batch, start_date=actual_start, end_date=batch.end_date
+            batch, start_date=actual_start, end_date=calculated_end_date
         )
         log_audit(
             action="BATCH_ACTIVATED",

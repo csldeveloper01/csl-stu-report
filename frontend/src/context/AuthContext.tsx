@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, refreshAccessToken, registerSessionExpiredHandler, setAccessToken } from '../api/client';
+import { api, getAccessToken, refreshAccessToken, registerSessionExpiredHandler, setAccessToken } from '../api/client';
 import type { AuthUser } from '../types';
 
 export type LoginCredentials =
@@ -46,12 +46,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
     (async () => {
-      const token = await refreshAccessToken();
-      if (!active) return;
-      if (token) {
-        await refreshUser();
+      try {
+        const existingToken = getAccessToken();
+        if (existingToken) {
+          await refreshUser();
+          return;
+        }
+        const token = await refreshAccessToken();
+        if (!active) return;
+        if (token) {
+          await refreshUser();
+        }
+      } finally {
+        if (active) setLoading(false);
       }
-      if (active) setLoading(false);
     })();
     return () => {
       active = false;

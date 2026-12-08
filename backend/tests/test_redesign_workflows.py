@@ -337,3 +337,48 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
         s2_res = self.student2_client.get("/api/student/assessments/")
         self.assertEqual(s2_res.status_code, status.HTTP_200_OK)
         self.assertEqual(len(s2_res.data), 0)
+
+    def test_duration_days_timeline_tutor_creation_and_tutor_dashboard_action_needed(self):
+        # 1. Create a new tutor via /api/admin/tutors/ and verify DB persistence & login
+        new_tutor_res = self.super_client.post(
+            "/api/admin/tutors/",
+            {
+                "full_name": "Wizard Created Tutor",
+                "email": "wizard.tutor@csl.local",
+                "password": "StrongPassword!123",
+                "confirm_password": "StrongPassword!123",
+                "is_active": True,
+            },
+            format="json",
+        )
+        self.assertEqual(new_tutor_res.status_code, status.HTTP_201_CREATED)
+        new_tutor_id = new_tutor_res.data["id"]
+        new_tutor_client = self.auth_client("wizard.tutor@csl.local")
+
+        # 2. Create batch with planned_start_date=2026-01-10 and duration_days=45 -> end_date=2026-02-23
+        wiz_res = self.super_client.post(
+            "/api/organisations/batches/wizard/",
+            {
+                "college_id": str(self.college1.id),
+                "department_id": str(self.dept1.id),
+                "name": "Duration 45 Batch",
+                "timezone": "Asia/Kolkata",
+                "planned_start_date": "2026-01-10",
+                "duration_days": 45,
+                "tutor_ids": [new_tutor_id],
+            },
+            format="json",
+        )
+        self.assertEqual(wiz_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(wiz_res.data["batch"]["duration_days"], 45)
+        self.assertEqual(wiz_res.data["batch"]["end_date"], "2026-02-23")
+        self.assertEqual(wiz_res.data["batch"]["lifecycle_status"], Batch.LifecycleStatus.INACTIVE)
+
+        # 3. INACTIVE batch MUST appear on the new tutor's dashboard along with Action Needed (PROBLEM_POOL)
+        td_res = new_tutor_client.get("/api/tutor/dashboard/")
+        self.assertEqual(td_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(td_res.data["assigned_batches"]), 1)
+        self.assertEqual(td_res.data["assigned_batches"][0]["name"], "Duration 45 Batch")
+        self.assertEqual(td_res.data["assigned_batches"][0]["lifecycle_status"], "INACTIVE")
+        categories = {item["category"] for item in td_res.data["action_needed"]}
+        self.assertIn("PROBLEM_POOL", categories)

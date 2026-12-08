@@ -13,6 +13,19 @@ import { StatusBadge } from '../../components/ui/Badge';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
 import { BatchLifecycleBadge } from '../../components/shared/BatchLifecycleBadge';
 
+interface ActionNeededItem {
+  id: string;
+  category: string;
+  priority: 'HIGH' | 'MEDIUM' | 'NORMAL';
+  title: string;
+  description: string;
+  batch_id: string | null;
+  batch_name: string | null;
+  count: number;
+  deadline_hint: string | null;
+  action_url: string;
+}
+
 interface TutorDashboardData {
   assigned_batches: Array<{
     id: string;
@@ -22,6 +35,7 @@ interface TutorDashboardData {
     college_name: string;
     students_count: number;
   }>;
+  action_needed?: ActionNeededItem[];
   metrics: {
     assigned_batches_count: number;
     total_students: number;
@@ -129,6 +143,54 @@ export function TutorDashboardPage() {
               icon={<Award className="h-5 w-5" />}
             />
           </div>
+
+          <Card className="border-amber-200/80">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-600" />
+                Action Needed ({data.action_needed?.length ?? 0})
+              </CardTitle>
+              <span className="text-xs text-slate-500">Live pending tasks across your assigned batches</span>
+            </CardHeader>
+            <CardContent className="p-0 divide-y divide-slate-100">
+              {!data.action_needed || data.action_needed.length === 0 ? (
+                <p className="p-5 text-sm text-emerald-700 font-medium">
+                  All caught up — no urgent actions pending right now.
+                </p>
+              ) : (
+                data.action_needed.map((item) => (
+                  <div key={item.id} className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge
+                          status={item.priority === 'HIGH' ? 'REJECTED' : item.priority === 'MEDIUM' ? 'PENDING_REVIEW' : 'ACTIVE'}
+                          label={item.priority}
+                        />
+                        <p className="text-sm font-semibold text-slate-900">{item.title}</p>
+                        {item.batch_name && (
+                          <span className="text-xs font-medium text-slate-500">· {item.batch_name}</span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600">{item.description}</p>
+                      {item.deadline_hint && (
+                        <p className="text-[11px] font-medium text-slate-500">{item.deadline_hint}</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 tabular-nums">
+                        {item.count}
+                      </span>
+                      <Link to={item.action_url}>
+                        <Button size="sm" variant="outline">
+                          Open
+                        </Button>
+                      </Link>
+                    </div>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
 
           <CourseCompletionRequestsSection />
 

@@ -118,6 +118,10 @@ export function TutorProblemPoolPage() {
       setPreview(null);
       setFile(null);
       qc.invalidateQueries({ queryKey: ['tutor-problem-pool', selectedBatchId] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
       qc.invalidateQueries({ queryKey: ['auth-notifications'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),

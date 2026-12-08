@@ -92,12 +92,25 @@ export function BatchesPage() {
   const [wizName, setWizName] = useState('');
   const [wizTimezone, setWizTimezone] = useState('Asia/Kolkata');
   const [wizPlannedStart, setWizPlannedStart] = useState('');
-  const [wizEndDate, setWizEndDate] = useState('');
+  const [wizDurationDays, setWizDurationDays] = useState('45');
   const [wizTutorIds, setWizTutorIds] = useState<string[]>([]);
   const [showInlineTutorForm, setShowInlineTutorForm] = useState(false);
   const [newTutorName, setNewTutorName] = useState('');
   const [newTutorEmail, setNewTutorEmail] = useState('');
   const [newTutorPassword, setNewTutorPassword] = useState('');
+  const [inlineTutorError, setInlineTutorError] = useState('');
+
+  const addCalendarDaysInclusive = (startIso: string, duration: number): string => {
+    if (!startIso || !Number.isFinite(duration) || duration < 1) return '';
+    const [y, m, d] = startIso.split('-').map(Number);
+    if (!y || !m || !d) return '';
+    const dt = new Date(Date.UTC(y, m - 1, d + duration - 1));
+    return dt.toISOString().slice(0, 10);
+  };
+
+  const parsedWizDuration = Number.parseInt(wizDurationDays, 10);
+  const isWizDurationValid = Number.isInteger(parsedWizDuration) && parsedWizDuration >= 1 && parsedWizDuration <= 3650;
+  const wizCalculatedEndDate = isWizDurationValid ? addCalendarDaysInclusive(wizPlannedStart, parsedWizDuration) : '';
 
   const collegesQuery = useQuery({
     queryKey: ['colleges-all'],
@@ -160,12 +173,13 @@ export function BatchesPage() {
     setWizName('');
     setWizTimezone('Asia/Kolkata');
     setWizPlannedStart('');
-    setWizEndDate('');
+    setWizDurationDays('45');
     setWizTutorIds([]);
     setShowInlineTutorForm(false);
     setNewTutorName('');
     setNewTutorEmail('');
     setNewTutorPassword('');
+    setInlineTutorError('');
     setWizardOpen(true);
   };
 
@@ -198,10 +212,10 @@ export function BatchesPage() {
         await api.post('/organisations/batches/wizard/', {
           college_id: wizCollegeId || undefined,
           department_id: wizDepartmentId,
-          name: wizName,
-          timezone: wizTimezone,
+          name: wizName.trim(),
+          timezone: wizTimezone.trim(),
           planned_start_date: wizPlannedStart,
-          end_date: wizEndDate,
+          duration_days: parsedWizDuration,
           tutor_ids: wizTutorIds,
         })
       ).data,
@@ -209,51 +223,75 @@ export function BatchesPage() {
       notify('Batch created in INACTIVE preparation state. Assigned tutors have been notified.', 'success');
       setWizardOpen(false);
       qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
       qc.invalidateQueries({ queryKey: ['auth-notifications'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
   const inlineCreateTutorMutation = useMutation({
-    mutationFn: async () =>
-      (
+    mutationFn: async () => {
+      setInlineTutorError('');
+      return (
         await api.post<TutorRecord>('/admin/tutors/', {
-          full_name: newTutorName,
-          email: newTutorEmail,
+          full_name: newTutorName.trim(),
+          email: newTutorEmail.trim().toLowerCase(),
           password: newTutorPassword,
           confirm_password: newTutorPassword,
           is_active: true,
         })
-      ).data,
+      ).data;
+    },
     onSuccess: (created) => {
       notify(`Tutor ${created.full_name} created and selected.`, 'success');
+      qc.setQueryData<TutorRecord[]>(['tutors-all'], (old) => {
+        const list = old || [];
+        return list.some((t) => t.id === created.id) ? list : [created, ...list];
+      });
       setWizTutorIds((prev) => Array.from(new Set([...prev, created.id])));
       setShowInlineTutorForm(false);
       setNewTutorName('');
       setNewTutorEmail('');
       setNewTutorPassword('');
+      setInlineTutorError('');
       qc.invalidateQueries({ queryKey: ['tutors-all'] });
+      qc.invalidateQueries({ queryKey: ['admin-tutors'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
     },
-    onError: (err) => notify(extractApiError(err), 'error'),
+    onError: (err) => {
+      const msg = extractApiError(err);
+      setInlineTutorError(msg);
+      notify(msg, 'error');
+    },
   });
 
   const activateMutation = useMutation({
     mutationFn: async ({ id, actual_start_date }: { id: string; actual_start_date: string }) =>
       (await api.post(`/organisations/batches/${id}/activate/`, { actual_start_date })).data,
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       notify('Batch activated! Randomized student problem assignments have been generated.', 'success');
       setPrepBatch(null);
       qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batch-preparation', vars.id] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
   const cancelMutation = useMutation({
     mutationFn: async (id: string) => (await api.post(`/organisations/batches/${id}/cancel/`)).data,
-    onSuccess: () => {
+    onSuccess: (_data, id) => {
       notify('Batch cancelled.', 'success');
       setPrepBatch(null);
       qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batch-preparation', id] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -268,6 +306,9 @@ export function BatchesPage() {
         'success'
       );
       qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -280,6 +321,9 @@ export function BatchesPage() {
       setSelectedTutorId('');
       qc.invalidateQueries({ queryKey: ['batch-tutors', tutorModalBatch?.id] });
       qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      qc.invalidateQueries({ queryKey: ['auth-notifications'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -435,14 +479,25 @@ export function BatchesPage() {
                   className: 'text-right',
                   render: (r) => (
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      <Button
-                        size="sm"
-                        variant={r.lifecycle_status === 'INACTIVE' ? 'primary' : 'outline'}
-                        onClick={() => openPreparation(r)}
-                        icon={<Rocket className="h-3.5 w-3.5" />}
-                      >
-                        {r.lifecycle_status === 'INACTIVE' ? 'Prepare / Activate' : 'Readiness'}
-                      </Button>
+                      {(r.lifecycle_status === 'INACTIVE' || r.lifecycle_status === 'DRAFT') ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => openPreparation(r)}
+                          icon={<Rocket className="h-3.5 w-3.5" />}
+                        >
+                          Prepare / Activate
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openPreparation(r)}
+                          icon={<CalendarClock className="h-3.5 w-3.5" />}
+                        >
+                          Timeline / Pool
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="secondary"
@@ -541,23 +596,39 @@ export function BatchesPage() {
             <div className="space-y-4">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Input
-                  label="Planned Start Date"
+                  label="Planned Opening / Start Date"
                   type="date"
                   value={wizPlannedStart}
                   onChange={(e) => setWizPlannedStart(e.target.value)}
                 />
                 <Input
-                  label="Batch End Date"
-                  type="date"
-                  value={wizEndDate}
-                  onChange={(e) => setWizEndDate(e.target.value)}
+                  label="Duration (Calendar Days)"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  step={1}
+                  placeholder="e.g. 45"
+                  value={wizDurationDays}
+                  onChange={(e) => setWizDurationDays(e.target.value)}
                 />
               </div>
-              {wizPlannedStart && wizEndDate && wizEndDate <= wizPlannedStart && (
+              {wizDurationDays && !isWizDurationValid && (
                 <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                  End date must be strictly after planned start date.
+                  Duration must be a positive whole number between 1 and 3650 days.
                 </div>
               )}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
+                <span className="text-slate-500">Calculated Completion Date (Read-Only): </span>
+                <strong className="text-slate-900">
+                  {wizCalculatedEndDate || 'Select start date & duration'}
+                </strong>
+                {wizCalculatedEndDate && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Opening date counts as Day 1. When activated later, the final completion date recalculates from the
+                    actual opening date.
+                  </p>
+                )}
+              </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
                 Each working day requires <strong>3 LeetCode</strong> and <strong>3 HackerRank</strong> problems in the
                 batch pool before activation.
@@ -603,10 +674,20 @@ export function BatchesPage() {
                       onChange={(e) => setNewTutorPassword(e.target.value)}
                     />
                   </div>
+                  {inlineTutorError && (
+                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                      {inlineTutorError}
+                    </div>
+                  )}
                   <div className="flex justify-end">
                     <Button
                       size="sm"
-                      disabled={!newTutorName || !newTutorEmail || newTutorPassword.length < 8}
+                      disabled={
+                        inlineCreateTutorMutation.isPending ||
+                        newTutorName.trim().length < 2 ||
+                        !newTutorEmail.trim() ||
+                        newTutorPassword.length < 8
+                      }
                       loading={inlineCreateTutorMutation.isPending}
                       onClick={() => inlineCreateTutorMutation.mutate()}
                     >
@@ -662,7 +743,7 @@ export function BatchesPage() {
               <div className="flex items-center justify-between">
                 <span className="text-slate-500">Planned Timeline</span>
                 <span className="font-semibold text-slate-900">
-                  {wizPlannedStart} → {wizEndDate}
+                  {wizPlannedStart} → {wizCalculatedEndDate || '—'} ({parsedWizDuration} days)
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -688,7 +769,7 @@ export function BatchesPage() {
               <Button
                 disabled={
                   (wizardStep === 1 && (!wizDepartmentId || wizName.trim().length < 2)) ||
-                  (wizardStep === 2 && (!wizPlannedStart || !wizEndDate || wizEndDate <= wizPlannedStart))
+                  (wizardStep === 2 && (!wizPlannedStart || !isWizDurationValid || !wizCalculatedEndDate))
                 }
                 onClick={() => setWizardStep((s) => (s < 4 ? ((s + 1) as 1 | 2 | 3 | 4) : s))}
               >
@@ -769,13 +850,24 @@ export function BatchesPage() {
             {(prepQuery.data.batch.lifecycle_status === 'INACTIVE' ||
               prepQuery.data.batch.lifecycle_status === 'DRAFT') && (
               <div className="flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-3">
-                <div className="w-56">
-                  <Input
-                    label="Actual Start Date"
-                    type="date"
-                    value={actualStartDate}
-                    onChange={(e) => setActualStartDate(e.target.value)}
-                  />
+                <div className="space-y-1">
+                  <div className="w-56">
+                    <Input
+                      label="Actual Opening Date"
+                      type="date"
+                      value={actualStartDate}
+                      onChange={(e) => setActualStartDate(e.target.value)}
+                    />
+                  </div>
+                  {prepQuery.data.batch.duration_days && actualStartDate && (
+                    <p className="text-[11px] text-slate-500">
+                      Calculated Completion Date:{' '}
+                      <strong className="text-slate-800">
+                        {addCalendarDaysInclusive(actualStartDate, prepQuery.data.batch.duration_days)}
+                      </strong>{' '}
+                      ({prepQuery.data.batch.duration_days} days)
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <Button
