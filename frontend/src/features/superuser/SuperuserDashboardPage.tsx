@@ -1,12 +1,16 @@
-import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Building2, FileSpreadsheet, GraduationCap, Layers, Users } from 'lucide-react';
+import { AlertTriangle, Building2, FileSpreadsheet, GraduationCap, Layers, RotateCcw, Users } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import { Card, CardContent, CardHeader, CardTitle, StatCard } from '../../components/ui/Card';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 import { StatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
+import { Input } from '../../components/ui/Input';
+import { Modal } from '../../components/ui/Modal';
 
 interface OverviewResponse {
   metrics: {
@@ -38,10 +42,45 @@ interface OverviewResponse {
   }>;
 }
 
+interface ResetPreviewResponse {
+  dependencies: Record<string, number>;
+  preserved: string[];
+}
+
 export function SuperuserDashboardPage() {
+  const { notify } = useToast();
+  const qc = useQueryClient();
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetPhrase, setResetPhrase] = useState('');
+
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['admin-overview'],
     queryFn: async () => (await api.get<OverviewResponse>('/admin/overview/')).data,
+  });
+
+  const resetPreviewQuery = useQuery({
+    queryKey: ['admin-reset-preview'],
+    queryFn: async () => (await api.get<ResetPreviewResponse>('/admin/danger-zone/reset-preview/')).data,
+    enabled: resetModalOpen,
+  });
+
+  const resetExecuteMutation = useMutation({
+    mutationFn: async () =>
+      (
+        await api.post('/admin/danger-zone/reset-execute/', {
+          confirm: true,
+          confirmation_phrase: resetPhrase.trim(),
+        })
+      ).data,
+    onSuccess: () => {
+      notify('Global academic data reset completed. Organisational records and audit logs were preserved.', 'success');
+      setResetModalOpen(false);
+      setResetPhrase('');
+      ['admin-overview', 'superuser-overview', 'batches', 'batches-all', 'admin-students', 'colleges', 'departments', 'admin-tutors', 'imports'].forEach((k) =>
+        qc.invalidateQueries({ queryKey: [k] })
+      );
+    },
+    onError: (err) => notify(extractApiError(err, 'Failed to execute academic data reset.'), 'error'),
   });
 
   if (isLoading) return <LoadingState message="Loading platform overview..." />;
@@ -192,6 +231,98 @@ export function SuperuserDashboardPage() {
           })()}
         </CardContent>
       </Card>
+
+      <Card className="border-red-200 bg-red-50/40">
+        <CardHeader className="flex flex-row items-center justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-red-900">
+              <AlertTriangle className="h-5 w-5 text-red-600" />
+              Danger Zone — Global Academic Data Reset
+            </CardTitle>
+            <p className="mt-1 text-xs text-red-800">
+              Permanently reset all batches, students, submissions, attendance, assessments, and import jobs while preserving Colleges, Departments, Staff accounts, and Security Audit Logs.
+            </p>
+          </div>
+          <Button
+            variant="danger"
+            onClick={() => {
+              setResetPhrase('');
+              setResetModalOpen(true);
+            }}
+            icon={<RotateCcw className="h-4 w-4" />}
+          >
+            Reset Academic Data
+          </Button>
+        </CardHeader>
+      </Card>
+
+      <Modal
+        open={resetModalOpen}
+        onClose={() => setResetModalOpen(false)}
+        title="Danger Zone: Reset All Academic Data"
+      >
+        <div className="space-y-4">
+          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+            <p className="font-semibold">This action cannot be undone.</p>
+            <p className="mt-1 text-xs text-red-800">
+              All batches, student accounts, coding submissions, attendance sessions, assessments, and import jobs will be permanently deleted.
+            </p>
+          </div>
+
+          {resetPreviewQuery.isLoading ? (
+            <p className="text-sm text-slate-600">Loading reset impact preview...</p>
+          ) : resetPreviewQuery.isError ? (
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+              {extractApiError(resetPreviewQuery.error, 'Could not load reset preview.')}
+            </div>
+          ) : resetPreviewQuery.data ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs">
+                {Object.entries(resetPreviewQuery.data.dependencies).map(([k, v]) => (
+                  <div key={k} className="flex items-center justify-between rounded bg-white px-2.5 py-1.5 ring-1 ring-slate-200">
+                    <span className="capitalize text-slate-600">{k.replace(/_/g, ' ')}</span>
+                    <span className="font-semibold text-red-700">{v}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900">
+                <p className="font-semibold">Preserved:</p>
+                <p className="mt-0.5">{resetPreviewQuery.data.preserved.join(' · ')}</p>
+              </div>
+            </div>
+          ) : null}
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Type <span className="font-semibold text-slate-900">RESET ALL ACADEMIC DATA</span> to confirm
+            </label>
+            <Input
+              value={resetPhrase}
+              onChange={(e) => setResetPhrase(e.target.value)}
+              placeholder="RESET ALL ACADEMIC DATA"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setResetModalOpen(false)} disabled={resetExecuteMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={
+                resetPreviewQuery.isLoading ||
+                resetPreviewQuery.isError ||
+                resetExecuteMutation.isPending ||
+                resetPhrase.trim() !== 'RESET ALL ACADEMIC DATA'
+              }
+              onClick={() => resetExecuteMutation.mutate()}
+              icon={<RotateCcw className="h-4 w-4" />}
+            >
+              {resetExecuteMutation.isPending ? 'Resetting...' : 'Execute Global Reset'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

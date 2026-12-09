@@ -4,10 +4,11 @@ import { Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowRightLeft, Check, Copy, Eye, FileSpreadsheet, KeyRound, Pencil, Plus, Power, ShieldAlert } from 'lucide-react';
+import { ArrowRightLeft, Check, Copy, Eye, FileSpreadsheet, KeyRound, Pencil, Plus, Power, ShieldAlert, Trash2 } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { Batch, College, PaginatedResponse, StudentProfileDetailsPayload, StudentRecord } from '../../types';
+import { DeleteConfirmationModal } from '../../components/shared/DeleteConfirmationModal';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Input, Select, Textarea } from '../../components/ui/Input';
@@ -78,6 +79,7 @@ export function StudentsPage() {
   } | null>(null);
   const [copiedCredential, setCopiedCredential] = useState(false);
   const [pwdTarget, setPwdTarget] = useState<StudentRecord | null>(null);
+  const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
   const [detailTarget, setDetailTarget] = useState<StudentRecord | null>(null);
   const [editing, setEditing] = useState<StudentRecord | null>(null);
   const [correcting, setCorrecting] = useState<StudentRecord | null>(null);
@@ -282,6 +284,14 @@ export function StudentsPage() {
               >
                 Toggle Status
               </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => setDeleteIds(Array.from(stuSel.selectedIds))}
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+              >
+                Delete Selected ({stuSel.selectedIds.size})
+              </Button>
             </BulkActionBar>
             <DataTable
               rowKey={(r) => r.id}
@@ -381,6 +391,9 @@ export function StudentsPage() {
                         )}
                         <Button size="sm" variant="ghost" onClick={() => toggleMutation.mutate(r.id)} icon={<Power className="h-3.5 w-3.5" />}>
                           {isSuspended ? 'Reactivate' : 'Suspend'}
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setDeleteIds([r.id])} icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />}>
+                          Delete
                         </Button>
                       </div>
                     );
@@ -566,6 +579,24 @@ export function StudentsPage() {
           <StudentDetailsView data={studentDetailQuery.data} />
         ) : null}
       </Modal>
+
+      <DeleteConfirmationModal
+        open={Boolean(deleteIds)}
+        onClose={() => setDeleteIds(null)}
+        title={deleteIds && deleteIds.length > 1 ? `Delete ${deleteIds.length} Students` : 'Delete Student'}
+        entityLabel="Student"
+        ids={deleteIds ?? []}
+        previewEndpoint="/admin/students/delete-preview/"
+        confirmEndpoint="/admin/students/bulk-delete/"
+        requirePhrase={(deleteIds?.length ?? 0) > 1}
+        onSuccess={() => {
+          notify('Student(s) and dependent academic records permanently deleted.', 'success');
+          stuSel.clearSelection();
+          ['admin-students', 'batches', 'batches-all', 'colleges', 'departments', 'admin-overview', 'superuser-overview'].forEach((k) =>
+            qc.invalidateQueries({ queryKey: [k] })
+          );
+        }}
+      />
     </div>
   );
 }

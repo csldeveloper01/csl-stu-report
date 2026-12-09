@@ -3,10 +3,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { KeyRound, Layers, Pencil, Plus, Power } from 'lucide-react';
+import { KeyRound, Layers, Pencil, Plus, Power, Trash2 } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { Batch, PaginatedResponse, TutorRecord } from '../../types';
+import { DeleteConfirmationModal } from '../../components/shared/DeleteConfirmationModal';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Input, Select } from '../../components/ui/Input';
@@ -47,6 +48,7 @@ export function TutorsPage() {
   const [pwdTarget, setPwdTarget] = useState<TutorRecord | null>(null);
   const [batchModalTutor, setBatchModalTutor] = useState<TutorRecord | null>(null);
   const [selectedBatchId, setSelectedBatchId] = useState('');
+  const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
 
   const batchesQuery = useQuery({
     queryKey: ['batches-all'],
@@ -208,6 +210,14 @@ export function TutorsPage() {
               >
                 Toggle Status
               </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => setDeleteIds(Array.from(tutorSel.selectedIds))}
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+              >
+                Delete Selected ({tutorSel.selectedIds.size})
+              </Button>
             </BulkActionBar>
             <DataTable
               rowKey={(r) => r.id}
@@ -280,6 +290,9 @@ export function TutorsPage() {
                         )}
                         <Button size="sm" variant="ghost" onClick={() => toggleMutation.mutate(r.id)} icon={<Power className="h-3.5 w-3.5" />}>
                           {isSuspended ? 'Reactivate' : 'Suspend'}
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setDeleteIds([r.id])} icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />}>
+                          Delete
                         </Button>
                       </div>
                     );
@@ -388,6 +401,24 @@ export function TutorsPage() {
           </div>
         </div>
       </Modal>
+
+      <DeleteConfirmationModal
+        open={Boolean(deleteIds)}
+        onClose={() => setDeleteIds(null)}
+        title={deleteIds && deleteIds.length > 1 ? `Delete ${deleteIds.length} Tutors` : 'Delete Tutor'}
+        entityLabel="Tutor"
+        ids={deleteIds ?? []}
+        previewEndpoint="/admin/tutors/delete-preview/"
+        confirmEndpoint="/admin/tutors/bulk-delete/"
+        requirePhrase={(deleteIds?.length ?? 0) > 1}
+        onSuccess={() => {
+          notify('Tutor(s) permanently deleted.', 'success');
+          tutorSel.clearSelection();
+          ['admin-tutors', 'tutors-all', 'batches', 'batches-all', 'admin-overview', 'superuser-overview', 'tutor-dashboard', 'tutor-batches'].forEach((k) =>
+            qc.invalidateQueries({ queryKey: [k] })
+          );
+        }}
+      />
     </div>
   );
 }

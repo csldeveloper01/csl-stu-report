@@ -414,7 +414,7 @@ describe('Redesign Workflows UI', () => {
     await user.click(screen.getByLabelText('Select row b1'));
     expect(screen.getByText(/1 record selected/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /delete selected \(1\)/i }));
-    expect(await screen.findByRole('button', { name: /confirm permanent delete/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /permanently delete/i })).toBeInTheDocument();
   });
 
   it('shows DRAFT, INACTIVE (Preparing), and ACTIVE batches in Student Import while excluding COMPLETED/CANCELLED', async () => {
@@ -504,5 +504,59 @@ describe('Redesign Workflows UI', () => {
         expect.anything()
       )
     );
+  });
+
+  it('requires typed confirmation with dependency preview in DeleteConfirmationModal', async () => {
+    const user = userEvent.setup();
+    const { DeleteConfirmationModal } = await import('../components/shared/DeleteConfirmationModal');
+    const onSuccess = vi.fn();
+    const onClose = vi.fn();
+
+    const postSpy = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/organisations/colleges/delete-preview/') {
+        return {
+          data: {
+            entity_type: 'College',
+            count: 1,
+            targets: [{ id: 'col1', name: 'Alpha College' }],
+            impact: { departments: 2, batches: 3, students: 45 },
+          },
+        };
+      }
+      return { data: { summary: { colleges: 1 } } };
+    });
+
+    renderWithProviders(
+      <DeleteConfirmationModal
+        open
+        onClose={onClose}
+        title="Delete College"
+        entityLabel="College"
+        ids={['col1']}
+        previewEndpoint="/organisations/colleges/delete-preview/"
+        confirmEndpoint="/organisations/colleges/bulk-delete/"
+        requirePhrase
+        onSuccess={onSuccess}
+      />
+    );
+
+    expect((await screen.findAllByText('Alpha College')).length).toBeGreaterThan(0);
+    expect(screen.getByText('45')).toBeInTheDocument();
+
+    const confirmBtn = screen.getByRole('button', { name: /permanently delete/i });
+    expect(confirmBtn).toBeDisabled();
+
+    await user.type(screen.getByPlaceholderText('Alpha College'), 'Alpha College');
+    expect(confirmBtn).toBeEnabled();
+
+    await user.click(confirmBtn);
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenCalledWith('/organisations/colleges/bulk-delete/', {
+        ids: ['col1'],
+        confirm: true,
+        confirmation_text: 'Alpha College',
+      })
+    );
+    expect(onSuccess).toHaveBeenCalled();
   });
 });

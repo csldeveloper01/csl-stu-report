@@ -645,23 +645,141 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
             r = self.super_client.patch(f"/api/organisations/batches/{b.id}/", {"name": "Nope"}, format="json")
             self.assertEqual(r.status_code, status.HTTP_409_CONFLICT)
 
-        # 6. Safe deletion & bulk deletion
+        # 6. Confirmed dependency-aware deletion & bulk deletion
         empty1 = Batch.objects.create(department=self.dept1, name="Empty 1", lifecycle_status=Batch.LifecycleStatus.INACTIVE, is_active=False)
         empty2 = Batch.objects.create(department=self.dept1, name="Empty 2", lifecycle_status=Batch.LifecycleStatus.INACTIVE, is_active=False)
-        del_single = self.super_client.delete(f"/api/organisations/batches/{empty1.id}/")
+
+        # Missing confirmation is rejected
+        unconfirmed = self.super_client.delete(f"/api/organisations/batches/{empty1.id}/")
+        self.assertEqual(unconfirmed.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(Batch.objects.filter(id=empty1.id).exists())
+
+        del_single = self.super_client.delete(
+            f"/api/organisations/batches/{empty1.id}/",
+            {"confirm": True, "confirmation_text": "Empty 1"},
+            format="json",
+        )
         self.assertEqual(del_single.status_code, status.HTTP_200_OK)
         self.assertFalse(Batch.objects.filter(id=empty1.id).exists())
-        self.assertTrue(AuditLog.objects.filter(action="BATCH_DELETED", target_id=empty1.id).exists())
+        self.assertTrue(AuditLog.objects.filter(action="BATCHES_PERMANENTLY_DELETED").exists())
 
-        # Mixed bulk delete: empty2 (succeeds), self.batch1 (has students -> rejected), batch_id (ACTIVE + problems -> rejected)
+        # Bulk delete removes both empty and active/populated batches atomically
         bulk_res = self.super_client.post(
             "/api/organisations/batches/bulk-delete/",
-            {"ids": [str(empty2.id), str(self.batch1.id), str(batch_id)]},
+            {"ids": [str(empty2.id), str(batch_id)], "confirm": True, "confirmation_text": "DELETE"},
             format="json",
         )
         self.assertEqual(bulk_res.status_code, status.HTTP_200_OK)
-        self.assertEqual(bulk_res.data["deleted_count"], 1)
-        self.assertEqual(bulk_res.data["failed_count"], 2)
+        self.assertEqual(bulk_res.data["summary"]["batches"], 2)
         self.assertFalse(Batch.objects.filter(id=empty2.id).exists())
-        self.assertTrue(Batch.objects.filter(id=self.batch1.id).exists())
-        self.assertTrue(Batch.objects.filter(id=batch_id).exists())
+        self.assertFalse(Batch.objects.filter(id=batch_id).exists())
+
+    def test_complete_dependency_aware_deletion_and_global_reset(self):
+        from apps.accounts.models import User
+        from apps.assessments.models import Assessment, AssessmentResult
+        from apps.attendance.models import AttendanceSession, StudentAttendance
+        from apps.audit.models import AuditLog
+        from apps.coding.models import CodingSubmission
+        from apps.courses.models import BatchCourseAssignment, Course
+        from apps.organisations.models import College, Department
+
+        # Create rich academic dependencies on student1 / batch1 / dept1 / college1
+        course = Course.objects.create(title="Cleanup Course", created_by=self.tutor1)
+        BatchCourseAssignment.objects.create(batch=self.batch1, course=course, assigned_by=self.tutor1)
+        sess = AttendanceSession.objects.create(
+            batch=self.batch1,
+            date="2026-06-10",
+            session_type=AttendanceSession.SessionType.MORNING,
+            submitted_by=self.tutor1,
+        )
+        StudentAttendance.objects.create(session=sess, student=self.student1, is_present=True)
+        assess = Assessment.objects.create(batch=self.batch1, title="Test Assessment", assessment_date="2026-06-10", maximum_marks=100, created_by=self.tutor1)
+        AssessmentResult.objects.create(assessment=assess, student=self.student1, marks_obtained=85, recorded_by=self.tutor1)
+        CodingSubmission.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            platform=CodingSubmission.Platform.LEETCODE,
+            date="2026-06-10",
+            slot_number=1,
+            problem_title="Two Sum",
+            submission_url="https://leetcode.com/problems/two-sum/",
+            status=CodingSubmission.Status.PENDING_REVIEW,
+        )
+
+        # 1. Non-Superuser cannot access deletion or reset endpoints
+        for client in (self.tutor_client, self.student_client, self.cadmin_client):
+            self.assertEqual(
+                client.post("/api/organisations/colleges/delete-preview/", {"ids": [str(self.college1.id)]}, format="json").status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+            self.assertEqual(
+                client.post("/api/admin/students/bulk-delete/", {"ids": [str(self.student1.id)], "confirm": True}, format="json").status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+            self.assertEqual(client.get("/api/admin/danger-zone/reset-preview/").status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Preview & delete single student with dependent records
+        prev = self.super_client.post("/api/admin/students/delete-preview/", {"ids": [str(self.student1.id)]}, format="json")
+        self.assertEqual(prev.status_code, status.HTTP_200_OK)
+        self.assertEqual(prev.data["dependencies"]["coding_submissions"], 1)
+        self.assertEqual(prev.data["dependencies"]["attendance_records"], 1)
+        self.assertEqual(prev.data["dependencies"]["assessment_results"], 1)
+
+        del_stu = self.super_client.post(
+            "/api/admin/students/bulk-delete/",
+            {"ids": [str(self.student1.id)], "confirm": True},
+            format="json",
+        )
+        self.assertEqual(del_stu.status_code, status.HTTP_200_OK)
+        self.assertFalse(StudentProfile.objects.filter(id=self.student1.id).exists())
+        self.assertFalse(CodingSubmission.objects.filter(student_id=self.student1.id).exists())
+        self.assertFalse(StudentAttendance.objects.filter(student_id=self.student1.id).exists())
+        self.assertFalse(AssessmentResult.objects.filter(student_id=self.student1.id).exists())
+        self.assertTrue(AuditLog.objects.filter(action="STUDENTS_PERMANENTLY_DELETED").exists())
+
+        # 3. Delete tutor while preserving surviving Course/Assessment via actor reassignment
+        del_tut = self.super_client.post(
+            "/api/admin/tutors/bulk-delete/",
+            {"ids": [str(self.tutor1.id)], "confirm": True},
+            format="json",
+        )
+        self.assertEqual(del_tut.status_code, status.HTTP_200_OK)
+        self.assertFalse(User.objects.filter(id=self.tutor1.id).exists())
+        self.assertTrue(AuditLog.objects.filter(action="TUTORS_PERMANENTLY_DELETED").exists())
+
+        # 4. Global Academic Reset preserves Colleges/Departments/Superuser/AuditLog while wiping batches/assessments/sessions
+        bad_reset = self.super_client.post(
+            "/api/admin/danger-zone/reset-execute/",
+            {"confirm": True, "confirmation_phrase": "WRONG"},
+            format="json",
+        )
+        self.assertEqual(bad_reset.status_code, status.HTTP_400_BAD_REQUEST)
+
+        reset_prev = self.super_client.get("/api/admin/danger-zone/reset-preview/")
+        self.assertEqual(reset_prev.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(reset_prev.data["dependencies"]["batches"], 1)
+
+        reset_ok = self.super_client.post(
+            "/api/admin/danger-zone/reset-execute/",
+            {"confirm": True, "confirmation_phrase": "RESET ALL ACADEMIC DATA"},
+            format="json",
+        )
+        self.assertEqual(reset_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(Batch.objects.count(), 0)
+        self.assertEqual(StudentProfile.objects.count(), 0)
+        self.assertEqual(AttendanceSession.objects.count(), 0)
+        self.assertEqual(Assessment.objects.count(), 0)
+        self.assertTrue(College.objects.filter(id=self.college1.id).exists())
+        self.assertTrue(Department.objects.filter(id=self.dept1.id).exists())
+        self.assertTrue(AuditLog.objects.filter(action="GLOBAL_ACADEMIC_DATA_RESET").exists())
+
+        # 5. College deletion removes College + Departments cleanly
+        col_del = self.super_client.post(
+            "/api/organisations/colleges/bulk-delete/",
+            {"ids": [str(self.college1.id)], "confirm": True, "confirmation_text": self.college1.name},
+            format="json",
+        )
+        self.assertEqual(col_del.status_code, status.HTTP_200_OK)
+        self.assertFalse(College.objects.filter(id=self.college1.id).exists())
+        self.assertFalse(Department.objects.filter(college_id=self.college1.id).exists())
+        self.assertTrue(AuditLog.objects.filter(action="COLLEGES_PERMANENTLY_DELETED").exists())

@@ -10,6 +10,7 @@ from rest_framework.response import Response
 
 from apps.accounts.views import AdminEmailDiagnosticsView, AdminInvitationOutboxProcessView
 from apps.analytics.views import SuperuserOverviewView
+from apps.organisations.views import AdminDangerZoneResetExecuteView, AdminDangerZoneResetPreviewView
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
@@ -29,6 +30,8 @@ urlpatterns = [
     path("api/audit/", include("apps.audit.urls")),
     path("api/organisations/", include("apps.organisations.urls")),
     path("api/admin/overview/", SuperuserOverviewView.as_view(), name="admin-overview"),
+    path("api/admin/danger-zone/reset-preview/", AdminDangerZoneResetPreviewView.as_view(), name="admin-danger-zone-reset-preview"),
+    path("api/admin/danger-zone/reset-execute/", AdminDangerZoneResetExecuteView.as_view(), name="admin-danger-zone-reset-execute"),
     path("api/admin/invitations/outbox/", AdminInvitationOutboxProcessView.as_view(), name="admin-invitation-outbox"),
     path("api/admin/invitations/diagnostics/", AdminEmailDiagnosticsView.as_view(), name="admin-email-diagnostics"),
     path("api/admin/", include("apps.imports.admin_urls")),

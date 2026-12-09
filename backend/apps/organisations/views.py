@@ -8,6 +8,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.accounts.models import InvitationOutbox, User
 from apps.accounts.permissions import IsSuperuserRole
@@ -18,6 +19,18 @@ from apps.accounts.utils import (
     toggle_user_account_status,
 )
 from apps.audit.services import log_audit
+from apps.organisations.deletion_services import (
+    delete_batches_atomic,
+    delete_colleges_atomic,
+    delete_departments_atomic,
+    execute_global_academic_reset,
+    parse_id_list,
+    preview_batch_deletion,
+    preview_college_deletion,
+    preview_department_deletion,
+    preview_global_academic_reset,
+    validate_delete_confirmation,
+)
 from apps.organisations.models import Batch, College, CollegeAdminProfile, Department, TutorBatchAssignment
 from apps.organisations.serializers import (
     BatchSerializer,
@@ -71,10 +84,23 @@ class CollegeViewSet(viewsets.ModelViewSet):
         )
 
     def destroy(self, request, *args, **kwargs):
-        return Response(
-            {"error": {"code": "delete_forbidden", "message": "Colleges cannot be deleted to preserve historical records. Deactivate the college instead.", "details": None}},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+        college = self.get_object()
+        validate_delete_confirmation(request.data, require_phrase=True, entity_names=[college.name])
+        result = delete_colleges_atomic([college.id], actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="delete-preview")
+    def delete_preview(self, request):
+        ids = parse_id_list(request.data.get("ids"))
+        return Response(preview_college_deletion(ids), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="bulk-delete")
+    def bulk_delete(self, request):
+        ids = parse_id_list(request.data.get("ids"))
+        names = list(College.objects.filter(id__in=ids).values_list("name", flat=True))
+        validate_delete_confirmation(request.data, require_phrase=True, entity_names=names)
+        result = delete_colleges_atomic(ids, actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=["post"], url_path="toggle-active")
     def toggle_active(self, request, pk=None):
@@ -155,10 +181,23 @@ class DepartmentViewSet(viewsets.ModelViewSet):
         )
 
     def destroy(self, request, *args, **kwargs):
-        return Response(
-            {"error": {"code": "delete_forbidden", "message": "Departments cannot be deleted to preserve academic history. Deactivate instead.", "details": None}},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+        department = self.get_object()
+        validate_delete_confirmation(request.data, require_phrase=True, entity_names=[department.name])
+        result = delete_departments_atomic([department.id], actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="delete-preview")
+    def delete_preview(self, request):
+        ids = parse_id_list(request.data.get("ids"))
+        return Response(preview_department_deletion(ids), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="bulk-delete")
+    def bulk_delete(self, request):
+        ids = parse_id_list(request.data.get("ids"))
+        names = list(Department.objects.filter(id__in=ids).values_list("name", flat=True))
+        validate_delete_confirmation(request.data, require_phrase=True, entity_names=names)
+        result = delete_departments_atomic(ids, actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=["post"], url_path="toggle-active")
     def toggle_active(self, request, pk=None):
@@ -352,50 +391,23 @@ class BatchViewSet(viewsets.ModelViewSet):
             return True, batch_name, "Batch permanently deleted."
 
     def destroy(self, request, *args, **kwargs):
-        pk = kwargs.get("pk")
-        ok, _name, msg = self._safe_delete_batch(pk, request)
-        if not ok:
-            code = status.HTTP_404_NOT_FOUND if msg == "Batch not found." else status.HTTP_409_CONFLICT
-            return Response(
-                {"error": {"code": "delete_rejected", "message": msg, "details": None}},
-                status=code,
-            )
-        return Response({"detail": msg}, status=status.HTTP_200_OK)
+        batch = self.get_object()
+        validate_delete_confirmation(request.data, require_phrase=True, entity_names=[batch.name])
+        result = delete_batches_atomic([batch.id], actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="delete-preview")
+    def delete_preview(self, request):
+        ids = parse_id_list(request.data.get("ids"))
+        return Response(preview_batch_deletion(ids), status=status.HTTP_200_OK)
 
     @action(detail=False, methods=["post"], url_path="bulk-delete")
     def bulk_delete(self, request):
-        ids = request.data.get("ids")
-        if not isinstance(ids, list) or not ids:
-            return Response(
-                {"error": {"code": "invalid_payload", "message": "Provide a non-empty list of batch ids.", "details": None}},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        unique_ids = list(dict.fromkeys(str(i) for i in ids if i))[:100]
-        results = []
-        deleted_count = 0
-        failed_count = 0
-        for bid in unique_ids:
-            ok, name, msg = self._safe_delete_batch(bid, request)
-            if ok:
-                deleted_count += 1
-            else:
-                failed_count += 1
-            results.append(
-                {
-                    "id": bid,
-                    "name": name or bid,
-                    "status": "DELETED" if ok else "REJECTED",
-                    "message": msg,
-                }
-            )
-        return Response(
-            {
-                "deleted_count": deleted_count,
-                "failed_count": failed_count,
-                "results": results,
-            },
-            status=status.HTTP_200_OK,
-        )
+        ids = parse_id_list(request.data.get("ids"))
+        names = list(Batch.objects.filter(id__in=ids).values_list("name", flat=True))
+        validate_delete_confirmation(request.data, require_phrase=True, entity_names=names)
+        result = delete_batches_atomic(ids, actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=["post"], url_path="toggle-active")
     def toggle_active(self, request, pk=None):
@@ -872,3 +884,35 @@ class CollegeAdminManagementViewSet(viewsets.ModelViewSet):
             },
             status=status.HTTP_400_BAD_REQUEST,
         )
+
+
+class AdminDangerZoneResetPreviewView(APIView):
+    """Super Admin only: preview counts of records affected by Global Academic Data Reset."""
+
+    permission_classes = [IsSuperuserRole]
+
+    def get(self, request):
+        return Response(preview_global_academic_reset(), status=status.HTTP_200_OK)
+
+
+class AdminDangerZoneResetExecuteView(APIView):
+    """Super Admin only: execute Global Academic Data Reset with strict confirmation phrase."""
+
+    permission_classes = [IsSuperuserRole]
+
+    def post(self, request):
+        confirm = request.data.get("confirm")
+        phrase = str(request.data.get("confirmation_phrase") or "").strip()
+        if confirm not in (True, "true", "True", "1", 1) or phrase != "RESET ALL ACADEMIC DATA":
+            return Response(
+                {
+                    "error": {
+                        "code": "confirmation_required",
+                        "message": "Type 'RESET ALL ACADEMIC DATA' and set confirm=true to execute global academic reset.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        result = execute_global_academic_reset(actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)

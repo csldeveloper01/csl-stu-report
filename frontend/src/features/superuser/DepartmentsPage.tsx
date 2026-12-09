@@ -3,10 +3,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Pencil, Plus, Power } from 'lucide-react';
+import { Pencil, Plus, Power, Trash2 } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import type { College, Department, PaginatedResponse } from '../../types';
+import { DeleteConfirmationModal } from '../../components/shared/DeleteConfirmationModal';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Input, Select } from '../../components/ui/Input';
@@ -32,6 +33,7 @@ export function DepartmentsPage() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Department | null>(null);
+  const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
 
   const collegesQuery = useQuery({
     queryKey: ['colleges-all'],
@@ -156,6 +158,14 @@ export function DepartmentsPage() {
               >
                 Toggle Status
               </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => setDeleteIds(Array.from(selectedIds))}
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+              >
+                Delete Selected ({selectedIds.size})
+              </Button>
             </BulkActionBar>
             <DataTable
               rowKey={(r) => r.id}
@@ -217,6 +227,14 @@ export function DepartmentsPage() {
                       >
                         {r.is_active ? 'Deactivate' : 'Activate'}
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDeleteIds([r.id])}
+                        icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />}
+                      >
+                        Delete
+                      </Button>
                     </div>
                   ),
                 },
@@ -249,6 +267,24 @@ export function DepartmentsPage() {
           </div>
         </form>
       </Modal>
+
+      <DeleteConfirmationModal
+        open={Boolean(deleteIds)}
+        onClose={() => setDeleteIds(null)}
+        title={deleteIds && deleteIds.length > 1 ? `Delete ${deleteIds.length} Departments` : 'Delete Department'}
+        entityLabel="Department"
+        ids={deleteIds ?? []}
+        previewEndpoint="/organisations/departments/delete-preview/"
+        confirmEndpoint="/organisations/departments/bulk-delete/"
+        requirePhrase
+        onSuccess={() => {
+          notify('Department(s) and dependent records permanently deleted.', 'success');
+          clearSelection();
+          ['departments', 'colleges', 'batches', 'batches-all', 'batches-by-dept', 'admin-students', 'admin-overview', 'superuser-overview'].forEach((k) =>
+            qc.invalidateQueries({ queryKey: [k] })
+          );
+        }}
+      />
     </div>
   );
 }

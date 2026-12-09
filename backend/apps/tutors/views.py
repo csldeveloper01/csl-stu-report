@@ -92,10 +92,33 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
         )
 
     def destroy(self, request, *args, **kwargs):
-        return Response(
-            {"error": {"code": "delete_forbidden", "message": "Tutor accounts cannot be deleted. Deactivate instead.", "details": None}},
-            status=status.HTTP_400_BAD_REQUEST,
+        from apps.organisations.deletion_services import delete_tutors_atomic, validate_delete_confirmation
+
+        tutor = self.get_object()
+        validate_delete_confirmation(request.data, require_phrase=False, entity_names=[tutor.full_name])
+        result = delete_tutors_atomic([tutor.id], actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="delete-preview")
+    def delete_preview(self, request):
+        from apps.organisations.deletion_services import parse_id_list, preview_tutor_deletion
+
+        ids = parse_id_list(request.data.get("ids"))
+        return Response(preview_tutor_deletion(ids), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="bulk-delete")
+    def bulk_delete(self, request):
+        from apps.organisations.deletion_services import (
+            delete_tutors_atomic,
+            parse_id_list,
+            validate_delete_confirmation,
         )
+
+        ids = parse_id_list(request.data.get("ids"))
+        names = list(User.objects.filter(id__in=ids, role=User.Role.TUTOR).values_list("full_name", flat=True))
+        validate_delete_confirmation(request.data, require_phrase=len(ids) > 1, entity_names=names)
+        result = delete_tutors_atomic(ids, actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=["post"], url_path="toggle-active")
     def toggle_active(self, request, pk=None):

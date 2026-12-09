@@ -120,10 +120,33 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
         )
 
     def destroy(self, request, *args, **kwargs):
-        return Response(
-            {"error": {"code": "delete_forbidden", "message": "Student accounts cannot be hard-deleted. Deactivate the account instead.", "details": None}},
-            status=status.HTTP_400_BAD_REQUEST,
+        from apps.organisations.deletion_services import delete_students_atomic, validate_delete_confirmation
+
+        student = self.get_object()
+        validate_delete_confirmation(request.data, require_phrase=False, entity_names=[student.user.full_name])
+        result = delete_students_atomic([student.id], actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="delete-preview")
+    def delete_preview(self, request):
+        from apps.organisations.deletion_services import parse_id_list, preview_student_deletion
+
+        ids = parse_id_list(request.data.get("ids"))
+        return Response(preview_student_deletion(ids), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"], url_path="bulk-delete")
+    def bulk_delete(self, request):
+        from apps.organisations.deletion_services import (
+            delete_students_atomic,
+            parse_id_list,
+            validate_delete_confirmation,
         )
+
+        ids = parse_id_list(request.data.get("ids"))
+        names = list(StudentProfile.objects.filter(id__in=ids).select_related("user").values_list("user__full_name", flat=True))
+        validate_delete_confirmation(request.data, require_phrase=len(ids) > 1, entity_names=names)
+        result = delete_students_atomic(ids, actor=request.user, request=request)
+        return Response(result, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=["post"], url_path="toggle-active")
     def toggle_active(self, request, pk=None):
