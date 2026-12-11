@@ -91,7 +91,7 @@ def set_rls_context_for_user(user) -> dict[str, str]:
         if sp is not None:
             student_id = str(sp.id)
             batch_id = str(sp.batch_id)
-            college_id = str(sp.batch.department.college_id)
+            college_id = str(sp.batch.college_id)
     elif user.role == "COLLEGE_ADMIN":
         cap = getattr(user, "college_admin_profile", None)
         if cap is not None:

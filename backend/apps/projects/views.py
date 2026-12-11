@@ -110,7 +110,7 @@ class TutorProjectViewSet(viewsets.ModelViewSet):
     def _assign_to_student(self, project: Project, student_id, request) -> ProjectAssignment:
         tutor_batches = set(str(b) for b in get_tutor_active_batch_ids(request.user))
         student = get_object_or_404(
-            StudentProfile.objects.select_related("batch__department", "user"),
+            StudentProfile.objects.select_related("batch__college", "user"),
             id=student_id,
             user__is_active=True,
         )
@@ -132,7 +132,7 @@ class TutorProjectViewSet(viewsets.ModelViewSet):
                 action="PROJECT_ASSIGNED_TO_STUDENT",
                 target_type="ProjectAssignment",
                 target_id=assignment.id,
-                college_id=student.batch.department.college_id,
+                college_id=student.batch.college_id,
                 batch_id=student.batch_id,
                 after_data={"project_id": str(project.id), "student_id": str(student.id)},
                 request=request,
@@ -141,7 +141,7 @@ class TutorProjectViewSet(viewsets.ModelViewSet):
 
     def _assign_to_batch(self, project: Project, batch_id, request, *, due_date=None) -> dict:
         tutor_batches = set(str(b) for b in get_tutor_active_batch_ids(request.user))
-        batch = get_object_or_404(Batch.objects.select_related("department"), id=batch_id, is_active=True)
+        batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id, is_active=True)
         if str(batch.id) not in tutor_batches:
             raise PermissionDenied("You can only assign projects to batches assigned to you.")
 
@@ -185,7 +185,7 @@ class TutorProjectViewSet(viewsets.ModelViewSet):
             action="PROJECT_ASSIGNED_TO_BATCH",
             target_type="ProjectBatchAssignment",
             target_id=batch_assign.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             after_data={
                 "project_id": str(project.id),
@@ -451,7 +451,7 @@ class TutorProjectReviewView(APIView):
     def post(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
         submission = get_object_or_404(
-            ProjectSubmission.objects.select_for_update().select_related("assignment__batch__department"),
+            ProjectSubmission.objects.select_for_update().select_related("assignment__batch__college"),
             id=pk,
             assignment__batch_id__in=batch_ids,
         )
@@ -502,7 +502,7 @@ class TutorProjectReviewView(APIView):
             action=f"PROJECT_SUBMISSION_{decision}",
             target_type="ProjectSubmission",
             target_id=submission.id,
-            college_id=assignment.batch.department.college_id,
+            college_id=assignment.batch.college_id,
             batch_id=assignment.batch_id,
             before_data={"status": before_status},
             after_data={"status": decision, "attempt_number": submission.attempt_number, "feedback": feedback},
@@ -532,7 +532,7 @@ class StudentProjectSubmitView(APIView):
     def post(self, request, assignment_id):
         student = request.user.student_profile
         assignment = get_object_or_404(
-            ProjectAssignment.objects.select_for_update().select_related("batch__department", "project"),
+            ProjectAssignment.objects.select_for_update().select_related("batch__college", "project"),
             id=assignment_id,
             student=student,
         )
@@ -587,7 +587,7 @@ class StudentProjectSubmitView(APIView):
             action="PROJECT_SUBMITTED",
             target_type="ProjectSubmission",
             target_id=submission.id,
-            college_id=assignment.batch.department.college_id,
+            college_id=assignment.batch.college_id,
             batch_id=assignment.batch_id,
             after_data={"assignment_id": str(assignment.id), "attempt_number": next_attempt},
             request=request,

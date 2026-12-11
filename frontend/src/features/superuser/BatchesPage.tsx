@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  Eye,
   Pencil,
   Plus,
   Rocket,
@@ -14,6 +15,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
@@ -38,7 +40,6 @@ import { BatchLifecycleBadge, BatchTimelineBar } from '../../components/shared/B
 import { BatchProblemPoolSection } from '../../components/shared/BatchProblemPoolSection';
 
 const editBatchSchema = z.object({
-  department: z.string().min(1, 'Select a department.'),
   name: z.string().min(2, 'Batch name is required.'),
   timezone: z.string().min(2, 'Timezone is required.'),
   duration_days: z.coerce
@@ -84,6 +85,11 @@ export function BatchesPage() {
   // Edit modal
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editing, setEditing] = useState<Batch | null>(null);
+  const [editDepartmentIds, setEditDepartmentIds] = useState<string[]>([]);
+
+  // Details & Department management modal
+  const [detailBatch, setDetailBatch] = useState<Batch | null>(null);
+  const [addDeptId, setAddDeptId] = useState('');
 
   // Tutors modal
   const [tutorModalBatch, setTutorModalBatch] = useState<Batch | null>(null);
@@ -106,7 +112,7 @@ export function BatchesPage() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
   const [wizCollegeId, setWizCollegeId] = useState('');
-  const [wizDepartmentId, setWizDepartmentId] = useState('');
+  const [wizDepartmentIds, setWizDepartmentIds] = useState<string[]>([]);
   const [wizName, setWizName] = useState('');
   const [wizTimezone, setWizTimezone] = useState('Asia/Kolkata');
   const [wizPlannedStart, setWizPlannedStart] = useState('');
@@ -166,6 +172,28 @@ export function BatchesPage() {
     queryFn: async () => (await api.get<PreparationResponse>(`/organisations/batches/${prepBatch!.id}/preparation/`)).data,
   });
 
+  const detailQuery = useQuery({
+    queryKey: ['batch-details', detailBatch?.id],
+    enabled: Boolean(detailBatch),
+    queryFn: async () =>
+      (
+        await api.get<{
+          batch: Batch;
+          departments: Array<{ id: string; name: string; code: string; students_count: number }>;
+          tutors: AssignedTutorItem[];
+          students: Array<{
+            id: string;
+            full_name: string;
+            registration_number: string;
+            department_id: string;
+            department_name: string;
+            department_code: string;
+            is_active: boolean;
+          }>;
+        }>(`/organisations/batches/${detailBatch!.id}/details/`)
+      ).data,
+  });
+
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['batches', search, deptFilter, lifecycleFilter, page],
     queryFn: async () => {
@@ -190,8 +218,14 @@ export function BatchesPage() {
 
   const openWizard = () => {
     setWizardStep(1);
-    setWizCollegeId('');
-    setWizDepartmentId(deptFilter || '');
+    if (deptFilter) {
+      const preDept = (deptsQuery.data || []).find((d) => d.id === deptFilter);
+      setWizCollegeId(preDept?.college || '');
+      setWizDepartmentIds([deptFilter]);
+    } else {
+      setWizCollegeId('');
+      setWizDepartmentIds([]);
+    }
     setWizName('');
     setWizTimezone('Asia/Kolkata');
     setWizPlannedStart('');
@@ -207,8 +241,8 @@ export function BatchesPage() {
 
   const openEdit = (b: Batch) => {
     setEditing(b);
+    setEditDepartmentIds(b.departments ? b.departments.map((d) => d.id) : b.department ? [b.department] : []);
     reset({
-      department: b.department,
       name: b.name,
       timezone: b.timezone,
       duration_days: b.duration_days || 45,
@@ -224,9 +258,13 @@ export function BatchesPage() {
 
   const onEditSubmit = async (values: z.infer<typeof editBatchSchema>) => {
     if (!editing) return;
+    if (editDepartmentIds.length === 0) {
+      notify('Select at least one department for the batch.', 'error');
+      return;
+    }
     try {
       await api.patch(`/organisations/batches/${editing.id}/`, {
-        department: values.department,
+        department_ids: editDepartmentIds,
         name: values.name.trim(),
         timezone: values.timezone.trim(),
         duration_days: values.duration_days,
@@ -235,7 +273,9 @@ export function BatchesPage() {
       notify('Batch updated. End date recalculated automatically.', 'success');
       setEditModalOpen(false);
       qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batches-by-dept'] });
       qc.invalidateQueries({ queryKey: ['batch-preparation', editing.id] });
+      qc.invalidateQueries({ queryKey: ['batch-details', editing.id] });
       qc.invalidateQueries({ queryKey: ['superuser-overview'] });
       qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
       qc.invalidateQueries({ queryKey: ['tutor-batches'] });
@@ -249,7 +289,7 @@ export function BatchesPage() {
       (
         await api.post('/organisations/batches/wizard/', {
           college_id: wizCollegeId || undefined,
-          department_id: wizDepartmentId,
+          department_ids: wizDepartmentIds,
           name: wizName.trim(),
           timezone: wizTimezone.trim(),
           planned_start_date: wizPlannedStart || undefined,
@@ -377,26 +417,54 @@ export function BatchesPage() {
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
+  const addDepartmentMutation = useMutation({
+    mutationFn: async ({ batchId, departmentId }: { batchId: string; departmentId: string }) =>
+      (await api.post(`/organisations/batches/${batchId}/add-department/`, { department_id: departmentId })).data,
+    onSuccess: (_d, vars) => {
+      notify('Department added to batch.', 'success');
+      setAddDeptId('');
+      qc.invalidateQueries({ queryKey: ['batch-details', vars.batchId] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batches-by-dept'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const removeDepartmentMutation = useMutation({
+    mutationFn: async ({ batchId, departmentId }: { batchId: string; departmentId: string }) =>
+      (await api.post(`/organisations/batches/${batchId}/remove-department/`, { department_id: departmentId })).data,
+    onSuccess: (_d, vars) => {
+      notify('Department removed from batch.', 'success');
+      qc.invalidateQueries({ queryKey: ['batch-details', vars.batchId] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batches-by-dept'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
   const deptOptions = (deptsQuery.data || []).map((d) => ({
     value: d.id,
     label: `${d.college_code} · ${d.name} (${d.code})`,
   }));
 
-  const wizardDeptOptions = useMemo(() => {
-    return (deptsQuery.data || [])
-      .filter((d) => !wizCollegeId || d.college === wizCollegeId)
-      .map((d) => ({
-        value: d.id,
-        label: `${d.college_code} · ${d.name} (${d.code})`,
-      }));
+  const wizardCollegeDepts = useMemo(() => {
+    return (deptsQuery.data || []).filter((d) => !wizCollegeId || d.college === wizCollegeId);
   }, [deptsQuery.data, wizCollegeId]);
+
+  const selectedWizardDepts = useMemo(() => {
+    const idSet = new Set(wizDepartmentIds);
+    return (deptsQuery.data || []).filter((d) => idSet.has(d.id));
+  }, [deptsQuery.data, wizDepartmentIds]);
+
+  const selectedCollegeObj = (collegesQuery.data || []).find((c) => c.id === wizCollegeId) ||
+    (selectedWizardDepts[0]
+      ? { id: selectedWizardDepts[0].college, name: selectedWizardDepts[0].college_name, code: selectedWizardDepts[0].college_code }
+      : undefined);
 
   const assignedIds = new Set((batchTutorsQuery.data || []).map((t) => t.id));
   const availableTutors = (tutorsQuery.data || [])
     .filter((t) => !assignedIds.has(t.id))
     .map((t) => ({ value: t.id, label: `${t.full_name} (${t.email})` }));
-
-  const selectedDeptObj = (deptsQuery.data || []).find((d) => d.id === wizDepartmentId);
 
   return (
     <div className="space-y-5">
@@ -503,11 +571,24 @@ export function BatchesPage() {
                 },
                 {
                   key: 'org',
-                  header: 'College & Department',
+                  header: 'College & Departments',
                   render: (r) => (
-                    <div>
-                      <p className="text-sm text-slate-800">{r.department_name}</p>
-                      <p className="text-xs text-slate-500">{r.college_name}</p>
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-slate-500">{r.college_name}</p>
+                      <div className="flex flex-wrap gap-1">
+                        {r.departments && r.departments.length > 0 ? (
+                          r.departments.map((d) => (
+                            <span
+                              key={d.id}
+                              className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800"
+                            >
+                              {d.name}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-sm text-slate-800">{r.department_name}</span>
+                        )}
+                      </div>
                     </div>
                   ),
                 },
@@ -550,6 +631,14 @@ export function BatchesPage() {
                           Timeline / Pool
                         </Button>
                       )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setDetailBatch(r)}
+                        icon={<Eye className="h-3.5 w-3.5" />}
+                      >
+                        Details
+                      </Button>
                       <Button
                         size="sm"
                         variant="secondary"
@@ -622,25 +711,103 @@ export function BatchesPage() {
           {wizardStep === 1 && (
             <div className="space-y-4">
               <Select
-                label="College (Optional Filter)"
-                placeholder="All Colleges"
+                label="College *"
+                placeholder="Select College"
                 value={wizCollegeId}
                 onChange={(e) => {
                   setWizCollegeId(e.target.value);
-                  setWizDepartmentId('');
+                  setWizDepartmentIds([]);
                 }}
                 options={(collegesQuery.data || []).map((c) => ({
                   value: c.id,
                   label: `${c.name} (${c.code})`,
                 }))}
               />
-              <Select
-                label="Department"
-                placeholder="Select Department"
-                value={wizDepartmentId}
-                onChange={(e) => setWizDepartmentId(e.target.value)}
-                options={wizardDeptOptions}
-              />
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-700">
+                    Departments * ({wizDepartmentIds.length} selected)
+                  </label>
+                  {wizCollegeId && wizardCollegeDepts.length > 0 && (
+                    <div className="flex items-center gap-2 text-xs">
+                      <button
+                        type="button"
+                        className="font-medium text-[#114b9a] hover:underline"
+                        onClick={() => setWizDepartmentIds(wizardCollegeDepts.map((d) => d.id))}
+                      >
+                        Select All
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        className="font-medium text-slate-500 hover:underline"
+                        onClick={() => setWizDepartmentIds([])}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {selectedWizardDepts.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedWizardDepts.map((d) => (
+                      <span
+                        key={d.id}
+                        className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-800 ring-1 ring-indigo-200"
+                      >
+                        {d.name} ({d.code})
+                        <button
+                          type="button"
+                          aria-label={`Remove ${d.name}`}
+                          onClick={() => setWizDepartmentIds((prev) => prev.filter((id) => id !== d.id))}
+                          className="rounded-full p-0.5 hover:bg-indigo-100"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {!wizCollegeId ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-500">
+                    Select a college first to choose one or more departments for this batch.
+                  </p>
+                ) : wizardCollegeDepts.length === 0 ? (
+                  <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">
+                    No active departments found for this college.
+                  </p>
+                ) : (
+                  <div className="max-h-40 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+                    {wizardCollegeDepts.map((d) => {
+                      const checked = wizDepartmentIds.includes(d.id);
+                      return (
+                        <label
+                          key={d.id}
+                          className="flex cursor-pointer items-center justify-between px-3 py-2 text-xs hover:bg-slate-50"
+                        >
+                          <span className="font-medium text-slate-800">
+                            {d.name} <span className="font-mono text-slate-400">({d.code})</span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setWizDepartmentIds((prev) =>
+                                checked ? prev.filter((id) => id !== d.id) : [...prev, d.id]
+                              )
+                            }
+                            className="h-4 w-4 accent-[#114b9a]"
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <Input
                 label="Batch Name"
                 placeholder="e.g. 2026 Placement Cohort A"
@@ -793,10 +960,23 @@ export function BatchesPage() {
           {wizardStep === 4 && (
             <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
               <div className="flex items-center justify-between">
-                <span className="text-slate-500">Department</span>
+                <span className="text-slate-500">College</span>
                 <span className="font-semibold text-slate-900">
-                  {selectedDeptObj ? `${selectedDeptObj.college_name} · ${selectedDeptObj.name}` : '—'}
+                  {selectedCollegeObj ? `${selectedCollegeObj.name} (${selectedCollegeObj.code})` : '—'}
                 </span>
+              </div>
+              <div className="flex items-start justify-between gap-4">
+                <span className="text-slate-500">Departments ({selectedWizardDepts.length})</span>
+                <div className="flex flex-wrap justify-end gap-1">
+                  {selectedWizardDepts.map((d) => (
+                    <span
+                      key={d.id}
+                      className="inline-flex items-center rounded-md bg-white px-2 py-0.5 text-xs font-semibold text-slate-800 ring-1 ring-slate-200"
+                    >
+                      {d.name} ({d.code})
+                    </span>
+                  ))}
+                </div>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-500">Batch Name & Timezone</span>
@@ -834,7 +1014,7 @@ export function BatchesPage() {
             {wizardStep < 4 ? (
               <Button
                 disabled={
-                  (wizardStep === 1 && (!wizDepartmentId || wizName.trim().length < 2)) ||
+                  (wizardStep === 1 && (wizDepartmentIds.length === 0 || wizName.trim().length < 2)) ||
                   (wizardStep === 2 && !isWizDurationValid)
                 }
                 onClick={() => setWizardStep((s) => (s < 4 ? ((s + 1) as 1 | 2 | 3 | 4) : s))}
@@ -974,18 +1154,45 @@ export function BatchesPage() {
       <Modal open={editModalOpen} onClose={() => setEditModalOpen(false)} title="Edit Batch">
         <form onSubmit={handleSubmit(onEditSubmit)} className="space-y-4">
           {editing && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-              Immutable Batch Code: <strong className="font-mono text-slate-900">{editing.code}</strong>
-            </div>
+            <>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                Immutable Batch Code: <strong className="font-mono text-slate-900">{editing.code}</strong> · College:{' '}
+                <strong className="text-slate-900">{editing.college_name}</strong>
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700">
+                  Associated Departments ({editDepartmentIds.length} selected)
+                </label>
+                <div className="max-h-36 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+                  {(deptsQuery.data || [])
+                    .filter((d) => d.college === editing.college_id)
+                    .map((d) => {
+                      const checked = editDepartmentIds.includes(d.id);
+                      return (
+                        <label
+                          key={d.id}
+                          className="flex cursor-pointer items-center justify-between px-3 py-2 text-xs hover:bg-slate-50"
+                        >
+                          <span className="font-medium text-slate-800">
+                            {d.name} <span className="font-mono text-slate-400">({d.code})</span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setEditDepartmentIds((prev) =>
+                                checked ? prev.filter((id) => id !== d.id) : [...prev, d.id]
+                              )
+                            }
+                            className="h-4 w-4 accent-[#114b9a]"
+                          />
+                        </label>
+                      );
+                    })}
+                </div>
+              </div>
+            </>
           )}
-          <Select
-            label="Department"
-            placeholder="Select Department"
-            options={deptOptions}
-            error={errors.department?.message}
-            disabled={Boolean(editing && editing.students_count > 0)}
-            {...register('department')}
-          />
           <Input label="Batch Name" placeholder="e.g. 2026 Cohort A" error={errors.name?.message} {...register('name')} />
           <Input
             label="Batch Timezone"
@@ -1045,6 +1252,125 @@ export function BatchesPage() {
           );
         }}
       />
+
+      {/* Batch Details, Departments & Students Grouped by Department Modal */}
+      <Modal
+        open={Boolean(detailBatch)}
+        onClose={() => {
+          setDetailBatch(null);
+          setAddDeptId('');
+        }}
+        title={`Batch Details — ${detailBatch?.name || ''}`}
+        description={detailBatch ? `${detailBatch.code} · ${detailBatch.college_name}` : undefined}
+        maxWidth="max-w-3xl"
+      >
+        {detailQuery.isLoading ? (
+          <LoadingState />
+        ) : detailQuery.isError ? (
+          <ErrorState message={extractApiError(detailQuery.error)} onRetry={detailQuery.refetch} />
+        ) : detailQuery.data ? (
+          <div className="space-y-5">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Associated Departments ({detailQuery.data.departments.length})
+                </h4>
+                <span className="text-xs text-slate-600">
+                  Total Students: <strong>{detailQuery.data.students.length}</strong>
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                {detailQuery.data.departments.map((d) => (
+                  <div key={d.id} className="flex items-center justify-between px-3.5 py-2.5 text-sm">
+                    <div>
+                      <span className="font-medium text-slate-900">{d.name}</span>{' '}
+                      <span className="font-mono text-xs text-slate-400">({d.code})</span>
+                      <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
+                        {d.students_count} student{d.students_count === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    {detailQuery.data.departments.length > 1 && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        loading={removeDepartmentMutation.isPending}
+                        onClick={() =>
+                          detailBatch &&
+                          removeDepartmentMutation.mutate({ batchId: detailBatch.id, departmentId: d.id })
+                        }
+                      >
+                        Remove
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-end gap-2 pt-1">
+                <div className="flex-1">
+                  <Select
+                    label="Add Department (Same College)"
+                    placeholder="Select department to add"
+                    value={addDeptId}
+                    onChange={(e) => setAddDeptId(e.target.value)}
+                    options={(deptsQuery.data || [])
+                      .filter(
+                        (d) =>
+                          d.college === detailQuery.data.batch.college_id &&
+                          !detailQuery.data.departments.some((existing) => existing.id === d.id)
+                      )
+                      .map((d) => ({ value: d.id, label: `${d.name} (${d.code})` }))}
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  disabled={!addDeptId}
+                  loading={addDepartmentMutation.isPending}
+                  onClick={() =>
+                    detailBatch && addDeptId && addDepartmentMutation.mutate({ batchId: detailBatch.id, departmentId: addDeptId })
+                  }
+                >
+                  Add Department
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Students Grouped by Department
+              </h4>
+              {detailQuery.data.students.length === 0 ? (
+                <p className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
+                  No students enrolled in this batch yet.
+                </p>
+              ) : (
+                <div className="max-h-64 space-y-3 overflow-y-auto pr-1">
+                  {detailQuery.data.departments.map((d) => {
+                    const deptStudents = detailQuery.data.students.filter((s) => s.department_id === d.id);
+                    if (deptStudents.length === 0) return null;
+                    return (
+                      <div key={d.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <p className="mb-2 text-xs font-semibold text-slate-800">
+                          {d.name} ({d.code}) — {deptStudents.length}
+                        </p>
+                        <div className="divide-y divide-slate-200 rounded-lg bg-white">
+                          {deptStudents.map((s) => (
+                            <div key={s.id} className="flex items-center justify-between px-3 py-1.5 text-xs">
+                              <span className="font-medium text-slate-900">{s.full_name}</span>
+                              <span className="font-mono text-slate-500">{s.registration_number}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </Modal>
 
       {/* Tutors Allocation Modal */}
       <Modal

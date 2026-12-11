@@ -71,6 +71,7 @@ interface BatchMetricRow {
   name: string;
   code: string;
   is_active: boolean;
+  departments?: Array<{ id: string; name: string; code: string }>;
   department_name: string;
   students_count: number;
   verified_coding: number;
@@ -144,7 +145,25 @@ export function CollegeAdminBatchesPage() {
                     </div>
                   ),
                 },
-                { key: 'dept', header: 'Department', render: (r) => r.department_name },
+                {
+                  key: 'dept',
+                  header: 'Departments',
+                  render: (r) =>
+                    r.departments && r.departments.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {r.departments.map((d) => (
+                          <span
+                            key={d.id}
+                            className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800"
+                          >
+                            {d.name}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      r.department_name
+                    ),
+                },
                 { key: 'students', header: 'Students', render: (r) => <span className="tabular-nums">{r.students_count}</span> },
                 { key: 'coding', header: 'Coding Verified', render: (r) => <span className="tabular-nums">{r.verified_coding}</span> },
                 { key: 'projects', header: 'Projects Approved', render: (r) => <span className="tabular-nums">{r.approved_projects}/{r.total_projects}</span> },

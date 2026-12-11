@@ -84,13 +84,21 @@ export type BatchLifecycleStatus =
   | 'COMPLETED'
   | 'CANCELLED';
 
+export interface BatchDepartmentSummary {
+  id: string;
+  name: string;
+  code: string;
+}
+
 export interface Batch {
   id: string;
-  department: string;
-  department_name: string;
-  department_code: string;
+  college?: string;
   college_id: string;
   college_name: string;
+  departments?: BatchDepartmentSummary[];
+  department?: string;
+  department_name: string;
+  department_code: string;
   name: string;
   code: string;
   timezone: string;

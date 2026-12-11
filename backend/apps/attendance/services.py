@@ -209,7 +209,7 @@ def submit_attendance_session(
         action="ATTENDANCE_SESSION_SUBMITTED",
         target_type="AttendanceSession",
         target_id=session_obj.id,
-        college_id=batch.department.college_id,
+        college_id=batch.college_id,
         batch_id=batch.id,
         after_data={
             "date": target_date.isoformat(),
@@ -342,7 +342,7 @@ def build_attendance_export_workbook(*, batches: list[Batch], start_date: date, 
 
     students = list(
         StudentProfile.objects.filter(batch__in=batches, user__is_active=True)
-        .select_related("user", "batch__department__college")
+        .select_related("user", "batch__college", "department")
         .order_by("batch__name", "registration_number")
     )
 
@@ -371,8 +371,8 @@ def build_attendance_export_workbook(*, batches: list[Batch], start_date: date, 
                 [
                     student.registration_number,
                     student.user.full_name,
-                    student.batch.department.college.name,
-                    student.batch.department.name,
+                    student.batch.college.name,
+                    student.department.name,
                     f"{student.batch.name} ({student.batch.code})",
                     m_label,
                     a_label,

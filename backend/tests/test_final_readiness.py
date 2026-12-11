@@ -292,11 +292,15 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
             ).status_code,
             400,
         )
-        # Valid controlled correction succeeds & creates audit trail
+        # Valid controlled correction to a batch associated with the student's department succeeds & creates audit trail
+        from apps.organisations.models import BatchDepartment
+
+        batch_alt = Batch.objects.create(college=self.college1, name="CSE 2026 Alt")
+        BatchDepartment.objects.create(batch=batch_alt, department=self.dept1)
         ok = su.post(
             f"/api/admin/students/{self.student1.id}/correct-batch/",
             {
-                "batch_id": str(self.batch2.id),
+                "batch_id": str(batch_alt.id),
                 "reason": "Corrected initial onboarding clerical batch mismatch",
                 "confirm_correction": True,
             },
@@ -304,7 +308,7 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
         )
         self.assertEqual(ok.status_code, 200)
         self.student1.refresh_from_db()
-        self.assertEqual(self.student1.batch_id, self.batch2.id)
+        self.assertEqual(self.student1.batch_id, batch_alt.id)
         self.assertTrue(AuditLog.objects.filter(action="STUDENT_BATCH_CORRECTED", target_id=str(self.student1.id)).exists())
 
     # =========================================================================
@@ -340,9 +344,12 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(val.status_code, 200)
 
         # Simulate mid-run crash: new batch created + row 1 CREATED + job left stuck in PROCESSING
-        batch = Batch.objects.create(department=self.dept1, name="Interrupted Cohort 2026")
+        from apps.organisations.models import BatchDepartment
+
+        batch = Batch.objects.create(college=self.college1, name="Interrupted Cohort 2026")
+        BatchDepartment.objects.create(batch=batch, department=self.dept1)
         u1 = User.objects.create_user(email="int1@csl.local", full_name="Int One", role=User.Role.STUDENT, must_change_password=True)
-        s1 = StudentProfile.objects.create(user=u1, batch=batch, registration_number="INT2601")
+        s1 = StudentProfile.objects.create(user=u1, batch=batch, department=self.dept1, registration_number="INT2601")
         job = ImportJob.objects.get(id=job_id)
         job.batch = batch
         job.status = ImportJob.Status.PROCESSING
@@ -360,7 +367,7 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(retry.status_code, 200)
         self.assertEqual(retry.data["job"]["status"], "COMPLETED")
         self.assertEqual(retry.data["job"]["created_count"], 2)
-        self.assertEqual(Batch.objects.filter(department=self.dept1, name="Interrupted Cohort 2026").count(), 1)
+        self.assertEqual(Batch.objects.filter(departments=self.dept1, name="Interrupted Cohort 2026").count(), 1)
         self.assertEqual(StudentProfile.objects.filter(registration_number__in=["INT2601", "INT2602"]).count(), 2)
         self.assertNotIn("setup_invitations", retry.data)
         self.assertNotIn("setup_url", str(retry.data))

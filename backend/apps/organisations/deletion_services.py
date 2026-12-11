@@ -30,6 +30,7 @@ from apps.courses.models import (
 from apps.imports.models import ImportJob, ImportRow
 from apps.organisations.models import (
     Batch,
+    BatchDepartment,
     College,
     CollegeAdminProfile,
     Department,
@@ -155,7 +156,8 @@ def _delete_batches_qs(batch_ids: list) -> dict:
     Notification.objects.filter(batch_id__in=batch_ids).delete()
     TutorBatchAssignment.objects.filter(batch_id__in=batch_ids).delete()
 
-    batch_cnt, _ = Batch.objects.filter(id__in=batch_ids).delete()
+    _, batch_deleted_map = Batch.objects.filter(id__in=batch_ids).delete()
+    batch_cnt = batch_deleted_map.get("organisations.Batch", 0)
     return {
         "batches": batch_cnt,
         "students": stu_summary["students"],
@@ -211,8 +213,14 @@ def preview_batch_deletion(batch_ids: list) -> dict:
 def preview_department_deletion(department_ids: list) -> dict:
     depts = list(Department.objects.filter(id__in=department_ids).select_related("college"))
     found_ids = [d.id for d in depts]
-    batch_ids = list(Batch.objects.filter(department_id__in=found_ids).values_list("id", flat=True))
-    batch_preview = preview_batch_deletion(batch_ids)
+    exclusive_batch_ids = list(
+        Batch.objects.filter(batch_departments__department_id__in=found_ids)
+        .exclude(batch_departments__department_id__in=Department.objects.exclude(id__in=found_ids).values("id"))
+        .distinct()
+        .values_list("id", flat=True)
+    )
+    batch_preview = preview_batch_deletion(exclusive_batch_ids)
+    dept_students_cnt = StudentProfile.objects.filter(department_id__in=found_ids).count()
     return {
         "entity_type": "DEPARTMENT",
         "selected_count": len(found_ids),
@@ -220,6 +228,7 @@ def preview_department_deletion(department_ids: list) -> dict:
         "dependencies": {
             "departments": len(found_ids),
             **batch_preview["dependencies"],
+            "students": max(batch_preview["dependencies"].get("students", 0), dept_students_cnt),
         },
     }
 
@@ -261,7 +270,7 @@ def preview_tutor_deletion(tutor_ids: list) -> dict:
 def delete_students_atomic(student_ids: list, *, actor, request=None) -> dict:
     locked = list(
         StudentProfile.objects.select_for_update()
-        .select_related("user", "batch__department")
+        .select_related("user", "batch__college", "department")
         .filter(id__in=student_ids)
     )
     if not locked:
@@ -282,7 +291,7 @@ def delete_students_atomic(student_ids: list, *, actor, request=None) -> dict:
 
 @transaction.atomic
 def delete_batches_atomic(batch_ids: list, *, actor, request=None) -> dict:
-    locked = list(Batch.objects.select_for_update().select_related("department").filter(id__in=batch_ids))
+    locked = list(Batch.objects.select_for_update().select_related("college").filter(id__in=batch_ids))
     if not locked:
         raise ValidationError({"error": {"code": "not_found", "message": "No matching batches found.", "details": None}})
     target_ids = [b.id for b in locked]
@@ -306,11 +315,27 @@ def delete_departments_atomic(department_ids: list, *, actor, request=None) -> d
         raise ValidationError({"error": {"code": "not_found", "message": "No matching departments found.", "details": None}})
     target_ids = [d.id for d in locked]
     names = [f"{d.name} ({d.college.code})" for d in locked[:20]]
-    batch_ids = list(Batch.objects.filter(department_id__in=target_ids).values_list("id", flat=True))
-    batch_summary = _delete_batches_qs(batch_ids)
+
+    candidate_batch_ids = list(
+        BatchDepartment.objects.filter(department_id__in=target_ids).values_list("batch_id", flat=True).distinct()
+    )
+    dept_student_ids = list(StudentProfile.objects.filter(department_id__in=target_ids).values_list("id", flat=True))
+    stu_summary = _delete_students_qs(dept_student_ids) if dept_student_ids else {"students": 0}
+    BatchDepartment.objects.filter(department_id__in=target_ids).delete()
+
+    # Only delete batches that now have zero remaining departments
+    orphaned_batch_ids = [
+        bid
+        for bid in candidate_batch_ids
+        if not BatchDepartment.objects.filter(batch_id=bid).exists()
+    ]
+    batch_summary = _delete_batches_qs(orphaned_batch_ids)
+    batch_summary["students"] = batch_summary.get("students", 0) + stu_summary.get("students", 0)
+
     ImportRow.objects.filter(job__department_id__in=target_ids).delete()
     ImportJob.objects.filter(department_id__in=target_ids).delete()
-    dept_cnt, _ = Department.objects.filter(id__in=target_ids).delete()
+    _, dept_deleted_map = Department.objects.filter(id__in=target_ids).delete()
+    dept_cnt = dept_deleted_map.get("organisations.Department", 0)
     summary = {"departments": dept_cnt, **batch_summary}
     log_audit(
         actor=actor,
@@ -332,20 +357,23 @@ def delete_colleges_atomic(college_ids: list, *, actor, request=None) -> dict:
     names = [f"{c.name} ({c.code})" for c in locked[:20]]
 
     dept_ids = list(Department.objects.filter(college_id__in=target_ids).values_list("id", flat=True))
-    batch_ids = list(Batch.objects.filter(department_id__in=dept_ids).values_list("id", flat=True)) if dept_ids else []
+    batch_ids = list(Batch.objects.filter(college_id__in=target_ids).values_list("id", flat=True))
     batch_summary = _delete_batches_qs(batch_ids)
 
     ImportRow.objects.filter(job__college_id__in=target_ids).delete()
     ImportJob.objects.filter(college_id__in=target_ids).delete()
-    dept_cnt, _ = Department.objects.filter(id__in=dept_ids).delete() if dept_ids else (0, {})
+    _, dept_deleted_map = Department.objects.filter(id__in=dept_ids).delete() if dept_ids else (0, {})
+    dept_cnt = dept_deleted_map.get("organisations.Department", 0)
 
     admin_user_ids = list(
         CollegeAdminProfile.objects.filter(college_id__in=target_ids).values_list("user_id", flat=True)
     )
-    ca_cnt, _ = CollegeAdminProfile.objects.filter(college_id__in=target_ids).delete()
+    _, ca_deleted_map = CollegeAdminProfile.objects.filter(college_id__in=target_ids).delete()
+    ca_cnt = ca_deleted_map.get("organisations.CollegeAdminProfile", 0)
     _cleanup_deleted_users(admin_user_ids, allowed_roles=(User.Role.COLLEGE_ADMIN,))
 
-    col_cnt, _ = College.objects.filter(id__in=target_ids).delete()
+    _, col_deleted_map = College.objects.filter(id__in=target_ids).delete()
+    col_cnt = col_deleted_map.get("organisations.College", 0)
     summary = {"colleges": col_cnt, "departments": dept_cnt, "college_admins": ca_cnt, **batch_summary}
     log_audit(
         actor=actor,

@@ -14,22 +14,22 @@ const DISALLOWED_EXACT_MIMES = new Set([
 ]);
 
 export const SAMPLE_CSV_ROWS: Array<Record<string, string>> = [
-  { full_name: 'Arun Kumar', registration_number: '26CS1048', email: '', mobile_number: '' },
-  { full_name: 'Maria Joseph', registration_number: '23CSEABX', email: 'maria.joseph@example.com', mobile_number: '9876500002' },
-  { full_name: 'Karthik Rajan', registration_number: '26CSE0003', email: '', mobile_number: '0987650003' },
-  { full_name: 'Meera Iyer', registration_number: '26CSE0004', email: 'meera.iyer@example.com', mobile_number: '' },
-  { full_name: 'Pranav Menon', registration_number: '26CSE0005', email: 'pranav.menon@example.com', mobile_number: '9876500005' },
-  { full_name: 'Sneha Verma', registration_number: '26CSE0006', email: '', mobile_number: '' },
-  { full_name: 'Vikram Joshi', registration_number: '26CSE0007', email: 'vikram.joshi@example.com', mobile_number: '9876500007' },
-  { full_name: 'Ananya Reddy', registration_number: '26CSE0008', email: 'ananya.reddy@example.com', mobile_number: '9876500008' },
-  { full_name: 'Rohan Kulkarni', registration_number: '26CSE0009', email: '', mobile_number: '0987650009' },
-  { full_name: 'Nandini Das', registration_number: '26CSE0010', email: 'nandini.das@example.com', mobile_number: '9876500010' },
+  { full_name: 'Arun Kumar', registration_number: '26CS1048', email: '', mobile_number: '', department: 'Computer Science' },
+  { full_name: 'Maria Joseph', registration_number: '23CSEABX', email: 'maria.joseph@example.com', mobile_number: '9876500002', department: 'Information Technology' },
+  { full_name: 'Karthik Rajan', registration_number: '26CSE0003', email: '', mobile_number: '0987650003', department: 'Computer Science' },
+  { full_name: 'Meera Iyer', registration_number: '26CSE0004', email: 'meera.iyer@example.com', mobile_number: '', department: '' },
+  { full_name: 'Pranav Menon', registration_number: '26CSE0005', email: 'pranav.menon@example.com', mobile_number: '9876500005', department: 'Electronics' },
+  { full_name: 'Sneha Verma', registration_number: '26CSE0006', email: '', mobile_number: '', department: 'Computer Science' },
+  { full_name: 'Vikram Joshi', registration_number: '26CSE0007', email: 'vikram.joshi@example.com', mobile_number: '9876500007', department: 'Information Technology' },
+  { full_name: 'Ananya Reddy', registration_number: '26CSE0008', email: 'ananya.reddy@example.com', mobile_number: '9876500008', department: 'Computer Science' },
+  { full_name: 'Rohan Kulkarni', registration_number: '26CSE0009', email: '', mobile_number: '0987650009', department: 'Electronics' },
+  { full_name: 'Nandini Das', registration_number: '26CSE0010', email: 'nandini.das@example.com', mobile_number: '9876500010', department: 'Computer Science' },
 ];
 
 export function buildSampleCsvContent(): string {
-  const header = 'full_name,registration_number,email,mobile_number';
+  const header = 'full_name,registration_number,email,mobile_number,department';
   const lines = SAMPLE_CSV_ROWS.map(
-    (r) => `${r.full_name},${r.registration_number},${r.email},${r.mobile_number}`
+    (r) => `${r.full_name},${r.registration_number},${r.email},${r.mobile_number},${r.department}`
   );
   return `${header}\n${lines.join('\n')}\n`;
 }

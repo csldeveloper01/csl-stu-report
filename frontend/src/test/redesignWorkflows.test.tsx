@@ -335,9 +335,10 @@ describe('Redesign Workflows UI', () => {
     expect(screen.queryByRole('button', { name: /prepare \/ activate/i })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /timeline \/ pool/i })).toBeInTheDocument();
 
-    // Open Wizard, fill Step 1, verify Step 2 calculates 2026-01-10 + 45 days = 2026-02-23
+    // Open Wizard, fill Step 1 (College + multi-department checkbox), verify Step 2 calculates 2026-01-10 + 45 days = 2026-02-23
     await user.click(screen.getByRole('button', { name: /create batch \(wizard\)/i }));
-    await user.selectOptions(screen.getByLabelText(/department/i), 'dep1');
+    await user.selectOptions(screen.getByLabelText(/college \*/i), 'col1');
+    await user.click(await screen.findByLabelText(/CSE/i));
     await user.type(screen.getByLabelText(/batch name/i), 'New Duration Cohort');
     await user.click(screen.getByRole('button', { name: /^next$/i }));
 
@@ -558,5 +559,58 @@ describe('Redesign Workflows UI', () => {
       })
     );
     expect(onSuccess).toHaveBeenCalled();
+  });
+
+  it('supports multi-department selection, select-all, chip removal, and batch creation in Wizard', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/organisations/colleges/') {
+        return { data: { results: [{ id: 'col1', name: 'Alpha College', code: 'ALPHA' }] } };
+      }
+      if (url === '/organisations/departments/') {
+        return {
+          data: {
+            results: [
+              { id: 'dep1', college: 'col1', college_name: 'Alpha College', college_code: 'ALPHA', name: 'CSE', code: 'CSE' },
+              { id: 'dep2', college: 'col1', college_name: 'Alpha College', college_code: 'ALPHA', name: 'IT', code: 'IT' },
+              { id: 'dep3', college: 'col1', college_name: 'Alpha College', college_code: 'ALPHA', name: 'ECE', code: 'ECE' },
+            ],
+          },
+        };
+      }
+      if (url === '/admin/tutors/') {
+        return { data: { results: [] } };
+      }
+      return { data: { count: 0, results: [] } };
+    });
+
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ data: { batch: { id: 'b-new' } } });
+
+    renderWithProviders(<BatchesPage />);
+    await user.click(await screen.findByRole('button', { name: /create batch \(wizard\)/i }));
+    await user.selectOptions(screen.getByLabelText(/college \*/i), 'col1');
+
+    await user.click(await screen.findByRole('button', { name: /select all/i }));
+    expect(screen.getByText(/Departments \* \(3 selected\)/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /remove ECE/i }));
+    expect(screen.getByText(/Departments \* \(2 selected\)/i)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/batch name/i), 'Shared Placement Batch');
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+    await user.click(screen.getByRole('button', { name: /^next$/i }));
+    await user.click(screen.getByRole('button', { name: /create inactive batch/i }));
+
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenCalledWith(
+        '/organisations/batches/wizard/',
+        expect.objectContaining({
+          college_id: 'col1',
+          department_ids: ['dep1', 'dep2'],
+          name: 'Shared Placement Batch',
+        })
+      )
+    );
   });
 });

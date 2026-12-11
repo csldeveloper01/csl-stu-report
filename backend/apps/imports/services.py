@@ -118,9 +118,14 @@ def parse_uploaded_tabular_file(file_path: str, file_type: str, sheet_name: str 
         wb.close()
 
 
+def normalize_department_name(raw_value) -> str:
+    """Trim and collapse internal whitespace for consistent department matching."""
+    return " ".join(_stringify_cell(raw_value).split())
+
+
 def guess_column_mapping(headers: list[str]) -> dict:
-    """Suggest initial mapping for full_name, registration_number, email, and mobile_number."""
-    mapping = {"full_name": "", "registration_number": "", "email": "", "mobile_number": ""}
+    """Suggest initial mapping for full_name, registration_number, email, mobile_number, and department."""
+    mapping = {"full_name": "", "registration_number": "", "email": "", "mobile_number": "", "department": ""}
     for h in headers:
         norm = h.lower().replace("_", " ").replace("-", " ").strip()
         if not mapping["email"] and ("email" in norm or "mail" in norm):
@@ -133,6 +138,8 @@ def guess_column_mapping(headers: list[str]) -> dict:
             k in norm for k in ("mobile", "phone", "contact", "cell", "whatsapp", "tel")
         ):
             mapping["mobile_number"] = h
+        elif not mapping["department"] and any(k in norm for k in ("department", "dept", "branch")):
+            mapping["department"] = h
         elif not mapping["full_name"] and ("name" in norm or "student" in norm):
             mapping["full_name"] = h
     return mapping
@@ -161,11 +168,12 @@ def generate_student_import_password(registration_number: str, full_name: str) -
 
 
 def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
-    """Validate mapped rows for required fields (full_name, registration_number) and optional email/mobile."""
+    """Validate mapped rows for required fields (full_name, registration_number) and optional email/mobile/department."""
     name_col = column_mapping.get("full_name", "")
     reg_col = column_mapping.get("registration_number", "")
     email_col = column_mapping.get("email", "")
     mobile_col = column_mapping.get("mobile_number", "")
+    dept_col = column_mapping.get("department", "")
 
     if not name_col or not reg_col:
         raise ValidationError(
@@ -201,6 +209,7 @@ def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
         reg_no = normalize_registration_number(_stringify_cell(raw.get(reg_col, "")))
         email = _stringify_cell(raw.get(email_col, "")).lower() if email_col else ""
         mobile_raw = _stringify_cell(raw.get(mobile_col, "")) if mobile_col else ""
+        dept_name = normalize_department_name(raw.get(dept_col, "")) if dept_col else ""
 
         errors = []
         status = "VALID"
@@ -261,8 +270,68 @@ def validate_import_rows(rows: list[dict], column_mapping: dict) -> list[dict]:
                 "full_name": full_name[:150],
                 "registration_number": reg_no[:64],
                 "email": email[:255],
+                "department_name": dept_name[:200],
                 "status": status,
                 "error_message": " ".join(errors),
             }
         )
     return validated
+
+
+def analyze_import_departments(validated_rows: list[dict], college) -> dict:
+    """Classify distinct CSV department values against existing departments in the selected college."""
+    from apps.organisations.models import Department
+
+    existing_by_key: dict[str, Department] = {}
+    for d in Department.objects.filter(college=college).order_by("name"):
+        key = normalize_department_name(d.name).casefold()
+        existing_by_key.setdefault(key, d)
+
+    grouped: dict[str, dict] = {}
+    for row in validated_rows:
+        dept_name = normalize_department_name(row.get("department_name", ""))
+        if not dept_name:
+            continue
+        key = dept_name.casefold()
+        if key not in grouped:
+            matched = existing_by_key.get(key)
+            grouped[key] = {
+                "csv_name": matched.name if matched else dept_name,
+                "normalized_key": key,
+                "status": "EXISTING" if matched else "NEW",
+                "student_count": 0,
+                "matched_department_id": str(matched.id) if matched else None,
+                "matched_department_name": matched.name if matched else None,
+                "matched_department_code": matched.code if matched else None,
+            }
+        grouped[key]["student_count"] += 1
+
+    items = list(grouped.values())
+    return {
+        "has_departments": len(items) > 0,
+        "unresolved_count": sum(1 for item in items if item["status"] == "NEW"),
+        "departments": items,
+    }
+
+
+def generate_unique_department_code(college, department_name: str) -> str:
+    """Generate a unique department code within the target college."""
+    from apps.organisations.models import Department
+
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", department_name.upper()) if w]
+    if len(words) >= 2:
+        base = "".join(w[0] for w in words)[:6]
+    elif words:
+        base = words[0][:6]
+    else:
+        base = "DEPT"
+    if len(base) < 2:
+        base = (base + "DEP")[:4]
+
+    candidate = base[:32]
+    counter = 1
+    while Department.objects.filter(college=college, code=candidate).exists():
+        suffix = str(counter)
+        candidate = f"{base[: 32 - len(suffix)]}{suffix}"
+        counter += 1
+    return candidate

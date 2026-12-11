@@ -2,11 +2,14 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from apps.imports.models import ImportJob, ImportRow
+from apps.imports.services import normalize_department_name
 
 STALE_PROCESSING_SECONDS = 180
 
 
 class ImportRowSerializer(serializers.ModelSerializer):
+    department_name = serializers.SerializerMethodField()
+
     class Meta:
         model = ImportRow
         fields = [
@@ -15,10 +18,17 @@ class ImportRowSerializer(serializers.ModelSerializer):
             "full_name",
             "registration_number",
             "email",
+            "department_name",
             "status",
             "error_message",
             "created_student",
         ]
+
+    def get_department_name(self, obj: ImportRow) -> str:
+        dept_col = (obj.job.column_mapping or {}).get("department", "")
+        if not dept_col or not isinstance(obj.raw_data, dict):
+            return ""
+        return normalize_department_name(obj.raw_data.get(dept_col, ""))
 
 
 class ImportJobSerializer(serializers.ModelSerializer):
@@ -75,7 +85,7 @@ class ImportValidateRequestSerializer(serializers.Serializer):
     sheet_name = serializers.CharField(required=False, allow_blank=True, default="")
     column_mapping = serializers.DictField(child=serializers.CharField(allow_blank=True))
     college_id = serializers.UUIDField()
-    department_id = serializers.UUIDField()
+    department_id = serializers.UUIDField(required=False, allow_null=True)
     batch_id = serializers.UUIDField(required=False, allow_null=True)
     new_batch_name = serializers.CharField(required=False, allow_blank=True, default="")
 

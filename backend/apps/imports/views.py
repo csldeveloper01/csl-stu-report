@@ -32,12 +32,15 @@ logger = logging.getLogger(__name__)
 MAX_SYNC_IMPORT_ROWS = 500
 IMPORT_EXEC_CHUNK_SIZE = 50
 from apps.imports.services import (
+    analyze_import_departments,
     generate_student_import_password,
+    generate_unique_department_code,
     guess_column_mapping,
+    normalize_department_name,
     parse_uploaded_tabular_file,
     validate_import_rows,
 )
-from apps.organisations.models import Batch, College, Department
+from apps.organisations.models import Batch, BatchDepartment, College, Department
 from apps.students.models import StudentProfile
 
 
@@ -176,21 +179,47 @@ class ImportValidateView(APIView):
         data = serializer.validated_data
 
         college = get_object_or_404(College, id=data["college_id"], is_active=True)
-        department = get_object_or_404(Department, id=data["department_id"], college=college, is_active=True)
+        department = None
+        if data.get("department_id"):
+            department = get_object_or_404(Department, id=data["department_id"], college=college, is_active=True)
+        dept_col = (data.get("column_mapping") or {}).get("department", "")
+        if not department and not dept_col:
+            return Response(
+                {
+                    "error": {
+                        "code": "department_required",
+                        "message": "Select a target department or map a department column from your file.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         batch = None
         if data.get("batch_id"):
-            batch = Batch.objects.filter(id=data["batch_id"]).select_related("department").first()
+            batch = Batch.objects.filter(id=data["batch_id"]).select_related("college").first()
             if batch is None:
                 return Response(
                     {"error": {"code": "batch_not_found", "message": "Selected batch does not exist.", "details": None}},
                     status=status.HTTP_404_NOT_FOUND,
                 )
-            if batch.department_id != department.id:
+            if batch.college_id != college.id:
+                return Response(
+                    {
+                        "error": {
+                            "code": "batch_college_mismatch",
+                            "message": "Selected batch does not belong to the chosen college.",
+                            "details": None,
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if department and not dept_col and not batch.departments.filter(id=department.id).exists():
                 return Response(
                     {
                         "error": {
                             "code": "batch_department_mismatch",
-                            "message": "Selected batch does not belong to the chosen department and college.",
+                            "message": "Selected batch is not associated with the chosen department and college.",
                             "details": None,
                         }
                     },
@@ -229,6 +258,25 @@ class ImportValidateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         validated_rows = validate_import_rows(parsed["rows"], data["column_mapping"])
+        dept_analysis = analyze_import_departments(validated_rows, college)
+
+        if not department:
+            missing_dept_rows = [
+                r["row_number"]
+                for r in validated_rows
+                if r["status"] == "VALID" and not r.get("department_name")
+            ]
+            if missing_dept_rows:
+                return Response(
+                    {
+                        "error": {
+                            "code": "missing_row_department",
+                            "message": f"Row(s) {', '.join(map(str, missing_dept_rows[:5]))} have an empty department value. Select a fallback target department or fill all department cells.",
+                            "details": {"rows": missing_dept_rows[:20]},
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         job.rows.all().delete()
         ImportRow.objects.bulk_create(
@@ -272,6 +320,7 @@ class ImportValidateView(APIView):
                     "invalid_rows": invalid_count,
                     "duplicate_rows": duplicate_count,
                 },
+                "department_resolution": dept_analysis,
                 "rows": ImportRowSerializer(job.rows.all()[:500], many=True).data,
             }
         )
@@ -364,19 +413,121 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # Lock parent college to prevent concurrent duplicate department creation
+        if job.college_id:
+            College.objects.select_for_update().filter(id=job.college_id).first()
+
+        col_map = dict(job.column_mapping or {})
+        dept_col = col_map.get("department", "")
+        raw_resolutions = request.data.get("department_resolutions")
+        if isinstance(raw_resolutions, dict):
+            resolutions = {normalize_department_name(k).casefold(): v for k, v in raw_resolutions.items() if k}
+            col_map["_department_resolutions"] = resolutions
+        else:
+            resolutions = col_map.get("_department_resolutions") or {}
+
+        existing_by_key = {
+            normalize_department_name(d.name).casefold(): d
+            for d in Department.objects.filter(college=job.college).order_by("name")
+        }
+        resolved_by_key: dict[str, Department] = {}
+        unresolved_names: list[str] = []
+
+        if dept_col:
+            rows_to_check = job.rows.filter(status__in=[ImportRow.Status.VALID, ImportRow.Status.FAILED])
+            for r in rows_to_check:
+                csv_dept = normalize_department_name((r.raw_data or {}).get(dept_col, ""))
+                if not csv_dept:
+                    if not job.department:
+                        return Response(
+                            {
+                                "error": {
+                                    "code": "missing_department",
+                                    "message": "One or more rows have empty department values and no fallback department is configured.",
+                                    "details": None,
+                                }
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    continue
+                key = csv_dept.casefold()
+                if key in resolved_by_key:
+                    continue
+                if key in existing_by_key:
+                    resolved_by_key[key] = existing_by_key[key]
+                    continue
+
+                decision = resolutions.get(key) if isinstance(resolutions, dict) else None
+                if not isinstance(decision, dict):
+                    if csv_dept not in unresolved_names:
+                        unresolved_names.append(csv_dept)
+                    continue
+
+                action_type = decision.get("action")
+                if action_type == "MAP_EXISTING":
+                    target_dept_id = decision.get("department_id")
+                    mapped_dept = Department.objects.filter(id=target_dept_id, college=job.college).first()
+                    if not mapped_dept:
+                        return Response(
+                            {
+                                "error": {
+                                    "code": "invalid_department_mapping",
+                                    "message": f"Selected target department for '{csv_dept}' does not belong to this college.",
+                                    "details": {"department": csv_dept},
+                                }
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    resolved_by_key[key] = mapped_dept
+                elif action_type == "CREATE":
+                    new_dept = Department.objects.create(
+                        college=job.college,
+                        name=csv_dept,
+                        code=generate_unique_department_code(job.college, csv_dept),
+                        is_active=True,
+                    )
+                    existing_by_key[key] = new_dept
+                    resolved_by_key[key] = new_dept
+                    log_audit(
+                        action="DEPARTMENT_CREATED_VIA_IMPORT",
+                        target_type="Department",
+                        target_id=new_dept.id,
+                        college_id=job.college_id,
+                        after_data={"name": new_dept.name, "code": new_dept.code, "import_job_id": str(job.id)},
+                        request=request,
+                    )
+                else:
+                    if csv_dept not in unresolved_names:
+                        unresolved_names.append(csv_dept)
+
+            if unresolved_names:
+                return Response(
+                    {
+                        "error": {
+                            "code": "unresolved_departments",
+                            "message": f"Resolve new department(s) before confirming import: {', '.join(unresolved_names)}",
+                            "details": {"unresolved_departments": unresolved_names},
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         target_batch = job.batch
         if target_batch is None:
             batch_name_clean = (job.new_batch_name or "").strip()
-            if not job.department or not batch_name_clean:
+            primary_dept = job.department or (next(iter(resolved_by_key.values()), None))
+            if not primary_dept or not batch_name_clean:
                 return Response(
                     {"error": {"code": "missing_batch", "message": "Department and batch configuration missing.", "details": None}},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            existing_batch = Batch.objects.filter(department=job.department, name__iexact=batch_name_clean).first()
+            existing_batch = Batch.objects.filter(
+                college=job.college, name__iexact=batch_name_clean
+            ).first()
             if existing_batch is not None:
                 target_batch = existing_batch
             else:
-                target_batch = Batch.objects.create(department=job.department, name=batch_name_clean)
+                target_batch = Batch.objects.create(college=job.college, name=batch_name_clean)
                 log_audit(
                     action="BATCH_CREATED_VIA_IMPORT",
                     target_type="Batch",
@@ -388,12 +539,27 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                 )
             job.batch = target_batch
 
+        # Ensure every resolved department is linked to target_batch
+        depts_to_link = set(resolved_by_key.values())
+        if job.department:
+            depts_to_link.add(job.department)
+        for dept_obj in depts_to_link:
+            BatchDepartment.objects.get_or_create(batch=target_batch, department=dept_obj)
+
+        job.column_mapping = col_map
         job.status = ImportJob.Status.PROCESSING
         job.processing_started_at = timezone.now()
         job.last_error = ""
-        job.save(update_fields=["batch", "status", "processing_started_at", "last_error"])
+        job.save(update_fields=["batch", "column_mapping", "status", "processing_started_at", "last_error"])
 
     mobile_col = (job.column_mapping or {}).get("mobile_number", "")
+
+    def _resolve_row_department(row_obj: ImportRow) -> Department:
+        if dept_col and isinstance(row_obj.raw_data, dict):
+            csv_dept = normalize_department_name(row_obj.raw_data.get(dept_col, ""))
+            if csv_dept:
+                return resolved_by_key[csv_dept.casefold()]
+        return job.department
 
     def _persist_row_individually(row_obj: ImportRow, initial_password: str, mobile_clean: str = "") -> bool:
         try:
@@ -411,6 +577,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                 student = StudentProfile.objects.create(
                     user=user,
                     batch=target_batch,
+                    department=_resolve_row_department(row_obj),
                     registration_number=row_obj.registration_number.strip().upper(),
                     mobile_number=mobile_clean[:24],
                 )
@@ -553,6 +720,7 @@ def _execute_import_job(job_id, request, *, allow_retry: bool = False) -> Respon
                     profile = StudentProfile(
                         user=user,
                         batch=target_batch,
+                        department=_resolve_row_department(row_obj),
                         registration_number=reg_norm,
                         mobile_number=mobile_clean[:24],
                     )
@@ -716,12 +884,12 @@ class ImportSampleXlsxView(APIView):
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Students"
-        headers = ["full_name", "registration_number", "email", "mobile_number"]
+        headers = ["full_name", "registration_number", "email", "mobile_number", "department"]
         ws.append(headers)
         rows = [
-            ["Arun Kumar", "26CS1048", "", ""],
-            ["Maria Joseph", "23CSEABX", "maria.joseph@example.com", "9876500002"],
-            ["Karthik Rajan", "26CSE0003", "", "0987650003"],
+            ["Arun Kumar", "26CS1048", "", "", "Computer Science"],
+            ["Maria Joseph", "23CSEABX", "maria.joseph@example.com", "9876500002", "Information Technology"],
+            ["Karthik Rajan", "26CSE0003", "", "0987650003", ""],
         ]
         for r_idx, row in enumerate(rows, start=2):
             for c_idx, val in enumerate(row, start=1):

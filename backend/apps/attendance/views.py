@@ -39,7 +39,7 @@ class TutorAttendanceAvailabilityView(APIView):
                 {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        batch = get_object_or_404(Batch.objects.select_related("department__college"), id=batch_id)
+        batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id)
         now_utc = timezone.now()
         from apps.organisations.lifecycle import get_batch_today
 
@@ -95,7 +95,7 @@ class TutorAttendanceSubmitView(APIView):
                 {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        batch = get_object_or_404(Batch.objects.select_related("department__college"), id=batch_id)
+        batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id)
         from apps.organisations.lifecycle import get_batch_today
 
         now_utc = timezone.now()
@@ -218,7 +218,7 @@ class TutorAttendanceExportView(BaseAttendanceExportView):
 
     def _resolve_batches(self, request):
         batch_ids = get_tutor_active_batch_ids(request.user)
-        return list(Batch.objects.filter(id__in=batch_ids).select_related("department__college"))
+        return list(Batch.objects.filter(id__in=batch_ids).select_related("college"))
 
 
 class CollegeAdminAttendanceExportView(BaseAttendanceExportView):
@@ -226,19 +226,19 @@ class CollegeAdminAttendanceExportView(BaseAttendanceExportView):
 
     def _resolve_batches(self, request):
         college = request.user.college_admin_profile.college
-        return list(Batch.objects.filter(department__college=college).select_related("department__college"))
+        return list(Batch.objects.filter(college=college).select_related("college"))
 
 
 class SuperuserAttendanceExportView(BaseAttendanceExportView):
     permission_classes = [IsSuperuserRole]
 
     def _resolve_batches(self, request):
-        return list(Batch.objects.all().select_related("department__college"))
+        return list(Batch.objects.all().select_related("college"))
 
 
 class StudentAttendanceView(APIView):
     permission_classes = [IsStudentRole]
 
     def get(self, request):
-        student = StudentProfile.objects.select_related("batch__department__college").get(user=request.user)
+        student = StudentProfile.objects.select_related("batch__college").get(user=request.user)
         return Response(get_student_attendance_summary(student))

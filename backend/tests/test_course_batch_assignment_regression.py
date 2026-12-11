@@ -14,14 +14,15 @@ from apps.courses.models import (
     CourseSubtopic,
     CourseTopic,
 )
-from apps.organisations.models import Batch, TutorBatchAssignment
+from apps.organisations.models import Batch, BatchDepartment, TutorBatchAssignment
 from tests.base import BasePlatformTestMixin
 
 
 class CourseBatchAssignmentRegressionTests(BasePlatformTestMixin, APITestCase):
     def setUp(self):
         self.create_org_tree()
-        self.batch3 = Batch.objects.create(department=self.dept1, name="CSE 2026 B")
+        self.batch3 = Batch.objects.create(college=self.college1, name="CSE 2026 B")
+        BatchDepartment.objects.create(batch=self.batch3, department=self.dept1)
         TutorBatchAssignment.objects.create(
             tutor=self.tutor1, batch=self.batch3, is_active=True, assigned_by=self.superuser
         )

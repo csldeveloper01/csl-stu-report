@@ -4,7 +4,14 @@ from rest_framework import serializers
 from apps.accounts.models import User
 from apps.accounts.serializers import validate_initial_password_pair
 from apps.accounts.utils import extract_latest_invitation_meta
-from apps.organisations.models import Batch, College, CollegeAdminProfile, Department, TutorBatchAssignment
+from apps.organisations.models import (
+    Batch,
+    BatchDepartment,
+    College,
+    CollegeAdminProfile,
+    Department,
+    TutorBatchAssignment,
+)
 
 
 class CollegeSerializer(serializers.ModelSerializer):
@@ -66,7 +73,7 @@ class DepartmentSerializer(serializers.ModelSerializer):
         attrs["code"] = code
 
         if self.instance and "college" in attrs and attrs["college"].id != self.instance.college_id:
-            if self.instance.batches.exists():
+            if self.instance.batches.exists() or self.instance.students.exists():
                 raise serializers.ValidationError(
                     {"college": "Department cannot be moved to another college once batches or academic records exist."}
                 )
@@ -91,10 +98,16 @@ class TutorSummarySerializer(serializers.Serializer):
 
 
 class BatchSerializer(serializers.ModelSerializer):
-    department_name = serializers.CharField(source="department.name", read_only=True)
-    department_code = serializers.CharField(source="department.code", read_only=True)
-    college_id = serializers.UUIDField(source="department.college_id", read_only=True)
-    college_name = serializers.CharField(source="department.college.name", read_only=True)
+    college_id = serializers.UUIDField(source="college.id", read_only=True)
+    college_name = serializers.CharField(source="college.name", read_only=True)
+    departments = serializers.SerializerMethodField()
+    department_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        write_only=True,
+        required=False,
+    )
+    department_name = serializers.SerializerMethodField()
+    department_code = serializers.SerializerMethodField()
     activated_by_name = serializers.CharField(source="activated_by.full_name", read_only=True, default=None)
     students_count = serializers.IntegerField(read_only=True, default=0)
     tutors_count = serializers.IntegerField(read_only=True, default=0)
@@ -103,11 +116,13 @@ class BatchSerializer(serializers.ModelSerializer):
         model = Batch
         fields = [
             "id",
-            "department",
-            "department_name",
-            "department_code",
+            "college",
             "college_id",
             "college_name",
+            "departments",
+            "department_ids",
+            "department_name",
+            "department_code",
             "name",
             "code",
             "timezone",
@@ -141,6 +156,30 @@ class BatchSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+        extra_kwargs = {
+            "college": {"required": False},
+        }
+
+    def get_departments(self, obj: Batch):
+        return [
+            {"id": str(d.id), "name": d.name, "code": d.code}
+            for d in obj.departments.all()
+        ]
+
+    def get_department_name(self, obj: Batch) -> str:
+        return ", ".join(d.name for d in obj.departments.all())
+
+    def get_department_code(self, obj: Batch) -> str:
+        return ", ".join(d.code for d in obj.departments.all())
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and "department" in data and "department_ids" not in data:
+            mutable = dict(data)
+            dep = mutable.pop("department")
+            if dep:
+                mutable["department_ids"] = [dep] if not isinstance(dep, list) else dep
+            data = mutable
+        return super().to_internal_value(data)
 
     def validate_duration_days(self, value):
         if value is not None and (value < 1 or value > 3650):
@@ -149,6 +188,7 @@ class BatchSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         from datetime import timedelta
+        from apps.students.models import StudentProfile
 
         if self.instance:
             is_locked = (
@@ -183,15 +223,61 @@ class BatchSerializer(serializers.ModelSerializer):
                 attrs["end_date"] = planned_start + timedelta(days=duration - 1)
             elif planned_start is None:
                 attrs["end_date"] = None
+
+        dept_ids = attrs.get("department_ids")
+        if dept_ids is not None:
+            unique_dept_ids = list(dict.fromkeys(dept_ids))
+            if not unique_dept_ids:
+                raise serializers.ValidationError({"department_ids": "At least one department is required."})
+            depts = list(Department.objects.filter(id__in=unique_dept_ids))
+            if len(depts) != len(unique_dept_ids):
+                raise serializers.ValidationError({"department_ids": "One or more selected departments do not exist."})
+            target_college = attrs.get("college") or (self.instance.college if self.instance else None)
+            if target_college is None:
+                target_college = depts[0].college
+                attrs["college"] = target_college
+            if any(d.college_id != target_college.id for d in depts):
+                raise serializers.ValidationError(
+                    {"department_ids": "All departments in a batch must belong to the same college."}
+                )
+            if self.instance:
+                existing_ids = set(self.instance.departments.values_list("id", flat=True))
+                removed_ids = existing_ids - set(unique_dept_ids)
+                if removed_ids and StudentProfile.objects.filter(
+                    batch=self.instance, department_id__in=removed_ids
+                ).exists():
+                    raise serializers.ValidationError(
+                        {
+                            "department_ids": "Cannot remove a department that still has students enrolled in this batch. Reassign or remove those students first."
+                        }
+                    )
+            attrs["_resolved_departments"] = depts
+        elif not self.instance and not attrs.get("college"):
+            raise serializers.ValidationError({"college": "College and at least one department are required."})
+
         return attrs
 
-    def validate_department(self, dept: Department) -> Department:
-        if self.instance and dept.id != self.instance.department_id:
-            if self.instance.students.exists() or self.instance.course_assignments.exists():
-                raise serializers.ValidationError(
-                    "Cannot move batch to another department after students or courses are assigned."
-                )
-        return dept
+    @transaction.atomic
+    def create(self, validated_data):
+        depts = validated_data.pop("_resolved_departments", None)
+        validated_data.pop("department_ids", None)
+        batch = Batch.objects.create(**validated_data)
+        if depts:
+            for d in depts:
+                BatchDepartment.objects.get_or_create(batch=batch, department=d)
+        return batch
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        depts = validated_data.pop("_resolved_departments", None)
+        validated_data.pop("department_ids", None)
+        batch = super().update(instance, validated_data)
+        if depts is not None:
+            new_ids = {d.id for d in depts}
+            BatchDepartment.objects.filter(batch=batch).exclude(department_id__in=new_ids).delete()
+            for d in depts:
+                BatchDepartment.objects.get_or_create(batch=batch, department=d)
+        return batch
 
 
 class CollegeAdminAccountSerializer(serializers.ModelSerializer):

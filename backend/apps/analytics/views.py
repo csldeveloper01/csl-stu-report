@@ -154,10 +154,10 @@ def _coding_stats_for_qs(qs, now_utc):
 
 def _course_completion_for_college(college: College, department_id=None, batch_id=None) -> dict:
     assignments = BatchCourseAssignment.objects.filter(
-        batch__department__college=college, is_active=True
+        batch__college=college, is_active=True
     ).select_related("batch", "course")
     if department_id:
-        assignments = assignments.filter(batch__department_id=department_id)
+        assignments = assignments.filter(batch__departments__id=department_id).distinct()
     if batch_id:
         assignments = assignments.filter(batch_id=batch_id)
 
@@ -201,16 +201,16 @@ class CollegeAdminOverviewView(APIView):
         now_utc = timezone.now()
 
         total_departments = Department.objects.filter(college=college).count()
-        total_batches = Batch.objects.filter(department__college=college).count()
-        students_qs = StudentProfile.objects.filter(batch__department__college=college)
+        total_batches = Batch.objects.filter(college=college).count()
+        students_qs = StudentProfile.objects.filter(batch__college=college)
         total_students = students_qs.count()
         active_students = students_qs.filter(user__is_active=True).count()
 
-        coding_qs = CodingSubmission.objects.filter(batch__department__college=college)
+        coding_qs = CodingSubmission.objects.filter(batch__college=college)
         coding_progress = _coding_stats_for_qs(coding_qs, now_utc)
         course_progress = _course_completion_for_college(college)
 
-        proj_qs = ProjectAssignment.objects.filter(batch__department__college=college)
+        proj_qs = ProjectAssignment.objects.filter(batch__college=college)
         proj_agg = proj_qs.aggregate(
             total=Count("id"),
             approved=Count("id", filter=Q(status=ProjectAssignment.Status.APPROVED)),
@@ -232,7 +232,7 @@ class CollegeAdminOverviewView(APIView):
         attention = []
         att_students = (
             students_qs.filter(user__is_active=True)
-            .select_related("user", "batch__department")
+            .select_related("user", "batch", "department")
             .annotate(
                 coding_changes=Count("coding_submissions", filter=Q(coding_submissions__status=CodingSubmission.Status.CHANGES_REQUESTED), distinct=True),
                 project_changes=Count("project_assignments", filter=Q(project_assignments__status=ProjectAssignment.Status.CHANGES_REQUESTED), distinct=True),
@@ -254,7 +254,7 @@ class CollegeAdminOverviewView(APIView):
                         "student_id": str(s.id),
                         "full_name": s.user.full_name,
                         "registration_number": s.registration_number,
-                        "department_name": s.batch.department.name,
+                        "department_name": s.department.name,
                         "batch_name": s.batch.name,
                         "reasons": reasons,
                     }
@@ -263,14 +263,14 @@ class CollegeAdminOverviewView(APIView):
         from apps.assessments.models import Assessment, AssessmentResult
         from apps.attendance.models import AttendanceSession, StudentAttendance
 
-        att_qs = StudentAttendance.objects.filter(session__batch__department__college=college)
+        att_qs = StudentAttendance.objects.filter(session__batch__college=college)
         att_total = att_qs.count()
         att_present = att_qs.filter(is_present=True).count()
-        att_sessions = AttendanceSession.objects.filter(batch__department__college=college).count()
+        att_sessions = AttendanceSession.objects.filter(batch__college=college).count()
 
-        assess_qs = Assessment.objects.filter(batch__department__college=college)
+        assess_qs = Assessment.objects.filter(batch__college=college)
         assess_results = list(
-            AssessmentResult.objects.filter(assessment__batch__department__college=college).select_related("assessment")
+            AssessmentResult.objects.filter(assessment__batch__college=college).select_related("assessment")
         )
         avg_assess_pct = (
             round(
@@ -286,7 +286,7 @@ class CollegeAdminOverviewView(APIView):
             else 0.0
         )
 
-        batches_qs = Batch.objects.filter(department__college=college)
+        batches_qs = Batch.objects.filter(college=college)
 
         return Response(
             {
@@ -328,21 +328,21 @@ class CollegeAdminDepartmentListView(APIView):
             Department.objects.filter(college=college)
             .annotate(
                 batches_count=Count("batches", distinct=True),
-                students_count=Count("batches__students", distinct=True),
-                active_students_count=Count("batches__students", filter=Q(batches__students__user__is_active=True), distinct=True),
+                students_count=Count("students", distinct=True),
+                active_students_count=Count("students", filter=Q(students__user__is_active=True), distinct=True),
                 verified_coding=Count(
-                    "batches__coding_submissions",
-                    filter=Q(batches__coding_submissions__status=CodingSubmission.Status.VERIFIED),
+                    "students__coding_submissions",
+                    filter=Q(students__coding_submissions__status=CodingSubmission.Status.VERIFIED),
                     distinct=True,
                 ),
                 pending_coding=Count(
-                    "batches__coding_submissions",
-                    filter=Q(batches__coding_submissions__status=CodingSubmission.Status.PENDING_REVIEW),
+                    "students__coding_submissions",
+                    filter=Q(students__coding_submissions__status=CodingSubmission.Status.PENDING_REVIEW),
                     distinct=True,
                 ),
                 approved_projects=Count(
-                    "batches__project_assignments",
-                    filter=Q(batches__project_assignments__status=ProjectAssignment.Status.APPROVED),
+                    "students__project_assignments",
+                    filter=Q(students__project_assignments__status=ProjectAssignment.Status.APPROVED),
                     distinct=True,
                 ),
             )
@@ -370,15 +370,15 @@ class CollegeAdminDepartmentListView(APIView):
 class CollegeAdminBatchListView(generics.ListAPIView):
     permission_classes = [IsCollegeAdminRole]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["department", "is_active"]
-    search_fields = ["name", "code", "department__name"]
+    filterset_fields = ["departments", "is_active"]
+    search_fields = ["name", "code", "departments__name"]
     ordering_fields = ["name", "created_at"]
 
     def get_queryset(self):
         college = _get_admin_college(self.request)
-        return (
-            Batch.objects.filter(department__college=college)
-            .select_related("department")
+        qs = (
+            Batch.objects.filter(college=college)
+            .prefetch_related("departments")
             .annotate(
                 students_count=Count("students", distinct=True),
                 verified_coding=Count("coding_submissions", filter=Q(coding_submissions__status=CodingSubmission.Status.VERIFIED), distinct=True),
@@ -386,8 +386,13 @@ class CollegeAdminBatchListView(generics.ListAPIView):
                 approved_projects=Count("project_assignments", filter=Q(project_assignments__status=ProjectAssignment.Status.APPROVED), distinct=True),
                 total_projects=Count("project_assignments", distinct=True),
             )
-            .order_by("department__name", "name")
+            .distinct()
+            .order_by("name")
         )
+        dept_param = self.request.query_params.get("department")
+        if dept_param:
+            qs = qs.filter(departments__id=dept_param)
+        return qs
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
@@ -399,8 +404,8 @@ class CollegeAdminBatchListView(generics.ListAPIView):
                 "name": b.name,
                 "code": b.code,
                 "is_active": b.is_active,
-                "department_id": str(b.department_id),
-                "department_name": b.department.name,
+                "departments": [{"id": str(d.id), "name": d.name, "code": d.code} for d in b.departments.all()],
+                "department_name": ", ".join(d.name for d in b.departments.all()),
                 "students_count": b.students_count,
                 "verified_coding": b.verified_coding,
                 "pending_coding": b.pending_coding,
@@ -417,15 +422,15 @@ class CollegeAdminBatchListView(generics.ListAPIView):
 class CollegeAdminStudentListView(generics.ListAPIView):
     permission_classes = [IsCollegeAdminRole]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["batch", "batch__department", "user__is_active"]
+    filterset_fields = ["batch", "department", "user__is_active"]
     search_fields = ["user__full_name", "registration_number", "user__email", "mobile_number", "batch__name"]
     ordering_fields = ["registration_number", "user__full_name"]
 
     def get_queryset(self):
         college = _get_admin_college(self.request)
-        return (
-            StudentProfile.objects.filter(batch__department__college=college)
-            .select_related("user", "batch__department")
+        qs = (
+            StudentProfile.objects.filter(batch__college=college)
+            .select_related("user", "batch", "department")
             .prefetch_related(
                 Prefetch(
                     "batch__course_assignments",
@@ -440,6 +445,10 @@ class CollegeAdminStudentListView(generics.ListAPIView):
             )
             .order_by("registration_number")
         )
+        dept_legacy = self.request.query_params.get("batch__department")
+        if dept_legacy:
+            qs = qs.filter(department_id=dept_legacy)
+        return qs
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
@@ -458,8 +467,8 @@ class CollegeAdminStudentListView(generics.ListAPIView):
                 "batch_id": str(s.batch_id),
                 "batch_name": s.batch.name,
                 "batch_code": s.batch.code,
-                "department_id": str(s.batch.department_id),
-                "department_name": s.batch.department.name,
+                "department_id": str(s.department_id),
+                "department_name": s.department.name,
                 "assigned_courses": extract_assigned_courses_for_student(s),
                 "verified_coding": s.verified_coding,
                 "pending_coding": s.pending_coding,
@@ -479,9 +488,9 @@ class CollegeAdminStudentDetailView(APIView):
     def get(self, request, student_id):
         college = _get_admin_college(request)
         student = get_object_or_404(
-            StudentProfile.objects.select_related("user", "batch__department__college"),
+            StudentProfile.objects.select_related("user", "batch__college", "department"),
             id=student_id,
-            batch__department__college=college,
+            batch__college=college,
         )
         return Response(build_student_full_profile_payload(student))
 
@@ -492,14 +501,14 @@ class CollegeAdminCodingAnalyticsView(APIView):
     def get(self, request):
         college = _get_admin_college(request)
         now_utc = timezone.now()
-        qs = CodingSubmission.objects.filter(batch__department__college=college)
+        qs = CodingSubmission.objects.filter(batch__college=college)
 
         dept_id = request.query_params.get("department")
         batch_id = request.query_params.get("batch")
         date_from = request.query_params.get("date_from")
         date_to = request.query_params.get("date_to")
         if dept_id:
-            qs = qs.filter(batch__department_id=dept_id)
+            qs = qs.filter(student__department_id=dept_id)
         if batch_id:
             qs = qs.filter(batch_id=batch_id)
         if date_from:
@@ -567,10 +576,10 @@ class CollegeAdminCourseAnalyticsView(APIView):
         summary = _course_completion_for_college(college, department_id=dept_id, batch_id=batch_id)
 
         assignments = BatchCourseAssignment.objects.filter(
-            batch__department__college=college, is_active=True
-        ).select_related("course", "batch__department")
+            batch__college=college, is_active=True
+        ).select_related("course", "batch").prefetch_related("batch__departments")
         if dept_id:
-            assignments = assignments.filter(batch__department_id=dept_id)
+            assignments = assignments.filter(batch__departments__id=dept_id).distinct()
         if batch_id:
             assignments = assignments.filter(batch_id=batch_id)
 
@@ -592,7 +601,7 @@ class CollegeAdminCourseAnalyticsView(APIView):
                     "course_title": a.course.title,
                     "batch_name": a.batch.name,
                     "batch_code": a.batch.code,
-                    "department_name": a.batch.department.name,
+                    "department_name": ", ".join(d.name for d in a.batch.departments.all()),
                     "total_topics": a.total_topics,
                     "students_count": a.students_count,
                     "approved_topics": a.approved_topics,
@@ -611,9 +620,9 @@ class CollegeAdminProjectAnalyticsView(APIView):
         college = _get_admin_college(request)
         dept_id = request.query_params.get("department")
         batch_id = request.query_params.get("batch")
-        qs = ProjectAssignment.objects.filter(batch__department__college=college)
+        qs = ProjectAssignment.objects.filter(batch__college=college)
         if dept_id:
-            qs = qs.filter(batch__department_id=dept_id)
+            qs = qs.filter(student__department_id=dept_id)
         if batch_id:
             qs = qs.filter(batch_id=batch_id)
 
@@ -629,8 +638,9 @@ class CollegeAdminProjectAnalyticsView(APIView):
         total = summary["total"] or 0
         summary["approval_rate"] = round(((summary["approved"] or 0) / total) * 100, 1) if total > 0 else 0.0
 
-        by_batch = list(
-            Batch.objects.filter(department__college=college)
+        by_batch_qs = (
+            Batch.objects.filter(college=college)
+            .prefetch_related("departments")
             .annotate(
                 total=Count("project_assignments"),
                 approved=Count("project_assignments", filter=Q(project_assignments__status=ProjectAssignment.Status.APPROVED)),
@@ -645,9 +655,20 @@ class CollegeAdminProjectAnalyticsView(APIView):
                     ),
                 ),
             )
-            .values("id", "name", "code", "department__name", "total", "approved", "pending")
             .order_by("name")
         )
+        by_batch = [
+            {
+                "id": str(b.id),
+                "name": b.name,
+                "code": b.code,
+                "department__name": ", ".join(d.name for d in b.departments.all()),
+                "total": b.total,
+                "approved": b.approved,
+                "pending": b.pending,
+            }
+            for b in by_batch_qs
+        ]
         return Response({"summary": summary, "batch_comparison": by_batch})
 
 
@@ -662,11 +683,11 @@ class CollegeAdminReportsView(APIView):
         date_to = request.query_params.get("date_to")
         search = request.query_params.get("search", "").strip()
 
-        students = StudentProfile.objects.filter(batch__department__college=college).select_related(
-            "user", "batch__department"
+        students = StudentProfile.objects.filter(batch__college=college).select_related(
+            "user", "batch", "department"
         )
         if dept_id:
-            students = students.filter(batch__department_id=dept_id)
+            students = students.filter(department_id=dept_id)
         if batch_id:
             students = students.filter(batch_id=batch_id)
         if search:
@@ -703,7 +724,7 @@ class CollegeAdminReportsView(APIView):
                 filter=Q(project_assignments__status=ProjectAssignment.Status.APPROVED),
                 distinct=True,
             ),
-        ).order_by("batch__department__name", "batch__name", "registration_number")
+        ).order_by("department__name", "batch__name", "registration_number")
 
         rows = [
             {
@@ -712,7 +733,7 @@ class CollegeAdminReportsView(APIView):
                 "full_name": s.user.full_name,
                 "email": s.user.email,
                 "is_active": s.user.is_active,
-                "department_name": s.batch.department.name,
+                "department_name": s.department.name,
                 "batch_name": s.batch.name,
                 "batch_code": s.batch.code,
                 "coding_submitted": s.coding_submitted,

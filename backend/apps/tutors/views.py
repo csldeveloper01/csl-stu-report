@@ -44,7 +44,8 @@ class TutorManagementViewSet(viewsets.ModelViewSet):
         return (
             User.objects.filter(role=User.Role.TUTOR)
             .prefetch_related(
-                "tutor_batch_assignments__batch__department__college",
+                "tutor_batch_assignments__batch__college",
+                "tutor_batch_assignments__batch__departments",
                 Prefetch("invitation_outbox_entries", queryset=InvitationOutbox.objects.order_by("-created_at")),
             )
             .order_by("-created_at")
@@ -259,7 +260,8 @@ class TutorDashboardView(APIView):
         all_assigned_batches = list(
             Batch.objects.filter(id__in=batch_ids)
             .exclude(lifecycle_status=Batch.LifecycleStatus.CANCELLED)
-            .select_related("department__college")
+            .select_related("college")
+            .prefetch_related("departments")
             .annotate(students_count=Count("students", filter=Q(students__user__is_active=True), distinct=True))
             .order_by("-created_at", "name")
         )
@@ -596,8 +598,9 @@ class TutorDashboardView(APIView):
                         "actual_start_date": b.actual_start_date.isoformat() if b.actual_start_date else None,
                         "duration_days": b.duration_days,
                         "end_date": b.end_date.isoformat() if b.end_date else None,
-                        "department_name": b.department.name,
-                        "college_name": b.department.college.name,
+                        "departments": [{"id": str(d.id), "name": d.name, "code": d.code} for d in b.departments.all()],
+                        "department_name": ", ".join(d.name for d in b.departments.all()),
+                        "college_name": b.college.name,
                         "students_count": b.students_count,
                     }
                     for b in all_assigned_batches
@@ -632,8 +635,8 @@ class TutorBatchListView(APIView):
         batch_ids = get_tutor_active_batch_ids(request.user)
         batches = (
             Batch.objects.filter(id__in=batch_ids)
-            .select_related("department__college")
-            .prefetch_related("tutor_assignments__tutor", "working_schedules")
+            .select_related("college")
+            .prefetch_related("departments", "tutor_assignments__tutor", "working_schedules")
             .annotate(students_count=Count("students", filter=Q(students__user__is_active=True), distinct=True))
             .order_by("name")
         )
@@ -659,8 +662,9 @@ class TutorBatchListView(APIView):
                     "planned_start_date": b.planned_start_date.isoformat() if b.planned_start_date else None,
                     "actual_start_date": b.actual_start_date.isoformat() if b.actual_start_date else None,
                     "end_date": b.end_date.isoformat() if b.end_date else None,
-                    "department_name": b.department.name,
-                    "college_name": b.department.college.name,
+                    "departments": [{"id": str(d.id), "name": d.name, "code": d.code} for d in b.departments.all()],
+                    "department_name": ", ".join(d.name for d in b.departments.all()),
+                    "college_name": b.college.name,
                     "students_count": b.students_count,
                     "co_tutors": co_tutors,
                     "problem_requirements": calculate_batch_problem_requirements(b),
@@ -677,7 +681,7 @@ class TutorBatchListView(APIView):
 class TutorStudentListView(generics.ListAPIView):
     permission_classes = [IsTutorRole]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["batch", "user__is_active"]
+    filterset_fields = ["batch", "department", "user__is_active"]
     search_fields = ["user__full_name", "registration_number", "user__email", "mobile_number"]
     ordering_fields = ["registration_number", "user__full_name"]
 
@@ -685,7 +689,7 @@ class TutorStudentListView(generics.ListAPIView):
         batch_ids = get_tutor_active_batch_ids(self.request.user)
         return (
             StudentProfile.objects.filter(batch_id__in=batch_ids)
-            .select_related("user", "batch__department__college")
+            .select_related("user", "batch__college", "department")
             .prefetch_related(
                 Prefetch(
                     "batch__course_assignments",
@@ -718,8 +722,10 @@ class TutorStudentListView(generics.ListAPIView):
                 "batch_id": str(s.batch_id),
                 "batch_name": s.batch.name,
                 "batch_code": s.batch.code,
-                "department_name": s.batch.department.name,
-                "college_name": s.batch.department.college.name,
+                "department_id": str(s.department_id),
+                "department_name": s.department.name,
+                "department_code": s.department.code,
+                "college_name": s.batch.college.name,
                 "assigned_courses": extract_assigned_courses_for_student(s),
                 "verified_coding": s.verified_coding,
                 "pending_coding": s.pending_coding,
@@ -739,7 +745,7 @@ class TutorStudentDetailView(APIView):
     def get(self, request, student_id):
         batch_ids = get_tutor_active_batch_ids(request.user)
         student = get_object_or_404(
-            StudentProfile.objects.select_related("user", "batch__department__college"),
+            StudentProfile.objects.select_related("user", "batch__college", "department"),
             id=student_id,
             batch_id__in=batch_ids,
         )

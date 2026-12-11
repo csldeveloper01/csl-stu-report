@@ -24,6 +24,9 @@ interface TutorStudentRow {
   batch_id: string;
   batch_name: string;
   batch_code: string;
+  department_id?: string;
+  department_name?: string;
+  department_code?: string;
   assigned_courses?: Array<{ assignment_id: string; course_id: string; title: string }>;
   verified_coding: number;
   pending_coding: number;
@@ -34,19 +37,39 @@ interface TutorStudentRow {
 export function TutorStudentsPage() {
   const [search, setSearch] = useState('');
   const [batchFilter, setBatchFilter] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('');
   const [page, setPage] = useState(1);
 
   const batchesQuery = useQuery({
     queryKey: ['tutor-batches'],
-    queryFn: async () => (await api.get<Array<{ id: string; name: string; code: string }>>('/tutor/batches/')).data,
+    queryFn: async () =>
+      (
+        await api.get<
+          Array<{
+            id: string;
+            name: string;
+            code: string;
+            departments?: Array<{ id: string; name: string; code: string }>;
+          }>
+        >('/tutor/batches/')
+      ).data,
   });
 
+  const tutorDeptOptions = Array.from(
+    new Map(
+      (batchesQuery.data || [])
+        .flatMap((b) => b.departments || [])
+        .map((d) => [d.id, { value: d.id, label: `${d.name} (${d.code})` }])
+    ).values()
+  );
+
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['tutor-students', search, batchFilter, page],
+    queryKey: ['tutor-students', search, batchFilter, departmentFilter, page],
     queryFn: async () => {
       const params: Record<string, string | number> = { page };
       if (search) params.search = search;
       if (batchFilter) params.batch = batchFilter;
+      if (departmentFilter) params.department = departmentFilter;
       return (await api.get<PaginatedResponse<TutorStudentRow>>('/tutor/students/', { params })).data;
     },
   });
@@ -74,6 +97,17 @@ export function TutorStudentsPage() {
               placeholder="All Assigned Batches"
               options={(batchesQuery.data || []).map((b) => ({ value: b.id, label: `${b.name} (${b.code})` }))}
             />
+            {tutorDeptOptions.length > 0 && (
+              <Select
+                value={departmentFilter}
+                onChange={(e) => {
+                  setDepartmentFilter(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="All Departments"
+                options={tutorDeptOptions}
+              />
+            )}
           </SearchFilterBar>
         </div>
 
@@ -110,6 +144,7 @@ export function TutorStudentsPage() {
                   render: (r) => (
                     <div className="text-xs">
                       <p className="font-medium text-slate-900">{r.batch_name}</p>
+                      {r.department_name && <p className="text-slate-600">{r.department_name}</p>}
                       {r.assigned_courses && r.assigned_courses.length > 0 && (
                         <p className="text-slate-500">{r.assigned_courses.map((c) => c.title).join(', ')}</p>
                       )}

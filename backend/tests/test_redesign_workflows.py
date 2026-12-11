@@ -14,7 +14,7 @@ from apps.accounts.models import Notification
 from apps.assessments.models import Assessment, AssessmentResult, AssessmentResultHistory
 from apps.attendance.models import AttendanceSession, StudentAttendance
 from apps.coding.models import BatchProblem, CodingSubmission, StudentProblemAssignment
-from apps.organisations.models import Batch
+from apps.organisations.models import Batch, BatchDepartment
 from apps.students.models import StudentProfile
 from tests.base import BasePlatformTestMixin
 
@@ -489,14 +489,17 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
 
         # 5. DRAFT batch is eligible; COMPLETED, CANCELLED, wrong department, and wrong college are rejected
         draft_batch = Batch.objects.create(
-            department=self.dept1, name="Draft Cohort", lifecycle_status=Batch.LifecycleStatus.DRAFT, is_active=False
+            college=self.college1, name="Draft Cohort", lifecycle_status=Batch.LifecycleStatus.DRAFT, is_active=False
         )
+        BatchDepartment.objects.create(batch=draft_batch, department=self.dept1)
         completed_batch = Batch.objects.create(
-            department=self.dept1, name="Done Cohort", lifecycle_status=Batch.LifecycleStatus.COMPLETED, is_active=False
+            college=self.college1, name="Done Cohort", lifecycle_status=Batch.LifecycleStatus.COMPLETED, is_active=False
         )
+        BatchDepartment.objects.create(batch=completed_batch, department=self.dept1)
         cancelled_batch = Batch.objects.create(
-            department=self.dept1, name="Cancelled Cohort", lifecycle_status=Batch.LifecycleStatus.CANCELLED, is_active=False
+            college=self.college1, name="Cancelled Cohort", lifecycle_status=Batch.LifecycleStatus.CANCELLED, is_active=False
         )
+        BatchDepartment.objects.create(batch=cancelled_batch, department=self.dept1)
 
         p3 = self.super_client.post(
             "/api/admin/imports/parse/",
@@ -639,15 +642,19 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
         self.assertEqual(locked_pool.status_code, status.HTTP_409_CONFLICT)
 
         # COMPLETED & CANCELLED batches also reject PATCH
-        comp_b = Batch.objects.create(department=self.dept1, name="Done B", lifecycle_status=Batch.LifecycleStatus.COMPLETED, is_active=False)
-        canc_b = Batch.objects.create(department=self.dept1, name="Canc B", lifecycle_status=Batch.LifecycleStatus.CANCELLED, is_active=False)
+        comp_b = Batch.objects.create(college=self.college1, name="Done B", lifecycle_status=Batch.LifecycleStatus.COMPLETED, is_active=False)
+        BatchDepartment.objects.create(batch=comp_b, department=self.dept1)
+        canc_b = Batch.objects.create(college=self.college1, name="Canc B", lifecycle_status=Batch.LifecycleStatus.CANCELLED, is_active=False)
+        BatchDepartment.objects.create(batch=canc_b, department=self.dept1)
         for b in (comp_b, canc_b):
             r = self.super_client.patch(f"/api/organisations/batches/{b.id}/", {"name": "Nope"}, format="json")
             self.assertEqual(r.status_code, status.HTTP_409_CONFLICT)
 
         # 6. Confirmed dependency-aware deletion & bulk deletion
-        empty1 = Batch.objects.create(department=self.dept1, name="Empty 1", lifecycle_status=Batch.LifecycleStatus.INACTIVE, is_active=False)
-        empty2 = Batch.objects.create(department=self.dept1, name="Empty 2", lifecycle_status=Batch.LifecycleStatus.INACTIVE, is_active=False)
+        empty1 = Batch.objects.create(college=self.college1, name="Empty 1", lifecycle_status=Batch.LifecycleStatus.INACTIVE, is_active=False)
+        BatchDepartment.objects.create(batch=empty1, department=self.dept1)
+        empty2 = Batch.objects.create(college=self.college1, name="Empty 2", lifecycle_status=Batch.LifecycleStatus.INACTIVE, is_active=False)
+        BatchDepartment.objects.create(batch=empty2, department=self.dept1)
 
         # Missing confirmation is rejected
         unconfirmed = self.super_client.delete(f"/api/organisations/batches/{empty1.id}/")
@@ -783,3 +790,112 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
         self.assertFalse(College.objects.filter(id=self.college1.id).exists())
         self.assertFalse(Department.objects.filter(college_id=self.college1.id).exists())
         self.assertTrue(AuditLog.objects.filter(action="COLLEGES_PERMANENTLY_DELETED").exists())
+
+    def test_multi_department_batch_lifecycle_import_tutor_and_isolation(self):
+        from apps.organisations.models import Department
+
+        dept_it = Department.objects.create(college=self.college1, name="Information Science", code="ISE")
+        dept_ece = Department.objects.create(college=self.college1, name="Electronics", code="ECE")
+
+        # 1. Reject cross-college department mix
+        cross_res = self.super_client.post(
+            "/api/organisations/batches/wizard/",
+            {
+                "college_id": str(self.college1.id),
+                "department_ids": [str(self.dept1.id), str(self.dept2.id)],
+                "name": "Invalid Cross College",
+                "duration_days": 30,
+            },
+            format="json",
+        )
+        self.assertEqual(cross_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 2. Create multi-department batch with [dept1, dept_it] and tutor1
+        wiz_res = self.super_client.post(
+            "/api/organisations/batches/wizard/",
+            {
+                "college_id": str(self.college1.id),
+                "department_ids": [str(self.dept1.id), str(dept_it.id)],
+                "name": "Multi-Dept Cohort 2027",
+                "duration_days": 30,
+                "tutor_ids": [str(self.tutor1.id)],
+            },
+            format="json",
+        )
+        self.assertEqual(wiz_res.status_code, status.HTTP_201_CREATED)
+        batch_id = wiz_res.data["batch"]["id"]
+        self.assertEqual(len(wiz_res.data["batch"]["departments"]), 2)
+
+        # Activate batch so manual student creation works
+        batch_obj = Batch.objects.get(id=batch_id)
+        batch_obj.lifecycle_status = Batch.LifecycleStatus.ACTIVE
+        batch_obj.is_active = True
+        batch_obj.save()
+
+        # 3. Create students from dept1 and dept_it in the same batch; reject dept_ece (not linked)
+        s_cse = self.super_client.post(
+            "/api/admin/students/",
+            {"full_name": "Riya Sen", "registration_number": "MD27CSE1", "batch": batch_id, "department": str(self.dept1.id)},
+            format="json",
+        )
+        self.assertEqual(s_cse.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(s_cse.data["department_id"], str(self.dept1.id))
+
+        s_it = self.super_client.post(
+            "/api/admin/students/",
+            {"full_name": "Karan Mehta", "registration_number": "MD27ISE1", "batch": batch_id, "department": str(dept_it.id)},
+            format="json",
+        )
+        self.assertEqual(s_it.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(s_it.data["department_id"], str(dept_it.id))
+
+        s_bad = self.super_client.post(
+            "/api/admin/students/",
+            {"full_name": "Bad Dept", "registration_number": "MD27ECE1", "batch": batch_id, "department": str(dept_ece.id)},
+            format="json",
+        )
+        self.assertEqual(s_bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 4. Add dept_ece, block removing dept_it (has student), allow removing dept_ece (0 students)
+        add_ece = self.super_client.post(
+            f"/api/organisations/batches/{batch_id}/add-department/",
+            {"department_id": str(dept_ece.id)},
+            format="json",
+        )
+        self.assertEqual(add_ece.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(add_ece.data["departments"]), 3)
+
+        rem_it_blocked = self.super_client.post(
+            f"/api/organisations/batches/{batch_id}/remove-department/",
+            {"department_id": str(dept_it.id)},
+            format="json",
+        )
+        self.assertEqual(rem_it_blocked.status_code, status.HTTP_409_CONFLICT)
+
+        rem_ece_ok = self.super_client.post(
+            f"/api/organisations/batches/{batch_id}/remove-department/",
+            {"department_id": str(dept_ece.id)},
+            format="json",
+        )
+        self.assertEqual(rem_ece_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(rem_ece_ok.data["departments"]), 2)
+
+        # 5. Tutor sees batch once, sees students from both departments, and can filter by department
+        tut_batches = self.tutor_client.get("/api/tutor/batches/")
+        self.assertEqual(tut_batches.status_code, status.HTTP_200_OK)
+        matching_batches = [b for b in tut_batches.data if b["id"] == batch_id]
+        self.assertEqual(len(matching_batches), 1)
+        self.assertEqual(len(matching_batches[0]["departments"]), 2)
+
+        tut_students_it = self.tutor_client.get(f"/api/tutor/students/?batch={batch_id}&department={dept_it.id}")
+        self.assertEqual(tut_students_it.status_code, status.HTTP_200_OK)
+        self.assertEqual(tut_students_it.data["count"], 1)
+        self.assertEqual(tut_students_it.data["results"][0]["registration_number"], "MD27ISE1")
+
+        # 6. College Admin sees batch with both departments and remains college-isolated
+        ca_batches = self.cadmin_client.get("/api/college-admin/batches/")
+        self.assertEqual(ca_batches.status_code, status.HTTP_200_OK)
+        ca_match = [b for b in ca_batches.data["results"] if b["id"] == batch_id]
+        self.assertEqual(len(ca_match), 1)
+        self.assertEqual(len(ca_match[0]["departments"]), 2)
+        self.assertFalse(any(b["id"] == str(self.batch2.id) for b in ca_batches.data["results"]))

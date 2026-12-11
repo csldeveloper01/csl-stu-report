@@ -31,7 +31,15 @@ from apps.organisations.deletion_services import (
     preview_global_academic_reset,
     validate_delete_confirmation,
 )
-from apps.organisations.models import Batch, College, CollegeAdminProfile, Department, TutorBatchAssignment
+from apps.organisations.models import (
+    Batch,
+    BatchDepartment,
+    College,
+    CollegeAdminProfile,
+    Department,
+    TutorBatchAssignment,
+    generate_unique_batch_code,
+)
 from apps.organisations.serializers import (
     BatchSerializer,
     CollegeAdminAccountSerializer,
@@ -55,8 +63,8 @@ class CollegeViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return College.objects.annotate(
             departments_count=Count("departments", distinct=True),
-            batches_count=Count("departments__batches", distinct=True),
-            students_count=Count("departments__batches__students", distinct=True),
+            batches_count=Count("batches", distinct=True),
+            students_count=Count("batches__students", distinct=True),
         ).order_by("name")
 
     def perform_create(self, serializer):
@@ -151,7 +159,7 @@ class DepartmentViewSet(viewsets.ModelViewSet):
             Department.objects.select_related("college")
             .annotate(
                 batches_count=Count("batches", distinct=True),
-                students_count=Count("batches__students", distinct=True),
+                students_count=Count("students", distinct=True),
             )
             .order_by("college__name", "name")
         )
@@ -223,19 +231,28 @@ class BatchViewSet(viewsets.ModelViewSet):
     permission_classes = [IsSuperuserRole]
     serializer_class = BatchSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["department", "department__college", "is_active", "lifecycle_status"]
-    search_fields = ["name", "code", "department__name", "department__college__name"]
+    filterset_fields = ["college", "departments", "is_active", "lifecycle_status"]
+    search_fields = ["name", "code", "departments__name", "college__name"]
     ordering_fields = ["created_at", "name", "code"]
 
     def get_queryset(self):
-        return (
-            Batch.objects.select_related("department__college")
+        qs = (
+            Batch.objects.select_related("college")
+            .prefetch_related("departments")
             .annotate(
                 students_count=Count("students", distinct=True),
                 tutors_count=Count("tutor_assignments", filter=Q(tutor_assignments__is_active=True), distinct=True),
             )
+            .distinct()
             .order_by("-created_at", "name")
         )
+        dept_param = self.request.query_params.get("department")
+        if dept_param:
+            qs = qs.filter(departments__id=dept_param)
+        college_param = self.request.query_params.get("department__college")
+        if college_param:
+            qs = qs.filter(college_id=college_param)
+        return qs
 
     def perform_create(self, serializer):
         batch = serializer.save()
@@ -243,9 +260,13 @@ class BatchViewSet(viewsets.ModelViewSet):
             action="BATCH_CREATED",
             target_type="Batch",
             target_id=batch.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
-            after_data={"name": batch.name, "code": batch.code, "department_id": str(batch.department_id)},
+            after_data={
+                "name": batch.name,
+                "code": batch.code,
+                "department_ids": [str(d.id) for d in batch.departments.all()],
+            },
             request=self.request,
         )
 
@@ -280,7 +301,7 @@ class BatchViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         before = {
             "name": serializer.instance.name,
-            "department_id": str(serializer.instance.department_id),
+            "department_ids": [str(d.id) for d in serializer.instance.departments.all()],
             "timezone": serializer.instance.timezone,
             "duration_days": serializer.instance.duration_days,
             "planned_start_date": serializer.instance.planned_start_date.isoformat()
@@ -293,12 +314,12 @@ class BatchViewSet(viewsets.ModelViewSet):
             action="BATCH_UPDATED",
             target_type="Batch",
             target_id=batch.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             before_data=before,
             after_data={
                 "name": batch.name,
-                "department_id": str(batch.department_id),
+                "department_ids": [str(d.id) for d in batch.departments.all()],
                 "timezone": batch.timezone,
                 "duration_days": batch.duration_days,
                 "planned_start_date": batch.planned_start_date.isoformat() if batch.planned_start_date else None,
@@ -373,7 +394,7 @@ class BatchViewSet(viewsets.ModelViewSet):
                 if has_dep:
                     return False, batch_name, f"Cannot delete '{batch_name}': {reason} Cancel instead."
 
-            college_id = batch.department.college_id
+            college_id = batch.college_id
             code = batch.code
             TutorBatchAssignment.objects.filter(batch=batch).delete()
             BatchWorkingSchedule.objects.filter(batch=batch).delete()
@@ -419,7 +440,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             action="BATCH_STATUS_TOGGLED",
             target_type="Batch",
             target_id=batch.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             before_data=before,
             after_data={"is_active": batch.is_active},
@@ -471,7 +492,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             action="TUTORS_ASSIGNED_TO_BATCH",
             target_type="Batch",
             target_id=batch.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             after_data={"tutor_ids": assigned},
             request=request,
@@ -490,7 +511,14 @@ class BatchViewSet(viewsets.ModelViewSet):
         from apps.coding.pool_services import calculate_batch_problem_requirements
 
         college_id = request.data.get("college_id")
-        department_id = request.data.get("department_id") or request.data.get("department")
+        raw_dept_ids = request.data.get("department_ids")
+        if not raw_dept_ids:
+            single_dept = request.data.get("department_id") or request.data.get("department")
+            raw_dept_ids = [single_dept] if single_dept else []
+        if not isinstance(raw_dept_ids, list):
+            raw_dept_ids = [raw_dept_ids]
+        dept_ids = list(dict.fromkeys(str(d) for d in raw_dept_ids if d))
+
         name = (request.data.get("name") or "").strip()
         tz_name = (request.data.get("timezone") or settings.DEFAULT_ORG_TIMEZONE).strip()
         planned_start_raw = request.data.get("planned_start_date")
@@ -498,15 +526,26 @@ class BatchViewSet(viewsets.ModelViewSet):
         end_date_raw = request.data.get("end_date")
         tutor_ids = request.data.get("tutor_ids") or []
 
-        if not department_id or not name:
+        if not dept_ids or not name:
             return Response(
-                {"error": {"code": "invalid_payload", "message": "Department and batch name are required.", "details": None}},
+                {"error": {"code": "invalid_payload", "message": "At least one department and batch name are required.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        department = get_object_or_404(Department.objects.select_related("college"), id=department_id, is_active=True)
-        if college_id and str(department.college_id) != str(college_id):
+        departments = list(Department.objects.select_related("college").filter(id__in=dept_ids, is_active=True))
+        if len(departments) != len(dept_ids):
             return Response(
-                {"error": {"code": "college_mismatch", "message": "Selected department does not belong to selected college.", "details": None}},
+                {"error": {"code": "invalid_department", "message": "One or more selected departments are invalid or inactive.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        target_college = departments[0].college
+        if college_id and str(target_college.id) != str(college_id):
+            return Response(
+                {"error": {"code": "college_mismatch", "message": "Selected departments do not belong to the selected college.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if any(d.college_id != target_college.id for d in departments):
+            return Response(
+                {"error": {"code": "college_mismatch", "message": "All selected departments must belong to the same college.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -565,7 +604,8 @@ class BatchViewSet(viewsets.ModelViewSet):
                 )
 
         batch = Batch.objects.create(
-            department=department,
+            college=target_college,
+            code=generate_unique_batch_code(target_college, departments[0] if len(departments) == 1 else None),
             name=name,
             timezone=tz_name,
             lifecycle_status=Batch.LifecycleStatus.INACTIVE,
@@ -574,6 +614,8 @@ class BatchViewSet(viewsets.ModelViewSet):
             duration_days=duration_days,
             end_date=end_date,
         )
+        for dept in departments:
+            BatchDepartment.objects.get_or_create(batch=batch, department=dept)
 
         now = timezone.now()
         for tutor in tutors:
@@ -591,11 +633,12 @@ class BatchViewSet(viewsets.ModelViewSet):
             action="BATCH_CREATED_WIZARD",
             target_type="Batch",
             target_id=batch.id,
-            college_id=department.college_id,
+            college_id=target_college.id,
             batch_id=batch.id,
             after_data={
                 "name": batch.name,
                 "code": batch.code,
+                "department_ids": [str(d.id) for d in departments],
                 "lifecycle_status": batch.lifecycle_status,
                 "duration_days": duration_days,
                 "planned_start_date": planned_start.isoformat() if planned_start else None,
@@ -649,7 +692,7 @@ class BatchViewSet(viewsets.ModelViewSet):
         from datetime import date as dt_date, timedelta
         from apps.coding.pool_services import calculate_batch_problem_requirements, generate_student_assignments_for_batch
 
-        batch = Batch.objects.select_for_update().select_related("department").get(id=pk)
+        batch = Batch.objects.select_for_update().select_related("college").get(id=pk)
         if batch.lifecycle_status not in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE):
             return Response(
                 {"error": {"code": "invalid_transition", "message": f"Batch cannot be activated from status {batch.lifecycle_status}.", "details": None}},
@@ -706,7 +749,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             action="BATCH_ACTIVATED",
             target_type="Batch",
             target_id=batch.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             after_data={
                 "actual_start_date": actual_start.isoformat(),
@@ -725,7 +768,7 @@ class BatchViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="cancel")
     @transaction.atomic
     def cancel(self, request, pk=None):
-        batch = Batch.objects.select_for_update().select_related("department").get(id=pk)
+        batch = Batch.objects.select_for_update().select_related("college").get(id=pk)
         if batch.lifecycle_status not in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE):
             return Response(
                 {"error": {"code": "invalid_transition", "message": "Only unactivated batches can be cancelled.", "details": None}},
@@ -739,7 +782,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             action="BATCH_CANCELLED",
             target_type="Batch",
             target_id=batch.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             request=request,
         )
@@ -771,7 +814,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             action="TUTOR_REMOVED_FROM_BATCH",
             target_type="Batch",
             target_id=batch.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             before_data={"tutor_id": str(tutor_id), "is_active": True},
             after_data={"tutor_id": str(tutor_id), "is_active": False},
@@ -779,6 +822,132 @@ class BatchViewSet(viewsets.ModelViewSet):
         )
         assignments = TutorBatchAssignment.objects.filter(batch=batch, is_active=True).select_related("tutor")
         return Response(TutorSummarySerializer(assignments, many=True).data)
+
+    @action(detail=True, methods=["get"], url_path="details")
+    def details(self, request, pk=None):
+        from apps.students.models import StudentProfile
+
+        batch = self.get_queryset().get(id=self.get_object().id)
+        students = list(
+            StudentProfile.objects.filter(batch=batch)
+            .select_related("user", "department")
+            .order_by("department__name", "registration_number")
+        )
+        dept_counts: dict[str, int] = {}
+        for s in students:
+            did = str(s.department_id)
+            dept_counts[did] = dept_counts.get(did, 0) + 1
+
+        departments_summary = [
+            {
+                "id": str(d.id),
+                "name": d.name,
+                "code": d.code,
+                "students_count": dept_counts.get(str(d.id), 0),
+            }
+            for d in batch.departments.all()
+        ]
+        assignments = TutorBatchAssignment.objects.filter(batch=batch, is_active=True).select_related("tutor")
+        return Response(
+            {
+                "batch": BatchSerializer(batch).data,
+                "departments": departments_summary,
+                "tutors": TutorSummarySerializer(assignments, many=True).data,
+                "students": [
+                    {
+                        "id": str(s.id),
+                        "full_name": s.user.full_name,
+                        "registration_number": s.registration_number,
+                        "department_id": str(s.department_id),
+                        "department_name": s.department.name,
+                        "department_code": s.department.code,
+                        "is_active": s.user.is_active,
+                    }
+                    for s in students
+                ],
+            }
+        )
+
+    @action(detail=True, methods=["post"], url_path="add-department")
+    @transaction.atomic
+    def add_department(self, request, pk=None):
+        batch = Batch.objects.select_for_update().select_related("college").get(id=pk)
+        dept_id = request.data.get("department_id")
+        if not dept_id:
+            return Response(
+                {"error": {"code": "invalid_payload", "message": "department_id is required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        dept = get_object_or_404(Department, id=dept_id, is_active=True)
+        if dept.college_id != batch.college_id:
+            return Response(
+                {"error": {"code": "college_mismatch", "message": "Department must belong to the same college as the batch.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        _, created = BatchDepartment.objects.get_or_create(batch=batch, department=dept)
+        if not created:
+            return Response(
+                {"error": {"code": "duplicate_department", "message": "Department is already associated with this batch.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        log_audit(
+            action="BATCH_DEPARTMENT_ADDED",
+            target_type="Batch",
+            target_id=batch.id,
+            college_id=batch.college_id,
+            batch_id=batch.id,
+            after_data={"department_id": str(dept.id), "department_name": dept.name},
+            request=request,
+        )
+        return Response(BatchSerializer(self.get_queryset().get(id=batch.id)).data)
+
+    @action(detail=True, methods=["post"], url_path="remove-department")
+    @transaction.atomic
+    def remove_department(self, request, pk=None):
+        from apps.students.models import StudentProfile
+
+        batch = Batch.objects.select_for_update().select_related("college").get(id=pk)
+        dept_id = request.data.get("department_id")
+        if not dept_id:
+            return Response(
+                {"error": {"code": "invalid_payload", "message": "department_id is required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        link = BatchDepartment.objects.filter(batch=batch, department_id=dept_id).select_related("department").first()
+        if not link:
+            return Response(
+                {"error": {"code": "not_found", "message": "Department is not associated with this batch.", "details": None}},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if BatchDepartment.objects.filter(batch=batch).count() <= 1:
+            return Response(
+                {"error": {"code": "last_department", "message": "A batch must retain at least one department.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        affected_count = StudentProfile.objects.filter(batch=batch, department_id=dept_id).count()
+        if affected_count > 0:
+            return Response(
+                {
+                    "error": {
+                        "code": "department_has_students",
+                        "message": f"Cannot remove '{link.department.name}': {affected_count} student(s) from this department are currently assigned to the batch. Reassign or remove them first.",
+                        "details": {"affected_students_count": affected_count},
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        dept_name = link.department.name
+        link.delete()
+        log_audit(
+            action="BATCH_DEPARTMENT_REMOVED",
+            target_type="Batch",
+            target_id=batch.id,
+            college_id=batch.college_id,
+            batch_id=batch.id,
+            before_data={"department_id": str(dept_id), "department_name": dept_name},
+            request=request,
+        )
+        return Response(BatchSerializer(self.get_queryset().get(id=batch.id)).data)
 
 
 class CollegeAdminManagementViewSet(viewsets.ModelViewSet):

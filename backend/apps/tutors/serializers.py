@@ -12,12 +12,15 @@ class TutorBatchSummarySerializer(serializers.ModelSerializer):
     batch_id = serializers.UUIDField(source="batch.id", read_only=True)
     batch_name = serializers.CharField(source="batch.name", read_only=True)
     batch_code = serializers.CharField(source="batch.code", read_only=True)
-    department_name = serializers.CharField(source="batch.department.name", read_only=True)
-    college_name = serializers.CharField(source="batch.department.college.name", read_only=True)
+    department_name = serializers.SerializerMethodField()
+    college_name = serializers.CharField(source="batch.college.name", read_only=True)
 
     class Meta:
         model = TutorBatchAssignment
         fields = ["batch_id", "batch_name", "batch_code", "department_name", "college_name", "assigned_at"]
+
+    def get_department_name(self, obj: TutorBatchAssignment) -> str:
+        return ", ".join(d.name for d in obj.batch.departments.all())
 
 
 class TutorAdminSerializer(serializers.ModelSerializer):

@@ -4,7 +4,7 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from apps.accounts.models import PasswordSetupToken, User
-from apps.organisations.models import Batch, College, CollegeAdminProfile, Department, TutorBatchAssignment
+from apps.organisations.models import Batch, BatchDepartment, College, CollegeAdminProfile, Department, TutorBatchAssignment
 from apps.students.models import StudentProfile
 
 
@@ -14,8 +14,10 @@ class BasePlatformTestMixin:
         self.college2 = College.objects.create(name="Beta Science College", code="BETA")
         self.dept1 = Department.objects.create(college=self.college1, name="Computer Science", code="CSE")
         self.dept2 = Department.objects.create(college=self.college2, name="Information Tech", code="IT")
-        self.batch1 = Batch.objects.create(department=self.dept1, name="CSE 2026 A")
-        self.batch2 = Batch.objects.create(department=self.dept2, name="IT 2026 A")
+        self.batch1 = Batch.objects.create(college=self.college1, name="CSE 2026 A")
+        BatchDepartment.objects.create(batch=self.batch1, department=self.dept1)
+        self.batch2 = Batch.objects.create(college=self.college2, name="IT 2026 A")
+        BatchDepartment.objects.create(batch=self.batch2, department=self.dept2)
 
         self.superuser = User.objects.create_superuser(
             email="super@csl.local", full_name="Root Admin", password="StrongPassword!123"
@@ -42,14 +44,14 @@ class BasePlatformTestMixin:
             email="student1@csl.local", full_name="Student One", role=User.Role.STUDENT, password="StrongPassword!123"
         )
         self.student1 = StudentProfile.objects.create(
-            user=self.student1_user, batch=self.batch1, registration_number="ALPHA26001"
+            user=self.student1_user, batch=self.batch1, department=self.dept1, registration_number="ALPHA26001"
         )
 
         self.student2_user = User.objects.create_user(
             email="student2@csl.local", full_name="Student Two", role=User.Role.STUDENT, password="StrongPassword!123"
         )
         self.student2 = StudentProfile.objects.create(
-            user=self.student2_user, batch=self.batch2, registration_number="BETA26001"
+            user=self.student2_user, batch=self.batch2, department=self.dept2, registration_number="BETA26001"
         )
 
     def auth_client(self, identifier: str, password: str = "StrongPassword!123") -> APIClient:

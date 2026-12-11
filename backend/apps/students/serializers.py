@@ -4,7 +4,7 @@ from rest_framework import serializers
 from apps.accounts.models import User
 from apps.accounts.utils import extract_latest_invitation_meta
 from apps.imports.services import extract_mobile_digits
-from apps.organisations.models import Batch
+from apps.organisations.models import Batch, BatchDepartment, Department
 from apps.students.credentials import (
     generate_student_initial_password,
     normalize_registration_number,
@@ -25,10 +25,11 @@ class StudentAdminSerializer(serializers.ModelSerializer):
     mobile_number = serializers.CharField(required=False, allow_blank=True, default="", max_length=24)
     batch_name = serializers.CharField(source="batch.name", read_only=True)
     batch_code = serializers.CharField(source="batch.code", read_only=True)
-    department_id = serializers.UUIDField(source="batch.department_id", read_only=True)
-    department_name = serializers.CharField(source="batch.department.name", read_only=True)
-    college_id = serializers.UUIDField(source="batch.department.college_id", read_only=True)
-    college_name = serializers.CharField(source="batch.department.college.name", read_only=True)
+    department = serializers.PrimaryKeyRelatedField(queryset=Department.objects.all(), required=False)
+    department_id = serializers.UUIDField(source="department.id", read_only=True)
+    department_name = serializers.CharField(source="department.name", read_only=True)
+    college_id = serializers.UUIDField(source="batch.college_id", read_only=True)
+    college_name = serializers.CharField(source="batch.college.name", read_only=True)
     assigned_courses = serializers.SerializerMethodField()
     invitation_email_sent = serializers.SerializerMethodField()
     invitation_delivery_status = serializers.SerializerMethodField()
@@ -50,6 +51,7 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "batch",
             "batch_name",
             "batch_code",
+            "department",
             "department_id",
             "department_name",
             "college_id",
@@ -139,8 +141,25 @@ class StudentAdminSerializer(serializers.ModelSerializer):
         user_data = attrs.get("user", {})
         if not self.instance:
             batch = attrs.get("batch")
-            if batch and (not batch.is_active or not batch.department.is_active or not batch.department.college.is_active):
-                raise serializers.ValidationError({"batch": "Selected batch or its organisation is inactive."})
+            if batch and (not batch.is_active or not batch.college.is_active):
+                raise serializers.ValidationError({"batch": "Selected batch or its college is inactive."})
+            if batch:
+                dept = attrs.get("department")
+                if dept is None:
+                    batch_depts = list(batch.departments.all())
+                    if len(batch_depts) == 1:
+                        dept = batch_depts[0]
+                        attrs["department"] = dept
+                    else:
+                        raise serializers.ValidationError(
+                            {"department": "Department is required when assigning a student to a multi-department batch."}
+                        )
+                if not dept.is_active:
+                    raise serializers.ValidationError({"department": "Selected department is inactive."})
+                if not BatchDepartment.objects.filter(batch=batch, department=dept).exists():
+                    raise serializers.ValidationError(
+                        {"department": "Selected department is not associated with the selected batch."}
+                    )
             full_name = user_data.get("full_name", "")
             reg_no = attrs.get("registration_number", "")
             try:
@@ -169,6 +188,7 @@ class StudentAdminSerializer(serializers.ModelSerializer):
         profile = StudentProfile.objects.create(
             user=user,
             batch=batch,
+            department=validated_data["department"],
             registration_number=reg_no,
             mobile_number=validated_data.get("mobile_number", ""),
         )
@@ -216,7 +236,7 @@ class ControlledBatchCorrectionSerializer(serializers.Serializer):
 
     def validate_batch_id(self, value):
         try:
-            batch = Batch.objects.select_related("department__college").get(id=value, is_active=True)
+            batch = Batch.objects.select_related("college").get(id=value, is_active=True)
         except Batch.DoesNotExist:
             raise serializers.ValidationError("Target batch does not exist or is inactive.")
         return batch

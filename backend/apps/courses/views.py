@@ -301,7 +301,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
                 {"error": {"code": "forbidden_batch", "message": "You can only assign courses to batches assigned to you.", "details": None}},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        batch = get_object_or_404(Batch.objects.select_related("department"), id=batch_id, is_active=True)
+        batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id, is_active=True)
         if not course.topics.exists():
             return Response(
                 {"error": {"code": "empty_course", "message": "Add at least one topic before assigning the course to a batch.", "details": None}},
@@ -324,7 +324,7 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
             action="COURSE_ASSIGNED_TO_BATCH",
             target_type="BatchCourseAssignment",
             target_id=assignment.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             after_data={"course_id": str(course.id), "course_title": course.title, "batch_code": batch.code},
             request=request,
@@ -419,7 +419,7 @@ class TutorTopicApprovalReviewView(APIView):
         batch_ids = get_tutor_active_batch_ids(request.user)
         progress = get_object_or_404(
             StudentTopicProgress.objects.select_for_update().select_related(
-                "assignment__batch__department", "topic"
+                "assignment__batch__college", "topic"
             ),
             id=pk,
             assignment__batch_id__in=batch_ids,
@@ -463,7 +463,7 @@ class TutorTopicApprovalReviewView(APIView):
             action=f"COURSE_TOPIC_{decision}",
             target_type="StudentTopicProgress",
             target_id=progress.id,
-            college_id=progress.assignment.batch.department.college_id,
+            college_id=progress.assignment.batch.college_id,
             batch_id=progress.assignment.batch_id,
             before_data={"status": StudentTopicProgress.Status.PENDING_APPROVAL},
             after_data={"status": decision, "topic_id": str(progress.topic_id), "feedback": feedback},
@@ -719,7 +719,7 @@ class StudentCourseCompletionRequestView(APIView):
     def post(self, request, assignment_id):
         student = request.user.student_profile
         assignment = get_object_or_404(
-            BatchCourseAssignment.objects.select_related("batch__department", "course").prefetch_related("course__topics"),
+            BatchCourseAssignment.objects.select_related("batch__college", "course").prefetch_related("course__topics"),
             id=assignment_id,
             batch=student.batch,
             is_active=True,
@@ -784,7 +784,7 @@ class StudentCourseCompletionRequestView(APIView):
             action="COURSE_COMPLETION_REQUESTED",
             target_type="StudentCourseCompletion",
             target_id=completion.id,
-            college_id=student.batch.department.college_id,
+            college_id=student.batch.college_id,
             batch_id=student.batch_id,
             after_data={"course_id": str(assignment.course_id), "event": event_type, "status": completion.status},
             request=request,
@@ -838,7 +838,7 @@ class TutorCourseCompletionDetailView(APIView):
         completion = get_object_or_404(
             StudentCourseCompletion.objects.select_related(
                 "student__user",
-                "assignment__batch__department__college",
+                "assignment__batch__college",
                 "assignment__course",
                 "reviewed_by",
                 "approved_by",
@@ -962,7 +962,7 @@ class TutorCourseCompletionReviewView(APIView):
         batch_ids = get_tutor_active_batch_ids(request.user)
         completion = get_object_or_404(
             StudentCourseCompletion.objects.select_for_update().select_related(
-                "assignment__batch__department", "assignment__course", "student"
+                "assignment__batch__college", "assignment__course", "student"
             ),
             id=pk,
             assignment__batch_id__in=batch_ids,
@@ -1042,7 +1042,7 @@ class TutorCourseCompletionReviewView(APIView):
             ),
             target_type="StudentCourseCompletion",
             target_id=completion.id,
-            college_id=completion.assignment.batch.department.college_id,
+            college_id=completion.assignment.batch.college_id,
             batch_id=completion.assignment.batch_id,
             before_data={"status": StudentCourseCompletion.Status.PENDING_TUTOR_APPROVAL},
             after_data={"status": decision, "course_id": str(completion.assignment.course_id), "feedback": feedback},
@@ -1058,7 +1058,7 @@ class StudentTopicCompleteRequestView(APIView):
     def post(self, request, assignment_id, topic_id):
         student = request.user.student_profile
         assignment = get_object_or_404(
-            BatchCourseAssignment.objects.select_related("batch__department", "course"),
+            BatchCourseAssignment.objects.select_related("batch__college", "course"),
             id=assignment_id,
             batch=student.batch,
             is_active=True,
@@ -1110,7 +1110,7 @@ class StudentTopicCompleteRequestView(APIView):
             action="COURSE_TOPIC_COMPLETION_REQUESTED",
             target_type="StudentTopicProgress",
             target_id=progress.id,
-            college_id=student.batch.department.college_id,
+            college_id=student.batch.college_id,
             batch_id=student.batch_id,
             after_data={"course_id": str(assignment.course_id), "topic_id": str(topic.id), "event": event_type},
             request=request,
@@ -1129,7 +1129,7 @@ class TutorBatchCourseCompletionListView(APIView):
         batch_ids = get_tutor_active_batch_ids(request.user)
         assignments = list(
             BatchCourseAssignment.objects.filter(batch_id__in=batch_ids, is_active=True)
-            .select_related("batch__department__college", "course")
+            .select_related("batch__college", "course")
             .prefetch_related("course__topics")
             .order_by("batch__name", "course__title")
         )
@@ -1155,8 +1155,8 @@ class TutorBatchCourseCompletionListView(APIView):
                     "batch_id": str(assignment.batch_id),
                     "batch_name": assignment.batch.name,
                     "batch_code": assignment.batch.code,
-                    "department_name": assignment.batch.department.name,
-                    "college_name": assignment.batch.department.college.name,
+                    "department_name": ", ".join(d.name for d in assignment.batch.departments.all()),
+                    "college_name": assignment.batch.college.name,
                     "course_id": str(assignment.course_id),
                     "course_title": assignment.course.title,
                     "course_description": assignment.course.description,
@@ -1181,7 +1181,7 @@ class TutorBatchCourseCompletionDetailView(APIView):
     def get(self, request, assignment_id):
         batch_ids = get_tutor_active_batch_ids(request.user)
         assignment = get_object_or_404(
-            BatchCourseAssignment.objects.select_related("batch__department__college", "course").prefetch_related(
+            BatchCourseAssignment.objects.select_related("batch__college", "course").prefetch_related(
                 "course__topics__subtopics"
             ),
             id=assignment_id,
@@ -1265,8 +1265,8 @@ class TutorBatchCourseCompletionDetailView(APIView):
                 "batch_id": str(assignment.batch_id),
                 "batch_name": assignment.batch.name,
                 "batch_code": assignment.batch.code,
-                "department_name": assignment.batch.department.name,
-                "college_name": assignment.batch.department.college.name,
+                "department_name": ", ".join(d.name for d in assignment.batch.departments.all()),
+                "college_name": assignment.batch.college.name,
                 "course_id": str(assignment.course_id),
                 "course_title": assignment.course.title,
                 "course_description": assignment.course.description,
@@ -1292,7 +1292,7 @@ class TutorBatchTopicApproveView(APIView):
     def post(self, request, assignment_id, topic_id):
         batch_ids = get_tutor_active_batch_ids(request.user)
         assignment = get_object_or_404(
-            BatchCourseAssignment.objects.select_for_update().select_related("batch__department", "course"),
+            BatchCourseAssignment.objects.select_for_update().select_related("batch__college", "course"),
             id=assignment_id,
             batch_id__in=batch_ids,
             is_active=True,
@@ -1395,7 +1395,7 @@ class TutorBatchTopicApproveView(APIView):
             action="BATCH_TOPIC_COMPLETION_APPROVED",
             target_type="BatchTopicCompletion",
             target_id=btc.id,
-            college_id=assignment.batch.department.college_id,
+            college_id=assignment.batch.college_id,
             batch_id=assignment.batch_id,
             before_data={"status": BatchTopicCompletion.Status.ELIGIBLE_FOR_APPROVAL},
             after_data={

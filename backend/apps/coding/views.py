@@ -195,7 +195,7 @@ class StudentCodingSubmitView(APIView):
                 action="CODING_SUBMISSION_RESUBMITTED",
                 target_type="CodingSubmission",
                 target_id=existing.id,
-                college_id=batch.department.college_id,
+                college_id=batch.college_id,
                 batch_id=batch.id,
                 after_data={"date": target_date.isoformat(), "platform": platform, "slot_number": slot_number},
                 request=request,
@@ -251,7 +251,7 @@ class StudentCodingSubmitView(APIView):
                 action="CODING_SUBMISSION_CREATED",
                 target_type="CodingSubmission",
                 target_id=submission.id,
-                college_id=batch.department.college_id,
+                college_id=batch.college_id,
                 batch_id=batch.id,
                 after_data={"date": target_date.isoformat(), "platform": platform, "slot_number": slot_number},
                 request=request,
@@ -424,7 +424,7 @@ class TutorCodingReviewView(APIView):
     def post(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
         submission = get_object_or_404(
-            CodingSubmission.objects.select_for_update().select_related("batch__department"),
+            CodingSubmission.objects.select_for_update().select_related("batch__college"),
             id=pk,
             batch_id__in=batch_ids,
         )
@@ -480,7 +480,7 @@ class TutorCodingReviewView(APIView):
             action=f"CODING_SUBMISSION_{decision}",
             target_type="CodingSubmission",
             target_id=submission.id,
-            college_id=submission.batch.department.college_id,
+            college_id=submission.batch.college_id,
             batch_id=submission.batch_id,
             before_data={"status": CodingSubmission.Status.PENDING_REVIEW},
             after_data={"status": decision, "feedback": feedback},
@@ -547,7 +547,7 @@ class TutorBatchScheduleView(APIView):
             action="BATCH_SCHEDULE_CONFIGURED",
             target_type="BatchWorkingSchedule",
             target_id=sched.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             after_data={
                 "effective_from": effective_from.isoformat(),
@@ -602,7 +602,7 @@ class TutorBatchHolidayOverrideView(APIView):
             action="BATCH_HOLIDAY_OVERRIDE_SET",
             target_type="BatchHolidayOverride",
             target_id=ov.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             after_data={"date": target_date.isoformat(), "is_working": ov.is_working, "reason": ov.reason},
             request=request,
@@ -612,7 +612,7 @@ class TutorBatchHolidayOverrideView(APIView):
 
 def _authorize_batch_problem_pool_access(request, batch_id, *, require_mutable: bool = False):
     """Shared access helper: Superusers can access any batch; Tutors only assigned batches."""
-    batch = get_object_or_404(Batch.objects.select_related("department__college"), id=batch_id)
+    batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id)
     if request.user.role == User.Role.TUTOR:
         batch_ids = set(str(b) for b in get_tutor_active_batch_ids(request.user))
         if str(batch_id) not in batch_ids:
@@ -839,7 +839,7 @@ class TutorBatchProblemConfirmView(APIView):
             action="PROBLEM_POOL_IMPORTED",
             target_type="ProblemPoolImportJob",
             target_id=job.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             after_data={"created_count": job.created_count, "is_ready": reqs["is_ready"]},
             request=request,

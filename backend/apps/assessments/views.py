@@ -31,7 +31,7 @@ def _serialize_assessment(a: Assessment) -> dict:
         "batch": str(a.batch_id),
         "batch_name": a.batch.name,
         "batch_code": a.batch.code,
-        "college_name": a.batch.department.college.name,
+        "college_name": a.batch.college.name,
         "title": a.title,
         "assessment_date": a.assessment_date.isoformat(),
         "maximum_marks": float(a.maximum_marks),
@@ -68,7 +68,7 @@ class TutorAssessmentListCreateView(APIView):
         batch_ids = get_tutor_active_batch_ids(request.user)
         qs = (
             Assessment.objects.filter(batch_id__in=batch_ids)
-            .select_related("batch__department__college", "created_by")
+            .select_related("batch__college", "created_by")
             .annotate(results_count=Count("results", distinct=True))
             .order_by("-assessment_date", "-created_at")
         )
@@ -86,7 +86,7 @@ class TutorAssessmentListCreateView(APIView):
                 {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        batch = get_object_or_404(Batch.objects.select_related("department__college"), id=batch_id)
+        batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id)
         title = (request.data.get("title") or "").strip()
         if not title:
             return Response({"error": {"code": "invalid_title", "message": "Assessment title is required.", "details": None}}, status=400)
@@ -113,7 +113,7 @@ class TutorAssessmentListCreateView(APIView):
             action="ASSESSMENT_CREATED",
             target_type="Assessment",
             target_id=assess.id,
-            college_id=batch.department.college_id,
+            college_id=batch.college_id,
             batch_id=batch.id,
             after_data={"title": title, "assessment_date": assess_date.isoformat(), "maximum_marks": str(max_marks)},
             request=request,
@@ -127,7 +127,7 @@ class TutorAssessmentDetailView(APIView):
     def get(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
         assess = get_object_or_404(
-            Assessment.objects.select_related("batch__department__college", "created_by"),
+            Assessment.objects.select_related("batch__college", "created_by"),
             id=pk,
             batch_id__in=batch_ids,
         )
@@ -220,7 +220,7 @@ class TutorAssessmentImportConfirmView(APIView):
     @transaction.atomic
     def post(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
-        assess = get_object_or_404(Assessment.objects.select_related("batch__department"), id=pk, batch_id__in=batch_ids)
+        assess = get_object_or_404(Assessment.objects.select_related("batch__college"), id=pk, batch_id__in=batch_ids)
         rows = request.data.get("rows") or []
         valid_rows = [r for r in rows if r.get("status") == "VALID" and r.get("student_id")]
         if not valid_rows:
@@ -253,7 +253,7 @@ class TutorAssessmentResultUpsertView(APIView):
 
     def post(self, request, pk):
         batch_ids = get_tutor_active_batch_ids(request.user)
-        assess = get_object_or_404(Assessment.objects.select_related("batch__department"), id=pk, batch_id__in=batch_ids)
+        assess = get_object_or_404(Assessment.objects.select_related("batch__college"), id=pk, batch_id__in=batch_ids)
         student_id = request.data.get("student_id")
         student = get_object_or_404(StudentProfile.objects.select_related("user"), id=student_id, batch=assess.batch)
         try:
@@ -287,8 +287,8 @@ class CollegeAdminAssessmentListView(APIView):
     def get(self, request):
         college = request.user.college_admin_profile.college
         qs = (
-            Assessment.objects.filter(batch__department__college=college)
-            .select_related("batch__department__college", "created_by")
+            Assessment.objects.filter(batch__college=college)
+            .select_related("batch__college", "created_by")
             .annotate(results_count=Count("results", distinct=True))
             .order_by("-assessment_date", "-created_at")
         )
@@ -301,9 +301,9 @@ class CollegeAdminAssessmentDetailView(APIView):
     def get(self, request, pk):
         college = request.user.college_admin_profile.college
         assess = get_object_or_404(
-            Assessment.objects.select_related("batch__department__college", "created_by"),
+            Assessment.objects.select_related("batch__college", "created_by"),
             id=pk,
-            batch__department__college=college,
+            batch__college=college,
         )
         results = AssessmentResult.objects.filter(assessment=assess).select_related("student__user", "assessment", "recorded_by")
         return Response(
@@ -319,7 +319,7 @@ class SuperuserAssessmentListView(APIView):
 
     def get(self, request):
         qs = (
-            Assessment.objects.select_related("batch__department__college", "created_by")
+            Assessment.objects.select_related("batch__college", "created_by")
             .annotate(results_count=Count("results", distinct=True))
             .order_by("-assessment_date", "-created_at")[:100]
         )

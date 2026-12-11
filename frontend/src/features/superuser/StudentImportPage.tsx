@@ -73,15 +73,37 @@ interface ImportRow {
   full_name: string;
   registration_number: string;
   email: string;
+  department_name?: string;
   status: string;
   error_message: string;
 }
+
+interface DepartmentResolutionItem {
+  csv_name: string;
+  normalized_key: string;
+  status: 'EXISTING' | 'NEW';
+  student_count: number;
+  matched_department_id: string | null;
+  matched_department_name: string | null;
+  matched_department_code: string | null;
+}
+
+interface DepartmentResolutionState {
+  has_departments: boolean;
+  unresolved_count: number;
+  departments: DepartmentResolutionItem[];
+}
+
+type DepartmentDecision =
+  | { action: 'CREATE' }
+  | { action: 'MAP_EXISTING'; department_id: string };
 
 const REQUIRED_COLUMNS_DOC = [
   { column: 'full_name', required: true, description: "Student's full name (min 3 letters)", example: 'Arun Kumar' },
   { column: 'registration_number', required: true, description: 'Unique registration number (min 4 chars)', example: '26CS1048' },
   { column: 'email', required: false, description: 'Optional student email address', example: 'arun@example.com' },
   { column: 'mobile_number', required: false, description: 'Optional mobile number (8–15 digits)', example: '9876500001' },
+  { column: 'department', required: false, description: 'Optional department name (matched or created on confirm)', example: 'Computer Science' },
 ];
 
 export function StudentImportPage() {
@@ -106,11 +128,13 @@ export function StudentImportPage() {
     registration_number: string;
     email: string;
     mobile_number: string;
+    department: string;
   }>({
     full_name: '',
     registration_number: '',
     email: '',
     mobile_number: '',
+    department: '',
   });
   const [collegeId, setCollegeId] = useState('');
   const [departmentId, setDepartmentId] = useState('');
@@ -118,6 +142,8 @@ export function StudentImportPage() {
   const [batchId, setBatchId] = useState('');
   const [newBatchName, setNewBatchName] = useState('');
   const [previewRows, setPreviewRows] = useState<ImportRow[]>([]);
+  const [departmentResolution, setDepartmentResolution] = useState<DepartmentResolutionState | null>(null);
+  const [departmentDecisions, setDepartmentDecisions] = useState<Record<string, DepartmentDecision>>({});
   const [validationSummary, setValidationSummary] = useState<{
     total_rows: number;
     valid_rows: number;
@@ -188,9 +214,17 @@ export function StudentImportPage() {
     queryFn: async () => (await api.get<PaginatedResponse<Department>>('/organisations/departments/', { params: { college: collegeId, page_size: 100 } })).data.results,
   });
   const batchesQuery = useQuery({
-    queryKey: ['batches-by-dept', departmentId],
-    enabled: Boolean(departmentId),
-    queryFn: async () => (await api.get<PaginatedResponse<Batch>>('/organisations/batches/', { params: { department: departmentId, page_size: 100 } })).data.results,
+    queryKey: ['batches-by-dept', collegeId, departmentId, Boolean(mapping.department)],
+    enabled: Boolean(departmentId || (collegeId && mapping.department)),
+    queryFn: async () => {
+      const params: Record<string, string | number> = { page_size: 100 };
+      if (departmentId) {
+        params.department = departmentId;
+      } else if (collegeId) {
+        params.college = collegeId;
+      }
+      return (await api.get<PaginatedResponse<Batch>>('/organisations/batches/', { params })).data.results;
+    },
   });
   const historyQuery = useQuery({
     queryKey: ['import-history', historyPage],
@@ -260,7 +294,7 @@ export function StudentImportPage() {
       formData.append('file', selectedFile);
       const res = await api.post<{
         job: ImportJob;
-        suggested_mapping: { full_name: string; registration_number: string; email: string; mobile_number: string };
+        suggested_mapping: { full_name: string; registration_number: string; email: string; mobile_number: string; department?: string };
         sample_rows: Array<Record<string, string>>;
       }>('/admin/imports/parse/', formData, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
       setActiveJob(res.data.job);
@@ -269,6 +303,7 @@ export function StudentImportPage() {
         registration_number: res.data.suggested_mapping.registration_number || '',
         email: res.data.suggested_mapping.email || '',
         mobile_number: res.data.suggested_mapping.mobile_number || '',
+        department: res.data.suggested_mapping.department || '',
       });
       setSampleRows(res.data.sample_rows || []);
       setStep('MAP_AND_ORG');
@@ -293,7 +328,7 @@ export function StudentImportPage() {
     try {
       const res = await api.post<{
         job: ImportJob;
-        suggested_mapping: { full_name: string; registration_number: string; email: string; mobile_number: string };
+        suggested_mapping: { full_name: string; registration_number: string; email: string; mobile_number: string; department?: string };
         sample_rows: Array<Record<string, string>>;
       }>(`/admin/imports/${activeJob.id}/select-sheet/`, { sheet_name: sheetName }, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
       setActiveJob(res.data.job);
@@ -302,6 +337,7 @@ export function StudentImportPage() {
         registration_number: res.data.suggested_mapping.registration_number || '',
         email: res.data.suggested_mapping.email || '',
         mobile_number: res.data.suggested_mapping.mobile_number || '',
+        department: res.data.suggested_mapping.department || '',
       });
       setSampleRows(res.data.sample_rows || []);
     } catch (err) {
@@ -326,17 +362,20 @@ export function StudentImportPage() {
         sheet_name: activeJob.selected_sheet,
         column_mapping: mapping,
         college_id: collegeId,
-        department_id: departmentId,
+        department_id: departmentId || null,
         batch_id: batchMode === 'EXISTING' ? batchId : null,
         new_batch_name: batchMode === 'NEW' ? newBatchName : '',
       };
       const res = await api.post<{
         job: ImportJob;
         summary: { total_rows: number; valid_rows: number; invalid_rows: number; duplicate_rows: number };
+        department_resolution?: DepartmentResolutionState;
         rows: ImportRow[];
       }>(`/admin/imports/${activeJob.id}/validate/`, payload, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
       setActiveJob(res.data.job);
       setValidationSummary(res.data.summary);
+      setDepartmentResolution(res.data.department_resolution ?? null);
+      setDepartmentDecisions({});
       setPreviewRows(res.data.rows);
       setStep('PREVIEW');
     } catch (err) {
@@ -408,7 +447,11 @@ export function StudentImportPage() {
       const res = await api.post<{
         job: ImportJob;
         rows: ImportRow[];
-      }>(`/admin/imports/${activeJob.id}/confirm/`, undefined, { timeout: IMPORT_REQUEST_TIMEOUT_MS });
+      }>(
+        `/admin/imports/${activeJob.id}/confirm/`,
+        Object.keys(departmentDecisions).length > 0 ? { department_resolutions: departmentDecisions } : undefined,
+        { timeout: IMPORT_REQUEST_TIMEOUT_MS }
+      );
       setPollingJobId(null);
       setActiveJob(res.data.job);
       setPreviewRows(res.data.rows);
@@ -421,9 +464,9 @@ export function StudentImportPage() {
       } else {
         notify(`Import finished: ${res.data.job.created_count} active student account(s) created.`, 'success');
       }
-      qc.invalidateQueries({ queryKey: ['import-history'] });
-      qc.invalidateQueries({ queryKey: ['admin-students'] });
-      qc.invalidateQueries({ queryKey: ['batches'] });
+      ['import-history', 'admin-students', 'batches', 'batches-all', 'batches-by-dept', 'departments', 'departments-by-college', 'departments-all', 'colleges'].forEach((k) =>
+        qc.invalidateQueries({ queryKey: [k] })
+      );
     } catch (err) {
       const isConflict = isAxiosError(err) && err.response?.status === 409;
       if ((isRequestTimeoutError(err) || isConflict) && (await reconcileTimedOutJob(activeJob.id))) {
@@ -777,7 +820,7 @@ export function StudentImportPage() {
                 />
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                 <Select
                   label="Full Name Column (full_name) *"
                   placeholder="Select column"
@@ -804,6 +847,13 @@ export function StudentImportPage() {
                   placeholder="Not mapped (optional)"
                   value={mapping.mobile_number}
                   onChange={(e) => setMapping({ ...mapping, mobile_number: e.target.value })}
+                  options={[{ value: '', label: 'Not Mapped (Optional)' }, ...headerOptions]}
+                />
+                <Select
+                  label="Department Column (department, optional)"
+                  placeholder="Not mapped (optional)"
+                  value={mapping.department}
+                  onChange={(e) => setMapping({ ...mapping, department: e.target.value })}
                   options={[{ value: '', label: 'Not Mapped (Optional)' }, ...headerOptions]}
                 />
               </div>
@@ -847,8 +897,8 @@ export function StudentImportPage() {
                   options={(collegesQuery.data || []).filter((c) => c.is_active).map((c) => ({ value: c.id, label: `${c.name} (${c.code})` }))}
                 />
                 <Select
-                  label="Target Department"
-                  placeholder="Select Department"
+                  label={mapping.department ? 'Fallback Department (Optional)' : 'Target Department'}
+                  placeholder={mapping.department ? 'Optional fallback for blank cells' : 'Select Department'}
                   value={departmentId}
                   disabled={!collegeId}
                   onChange={(e) => {
@@ -888,14 +938,14 @@ export function StudentImportPage() {
                           <Select
                             label="Select Existing Batch"
                             placeholder={
-                              !departmentId
+                              !departmentId && !(collegeId && mapping.department)
                                 ? 'Select a department first'
                                 : batchesQuery.isLoading
                                   ? 'Loading batches...'
                                   : 'Choose batch'
                             }
                             value={batchId}
-                            disabled={!departmentId || batchesQuery.isLoading}
+                            disabled={(!departmentId && !(collegeId && mapping.department)) || batchesQuery.isLoading}
                             onChange={(e) => setBatchId(e.target.value)}
                             options={eligibleBatches.map((b) => {
                               const status = b.lifecycle_status || (b.is_active ? 'ACTIVE' : 'INACTIVE');
@@ -939,7 +989,7 @@ export function StudentImportPage() {
                     !mapping.full_name ||
                     !mapping.registration_number ||
                     !collegeId ||
-                    !departmentId ||
+                    (!departmentId && !mapping.department) ||
                     (batchMode === 'EXISTING' ? !batchId : !newBatchName.trim())
                   }
                   onClick={handleValidate}
@@ -950,52 +1000,224 @@ export function StudentImportPage() {
             </div>
           )}
 
-          {step === 'PREVIEW' && validationSummary && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                  <p className="text-xs text-slate-500">Total Detected</p>
-                  <p className="text-lg font-bold text-slate-900">{validationSummary.total_rows}</p>
-                </div>
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-                  <p className="text-xs text-emerald-700">Valid</p>
-                  <p className="text-lg font-bold text-emerald-900">{validationSummary.valid_rows}</p>
-                </div>
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-center">
-                  <p className="text-xs text-amber-700">Duplicates</p>
-                  <p className="text-lg font-bold text-amber-900">{validationSummary.duplicate_rows}</p>
-                </div>
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-center">
-                  <p className="text-xs text-rose-700">Invalid</p>
-                  <p className="text-lg font-bold text-rose-900">{validationSummary.invalid_rows}</p>
-                </div>
-              </div>
+          {step === 'PREVIEW' && validationSummary && (() => {
+            const newDepts = (departmentResolution?.departments || []).filter((d) => d.status === 'NEW');
+            const unresolvedNewDepts = newDepts.filter((d) => {
+              const dec = departmentDecisions[d.normalized_key];
+              if (!dec) return true;
+              if (dec.action === 'MAP_EXISTING' && !dec.department_id) return true;
+              return false;
+            });
+            const existingCollegeDepts = (deptsQuery.data || []).filter((d) => d.is_active);
+            const deptResByKey = new Map(
+              (departmentResolution?.departments || []).map((d) => [d.normalized_key, d])
+            );
 
-              <div className="border border-slate-200 rounded-xl overflow-hidden max-h-96 overflow-y-auto">
-                <DataTable
-                  rowKey={(r) => r.id}
-                  data={previewRows}
-                  columns={[
-                    { key: 'row', header: 'Row', render: (r) => <span className="font-mono text-xs">{r.row_number}</span> },
-                    { key: 'reg', header: 'Reg. No', render: (r) => <span className="font-mono text-xs font-semibold">{r.registration_number || '—'}</span> },
-                    { key: 'name', header: 'Full Name', render: (r) => r.full_name || '—' },
-                    { key: 'email', header: 'Email (Optional)', render: (r) => r.email || '—' },
-                    { key: 'status', header: 'Validation', render: (r) => <StatusBadge status={r.status} /> },
-                    { key: 'err', header: 'Notes', render: (r) => <span className="text-xs text-rose-700">{r.error_message || 'Ready'}</span> },
-                  ]}
-                />
-              </div>
+            const resolveRowDeptDisplay = (rawCsvDept?: string) => {
+              const clean = (rawCsvDept || '').trim().replace(/\s+/g, ' ');
+              if (!clean) {
+                const fb = existingCollegeDepts.find((d) => d.id === departmentId);
+                return fb ? { label: fb.name, badge: 'Fallback' } : { label: 'Unassigned', badge: 'Unresolved' };
+              }
+              const key = clean.toLowerCase();
+              const info = deptResByKey.get(key);
+              if (info?.status === 'EXISTING') {
+                return { label: info.matched_department_name || clean, badge: 'Existing' };
+              }
+              const dec = departmentDecisions[key];
+              if (!dec) return { label: clean, badge: 'Needs Decision' };
+              if (dec.action === 'CREATE') return { label: clean, badge: 'Will Create' };
+              const mapped = existingCollegeDepts.find((d) => d.id === dec.department_id);
+              return mapped ? { label: mapped.name, badge: 'Mapped' } : { label: clean, badge: 'Needs Decision' };
+            };
 
-              <div className="flex justify-between items-center pt-2">
-                <Button variant="outline" disabled={busy} onClick={() => setStep('MAP_AND_ORG')}>
-                  Back to Mapping
-                </Button>
-                <Button loading={busy} disabled={busy || validationSummary.valid_rows === 0} onClick={handleConfirmImport}>
-                  Confirm &amp; Import {validationSummary.valid_rows} Valid Students
-                </Button>
+            return (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
+                    <p className="text-xs text-slate-500">Total Detected</p>
+                    <p className="text-lg font-bold text-slate-900">{validationSummary.total_rows}</p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
+                    <p className="text-xs text-emerald-700">Valid</p>
+                    <p className="text-lg font-bold text-emerald-900">{validationSummary.valid_rows}</p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-center">
+                    <p className="text-xs text-amber-700">Duplicates</p>
+                    <p className="text-lg font-bold text-amber-900">{validationSummary.duplicate_rows}</p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-center">
+                    <p className="text-xs text-rose-700">Invalid</p>
+                    <p className="text-lg font-bold text-rose-900">{validationSummary.invalid_rows}</p>
+                  </div>
+                </div>
+
+                {departmentResolution?.has_departments && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-sm font-semibold text-slate-900">Department Resolution</h4>
+                        <p className="text-xs text-slate-600">
+                          Departments matched against the selected college. Choose how to handle any new department names before confirming.
+                        </p>
+                      </div>
+                      {unresolvedNewDepts.length > 0 ? (
+                        <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                          {unresolvedNewDepts.length} decision{unresolvedNewDepts.length === 1 ? '' : 's'} required
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+                          All departments resolved
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                            <th className="px-3 py-2 font-semibold">CSV Department</th>
+                            <th className="px-3 py-2 font-semibold">Students</th>
+                            <th className="px-3 py-2 font-semibold">Status</th>
+                            <th className="px-3 py-2 font-semibold">Admin Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {departmentResolution.departments.map((d) => {
+                            const dec = departmentDecisions[d.normalized_key];
+                            return (
+                              <tr key={d.normalized_key}>
+                                <td className="px-3 py-2.5 font-medium text-slate-900">{d.csv_name}</td>
+                                <td className="px-3 py-2.5 tabular-nums text-slate-600">{d.student_count}</td>
+                                <td className="px-3 py-2.5">
+                                  {d.status === 'EXISTING' ? (
+                                    <span className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                                      Existing
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200">
+                                      New
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  {d.status === 'EXISTING' ? (
+                                    <span className="text-slate-600">
+                                      Automatically mapped to <strong className="text-slate-900">{d.matched_department_name}</strong> ({d.matched_department_code})
+                                    </span>
+                                  ) : (
+                                    <div className="flex flex-wrap items-center gap-3">
+                                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                          type="radio"
+                                          name={`dept-res-${d.normalized_key}`}
+                                          checked={dec?.action === 'CREATE'}
+                                          onChange={() =>
+                                            setDepartmentDecisions((prev) => ({
+                                              ...prev,
+                                              [d.normalized_key]: { action: 'CREATE' },
+                                            }))
+                                          }
+                                        />
+                                        <span>Create new department</span>
+                                      </label>
+                                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                          type="radio"
+                                          name={`dept-res-${d.normalized_key}`}
+                                          checked={dec?.action === 'MAP_EXISTING'}
+                                          onChange={() =>
+                                            setDepartmentDecisions((prev) => ({
+                                              ...prev,
+                                              [d.normalized_key]: {
+                                                action: 'MAP_EXISTING',
+                                                department_id: existingCollegeDepts[0]?.id || '',
+                                              },
+                                            }))
+                                          }
+                                        />
+                                        <span>Map to existing</span>
+                                      </label>
+                                      {dec?.action === 'MAP_EXISTING' && (
+                                        <select
+                                          aria-label={`Map ${d.csv_name} to existing department`}
+                                          className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900"
+                                          value={dec.department_id}
+                                          onChange={(e) =>
+                                            setDepartmentDecisions((prev) => ({
+                                              ...prev,
+                                              [d.normalized_key]: { action: 'MAP_EXISTING', department_id: e.target.value },
+                                            }))
+                                          }
+                                        >
+                                          <option value="">Select existing department</option>
+                                          {existingCollegeDepts.map((ed) => (
+                                            <option key={ed.id} value={ed.id}>
+                                              {ed.name} ({ed.code})
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <div className="border border-slate-200 rounded-xl overflow-hidden max-h-96 overflow-y-auto">
+                  <DataTable
+                    rowKey={(r) => r.id}
+                    data={previewRows}
+                    columns={[
+                      { key: 'row', header: 'Row', render: (r) => <span className="font-mono text-xs">{r.row_number}</span> },
+                      { key: 'reg', header: 'Reg. No', render: (r) => <span className="font-mono text-xs font-semibold">{r.registration_number || '—'}</span> },
+                      { key: 'name', header: 'Full Name', render: (r) => r.full_name || '—' },
+                      { key: 'email', header: 'Email (Optional)', render: (r) => r.email || '—' },
+                      ...(departmentResolution?.has_departments
+                        ? [
+                            {
+                              key: 'dept',
+                              header: 'Resolved Department',
+                              render: (r: ImportRow) => {
+                                const resolved = resolveRowDeptDisplay(r.department_name);
+                                const isWarn = resolved.badge === 'Needs Decision' || resolved.badge === 'Unresolved';
+                                return (
+                                  <span className={`text-xs ${isWarn ? 'font-semibold text-amber-700' : 'text-slate-700'}`}>
+                                    {resolved.label}{' '}
+                                    <span className="text-[10px] text-slate-400">({resolved.badge})</span>
+                                  </span>
+                                );
+                              },
+                            },
+                          ]
+                        : []),
+                      { key: 'status', header: 'Validation', render: (r) => <StatusBadge status={r.status} /> },
+                      { key: 'err', header: 'Notes', render: (r) => <span className="text-xs text-rose-700">{r.error_message || 'Ready'}</span> },
+                    ]}
+                  />
+                </div>
+
+                <div className="flex justify-between items-center pt-2">
+                  <Button variant="outline" disabled={busy} onClick={() => setStep('MAP_AND_ORG')}>
+                    Back to Mapping
+                  </Button>
+                  <Button
+                    loading={busy}
+                    disabled={busy || validationSummary.valid_rows === 0 || unresolvedNewDepts.length > 0}
+                    onClick={handleConfirmImport}
+                  >
+                    Confirm &amp; Import {validationSummary.valid_rows} Valid Students
+                  </Button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {step === 'SUMMARY' && activeJob && (
             <div className="space-y-4">

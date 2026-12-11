@@ -19,7 +19,8 @@ class ActiveUserJWTAuthentication(JWTAuthentication):
         with rls_context(role="AUTH_LOOKUP"):
             try:
                 user = self.user_model.objects.select_related(
-                    "student_profile__batch__department",
+                    "student_profile__batch__college",
+                    "student_profile__department",
                     "college_admin_profile",
                 ).get(**{api_settings.USER_ID_FIELD: user_id})
             except self.user_model.DoesNotExist as exc:

@@ -46,6 +46,7 @@ const studentCreateSchema = z.object({
       'Registration number must contain at least 4 characters (excluding spaces).'
     ),
   batch: z.string().min(1, 'Select a permanent batch.'),
+  department: z.string().optional().default(''),
 });
 
 const studentEditSchema = z.object({
@@ -121,6 +122,7 @@ export function StudentsPage() {
         full_name: values.full_name.trim(),
         registration_number: values.registration_number.trim().toUpperCase(),
         batch: values.batch,
+        ...(values.department ? { department: values.department } : {}),
       };
       const res = await api.post<StudentRecord>('/admin/students/', payload);
       notify('Student account created with deterministic first-login credentials.', 'success');
@@ -437,8 +439,28 @@ export function StudentsPage() {
               .filter((b) => b.is_active && (!createCollegeId || b.college_id === createCollegeId))
               .map((b) => ({ value: b.id, label: `${b.college_name} · ${b.name} (${b.code})` }))}
             error={createForm.formState.errors.batch?.message}
-            {...createForm.register('batch')}
+            {...createForm.register('batch', {
+              onChange: (e) => {
+                const chosen = (batchesQuery.data || []).find((b) => b.id === e.target.value);
+                const depts = chosen?.departments || [];
+                createForm.setValue('department', depts.length === 1 ? depts[0].id : '');
+              },
+            })}
           />
+          {(() => {
+            const chosenBatch = (batchesQuery.data || []).find((b) => b.id === createForm.watch('batch'));
+            const batchDepts = chosenBatch?.departments || [];
+            if (!chosenBatch || batchDepts.length === 0) return null;
+            return (
+              <Select
+                label={batchDepts.length > 1 ? 'Student Department *' : 'Student Department'}
+                placeholder="Select Department"
+                options={batchDepts.map((d) => ({ value: d.id, label: `${d.name} (${d.code})` }))}
+                error={createForm.formState.errors.department?.message}
+                {...createForm.register('department')}
+              />
+            );
+          })()}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" type="button" onClick={() => setCreateOpen(false)}>Cancel</Button>

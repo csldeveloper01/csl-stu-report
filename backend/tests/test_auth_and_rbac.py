@@ -160,11 +160,16 @@ class AuthAndPermissionsTests(BasePlatformTestMixin, APITestCase):
         )
         self.assertEqual(bad_patch.status_code, status.HTTP_400_BAD_REQUEST)
 
-        # Controlled administrative batch correction succeeds & writes audit log
+        # Controlled administrative batch correction succeeds for a batch sharing the student's department & writes audit log
+        from apps.organisations.models import Batch, BatchDepartment
+
+        batch_alt = Batch.objects.create(college=self.college1, name="CSE 2026 Alt")
+        BatchDepartment.objects.create(batch=batch_alt, department=self.dept1)
+
         good_corr = su_client.post(
             f"/api/admin/students/{self.student1.id}/correct-batch/",
             {
-                "batch_id": str(self.batch2.id),
+                "batch_id": str(batch_alt.id),
                 "reason": "Initial batch allocation typo during onboarding",
                 "confirm_correction": True,
             },
@@ -172,5 +177,5 @@ class AuthAndPermissionsTests(BasePlatformTestMixin, APITestCase):
         )
         self.assertEqual(good_corr.status_code, status.HTTP_200_OK)
         self.student1.refresh_from_db()
-        self.assertEqual(self.student1.batch_id, self.batch2.id)
+        self.assertEqual(self.student1.batch_id, batch_alt.id)
         self.assertTrue(AuditLog.objects.filter(action="STUDENT_BATCH_CORRECTED", target_id=str(self.student1.id)).exists())

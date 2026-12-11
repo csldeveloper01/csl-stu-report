@@ -54,10 +54,10 @@ class UserContextSerializer(serializers.ModelSerializer):
                 "batch_name": sp.batch.name,
                 "batch_code": sp.batch.code,
                 "batch_timezone": sp.batch.timezone,
-                "department_id": str(sp.batch.department_id),
-                "department_name": sp.batch.department.name,
-                "college_id": str(sp.batch.department.college_id),
-                "college_name": sp.batch.department.college.name,
+                "department_id": str(sp.department_id),
+                "department_name": sp.department.name,
+                "college_id": str(sp.batch.college_id),
+                "college_name": sp.batch.college.name,
             }
         if obj.role == User.Role.COLLEGE_ADMIN:
             cap = getattr(obj, "college_admin_profile", None)
@@ -69,8 +69,10 @@ class UserContextSerializer(serializers.ModelSerializer):
                 "college_code": cap.college.code,
             }
         if obj.role == User.Role.TUTOR:
-            assignments = obj.tutor_batch_assignments.filter(is_active=True).select_related(
-                "batch__department__college"
+            assignments = (
+                obj.tutor_batch_assignments.filter(is_active=True)
+                .select_related("batch__college")
+                .prefetch_related("batch__departments")
             )
             return {
                 "assigned_batches_count": assignments.count(),
@@ -79,8 +81,8 @@ class UserContextSerializer(serializers.ModelSerializer):
                         "batch_id": str(a.batch_id),
                         "batch_name": a.batch.name,
                         "batch_code": a.batch.code,
-                        "department_name": a.batch.department.name,
-                        "college_name": a.batch.department.college.name,
+                        "department_name": ", ".join(d.name for d in a.batch.departments.all()),
+                        "college_name": a.batch.college.name,
                     }
                     for a in assignments[:20]
                 ],

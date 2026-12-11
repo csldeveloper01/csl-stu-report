@@ -45,7 +45,7 @@ def ensure_batch_current_lifecycle(batch: Batch, *, now_utc=None) -> Batch:
                     action="BATCH_AUTO_COMPLETED",
                     target_type="Batch",
                     target_id=locked.id,
-                    college_id=locked.department.college_id,
+                    college_id=locked.college_id,
                     batch_id=locked.id,
                     after_data={"end_date": locked.end_date.isoformat(), "completed_at": now_utc.isoformat()},
                 )
@@ -60,7 +60,7 @@ def complete_expired_batches(*, now_utc=None) -> int:
     candidates = Batch.objects.filter(
         lifecycle_status=Batch.LifecycleStatus.ACTIVE,
         end_date__isnull=False,
-    ).select_related("department")
+    ).select_related("college")
     for batch in candidates:
         if get_batch_today(batch, now_utc) > batch.end_date:
             updated = ensure_batch_current_lifecycle(batch, now_utc=now_utc)

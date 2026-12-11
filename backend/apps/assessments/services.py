@@ -203,7 +203,7 @@ def upsert_assessment_result(
         action="ASSESSMENT_RESULT_RECORDED" if prev_marks is None else "ASSESSMENT_RESULT_UPDATED",
         target_type="AssessmentResult",
         target_id=res.id,
-        college_id=assessment.batch.department.college_id,
+        college_id=assessment.batch.college_id,
         batch_id=assessment.batch_id,
         before_data={"marks_obtained": str(prev_marks)} if prev_marks is not None else None,
         after_data={"marks_obtained": str(marks_obtained), "reason": reason},

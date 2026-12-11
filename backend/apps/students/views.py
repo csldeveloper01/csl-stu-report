@@ -32,13 +32,13 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
     permission_classes = [IsSuperuserRole]
     serializer_class = StudentAdminSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["batch", "batch__department", "batch__department__college", "user__is_active"]
+    filterset_fields = ["batch", "department", "batch__college", "user__is_active"]
     search_fields = ["user__full_name", "user__email", "registration_number", "mobile_number", "batch__code", "batch__name"]
     ordering_fields = ["registration_number", "created_at", "user__full_name"]
 
     def get_queryset(self):
-        return (
-            StudentProfile.objects.select_related("user", "batch__department__college")
+        qs = (
+            StudentProfile.objects.select_related("user", "batch__college", "department")
             .prefetch_related(
                 Prefetch("user__invitation_outbox_entries", queryset=InvitationOutbox.objects.order_by("-created_at")),
                 Prefetch(
@@ -48,6 +48,13 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             )
             .order_by("-created_at")
         )
+        dept_legacy = self.request.query_params.get("batch__department")
+        if dept_legacy:
+            qs = qs.filter(department_id=dept_legacy)
+        col_legacy = self.request.query_params.get("batch__department__college")
+        if col_legacy:
+            qs = qs.filter(batch__college_id=col_legacy)
+        return qs
 
     @action(detail=True, methods=["get"], url_path="profile-details")
     def profile_details(self, request, pk=None):
@@ -76,7 +83,7 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             action="STUDENT_CREATED",
             target_type="StudentProfile",
             target_id=student.id,
-            college_id=student.batch.department.college_id,
+            college_id=student.batch.college_id,
             batch_id=student.batch_id,
             after_data={
                 "email": student.user.email or "",
@@ -106,7 +113,7 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             action="STUDENT_UPDATED",
             target_type="StudentProfile",
             target_id=student.id,
-            college_id=student.batch.department.college_id,
+            college_id=student.batch.college_id,
             batch_id=student.batch_id,
             before_data=before,
             after_data={
@@ -154,7 +161,7 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
         toggle_user_account_status(
             student.user,
             request=request,
-            college_id=student.batch.department.college_id,
+            college_id=student.batch.college_id,
             batch_id=student.batch_id,
         )
         return Response(StudentAdminSerializer(self.get_queryset().get(id=student.id)).data)
@@ -168,7 +175,7 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             student.user,
             new_password=serializer.validated_data["new_password"],
             request=request,
-            college_id=student.batch.department.college_id,
+            college_id=student.batch.college_id,
             batch_id=student.batch_id,
         )
         refreshed = self.get_queryset().get(id=student.id)
@@ -206,6 +213,20 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        from apps.organisations.models import BatchDepartment
+
+        if not BatchDepartment.objects.filter(batch=new_batch, department_id=student.department_id).exists():
+            return Response(
+                {
+                    "error": {
+                        "code": "department_mismatch",
+                        "message": "Student's department is not associated with the target batch.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         old_batch = student.batch
         student.batch = new_batch
         student._allow_controlled_batch_correction = True
@@ -215,7 +236,7 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             action="STUDENT_BATCH_CORRECTED",
             target_type="StudentProfile",
             target_id=student.id,
-            college_id=new_batch.department.college_id,
+            college_id=new_batch.college_id,
             batch_id=new_batch.id,
             before_data={"batch_id": str(old_batch.id), "batch_code": old_batch.code, "batch_name": old_batch.name},
             after_data={"batch_id": str(new_batch.id), "batch_code": new_batch.code, "batch_name": new_batch.name, "reason": reason},
@@ -230,7 +251,7 @@ class StudentDashboardView(APIView):
     permission_classes = [IsStudentRole]
 
     def get(self, request):
-        student = StudentProfile.objects.select_related("user", "batch__department__college").get(user=request.user)
+        student = StudentProfile.objects.select_related("user", "batch__college", "department").get(user=request.user)
         request.user.student_profile = student
         now_utc = timezone.now()
         today_local = get_batch_local_today(student.batch, now_utc)

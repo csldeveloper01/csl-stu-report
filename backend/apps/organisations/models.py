@@ -57,11 +57,15 @@ class Department(models.Model):
         return f"{self.name} ({self.college.code}-{self.code})"
 
 
-def generate_unique_batch_code(department: Department) -> str:
+def generate_unique_batch_code(college: College, department: Department | None = None) -> str:
     """Generate a stable, unique, non-credential backend batch code."""
     year = timezone.now().year
-    college_part = "".join(c for c in department.college.code if c.isalnum())[:4] or "CSL"
-    dept_part = "".join(c for c in department.code if c.isalnum())[:4] or "DEP"
+    college_part = "".join(c for c in college.code if c.isalnum())[:4] or "CSL"
+    dept_part = (
+        ("".join(c for c in department.code if c.isalnum())[:4] or "DEP")
+        if department is not None
+        else "COH"
+    )
     while True:
         suffix = secrets.token_hex(3).upper()
         candidate = f"CSL-{college_part}-{dept_part}-{year}-{suffix}"
@@ -70,7 +74,7 @@ def generate_unique_batch_code(department: Department) -> str:
 
 
 class Batch(models.Model):
-    """Student cohort belonging to exactly one department with explicit lifecycle and timeline."""
+    """Student cohort belonging to one college and one or more departments with explicit lifecycle and timeline."""
 
     class LifecycleStatus(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -80,7 +84,8 @@ class Batch(models.Model):
         CANCELLED = "CANCELLED", "Cancelled"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="batches")
+    college = models.ForeignKey(College, on_delete=models.PROTECT, related_name="batches")
+    departments = models.ManyToManyField(Department, through="BatchDepartment", related_name="batches")
     name = models.CharField(max_length=200)
     code = models.CharField(max_length=40, unique=True, editable=False, db_index=True)
     timezone = models.CharField(max_length=64, default=settings.DEFAULT_ORG_TIMEZONE)
@@ -111,14 +116,14 @@ class Batch(models.Model):
     class Meta:
         ordering = ["-created_at", "name"]
         indexes = [
-            models.Index(fields=["department", "is_active"]),
+            models.Index(fields=["college", "is_active"]),
             models.Index(fields=["lifecycle_status", "end_date"]),
         ]
 
     def save(self, *args, **kwargs):
         self.name = self.name.strip()
         if not self.code:
-            self.code = generate_unique_batch_code(self.department)
+            self.code = generate_unique_batch_code(self.college)
         # Keep compatibility field is_active strictly synchronized with lifecycle_status
         if "lifecycle_status" not in (kwargs.get("update_fields") or []) and self._state.adding:
             if not self.is_active and self.lifecycle_status == self.LifecycleStatus.ACTIVE:
@@ -132,6 +137,37 @@ class Batch(models.Model):
 
     def __str__(self):
         return f"{self.name} [{self.code}] ({self.lifecycle_status})"
+
+
+class BatchDepartment(models.Model):
+    """Explicit many-to-many link between a Batch and a Department within the same College."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    batch = models.ForeignKey(Batch, on_delete=models.CASCADE, related_name="batch_departments")
+    department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name="department_batches")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["department__name"]
+        constraints = [
+            models.UniqueConstraint(fields=["batch", "department"], name="uniq_batch_department"),
+        ]
+        indexes = [
+            models.Index(fields=["department", "batch"]),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if self.batch_id and self.department_id and self.batch.college_id != self.department.college_id:
+            raise ValidationError("Department must belong to the same college as the batch.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.batch.code} <-> {self.department.code}"
 
 
 class CollegeAdminProfile(models.Model):
