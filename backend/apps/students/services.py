@@ -108,6 +108,14 @@ def build_student_full_profile_payload(student: StudentProfile, *, now_utc=None)
             "full_name": student.user.full_name,
             "email": student.user.email,
             "registration_number": student.registration_number,
+            "original_registration_number": student.original_registration_number,
+            "registration_number_updated": student.registration_number_changed_at is not None,
+            "registration_number_changed_at": student.registration_number_changed_at,
+            "registration_number_changed_by_name": (
+                student.registration_number_changed_by.full_name
+                if student.registration_number_changed_by_id
+                else None
+            ),
             "mobile_number": student.mobile_number,
             "is_active": student.user.is_active,
             "onboarding_status": student.user.onboarding_status,
@@ -122,6 +130,7 @@ def build_student_full_profile_payload(student: StudentProfile, *, now_utc=None)
         },
         "batch_timeline": {
             "lifecycle_status": batch.lifecycle_status,
+            "timeline_mode": batch.timeline_mode,
             "planned_start_date": batch.planned_start_date.isoformat() if batch.planned_start_date else None,
             "actual_start_date": batch.actual_start_date.isoformat() if batch.actual_start_date else None,
             "end_date": batch.end_date.isoformat() if batch.end_date else None,

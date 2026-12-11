@@ -230,3 +230,139 @@ class BugfixesAndFeaturesTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(rows["ALPHA26001"][8], "Did Not Bring Laptop")
         self.assertEqual(rows["ALPHA26010"][8], "Not Applicable")
         self.assertIn("Did Not Bring Laptop: 1", rows["Summary"][8])
+
+    def test_one_time_registration_number_update_enforcement(self):
+        # Non-superuser cannot update registration number
+        for client in (self.cadmin_client, self.tutor_client, self.student_client):
+            res = client.post(
+                f"/api/admin/students/{self.student1.id}/update-registration-number/",
+                {"registration_number": "ALPHA26999"},
+                format="json",
+            )
+            self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Normal PATCH cannot change registration number
+        patch_res = self.super_client.patch(
+            f"/api/admin/students/{self.student1.id}/",
+            {"registration_number": "ALPHA26999"},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Duplicate reg no fails without consuming one-time allowance
+        dup_res = self.super_client.post(
+            f"/api/admin/students/{self.student1.id}/update-registration-number/",
+            {"registration_number": "BETA26001"},
+            format="json",
+        )
+        self.assertEqual(dup_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.student1.refresh_from_db()
+        self.assertFalse(self.student1.registration_number_updated)
+
+        # First valid update succeeds with normalization & audit trail
+        ok_res = self.super_client.post(
+            f"/api/admin/students/{self.student1.id}/update-registration-number/",
+            {"registration_number": "  alpha26888  ", "reason": "Onboarding typo"},
+            format="json",
+        )
+        self.assertEqual(ok_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(ok_res.data["registration_number"], "ALPHA26888")
+        self.assertEqual(ok_res.data["original_registration_number"], "ALPHA26001")
+        self.assertTrue(ok_res.data["registration_number_updated"])
+
+        # Second attempt is rejected with 409 Conflict
+        second_res = self.super_client.post(
+            f"/api/admin/students/{self.student1.id}/update-registration-number/",
+            {"registration_number": "ALPHA26777"},
+            format="json",
+        )
+        self.assertEqual(second_res.status_code, status.HTTP_409_CONFLICT)
+
+    def test_timeline_based_and_manual_closing_batch_modes(self):
+        # 1. Timeline-Based batch calculates end_date = start + duration - 1 and stays INACTIVE
+        tb_res = self.super_client.post(
+            "/api/organisations/batches/wizard/",
+            {
+                "college_id": str(self.college1.id),
+                "department_ids": [str(self.dept1.id)],
+                "name": "Timeline Cohort",
+                "timeline_mode": "TIMELINE_BASED",
+                "planned_start_date": "2026-01-10",
+                "duration_days": 45,
+            },
+            format="json",
+        )
+        self.assertEqual(tb_res.status_code, status.HTTP_201_CREATED)
+        tb_batch = tb_res.data["batch"]
+        self.assertEqual(tb_batch["timeline_mode"], "TIMELINE_BASED")
+        self.assertEqual(tb_batch["lifecycle_status"], "INACTIVE")
+        self.assertFalse(tb_batch["is_active"])
+        self.assertEqual(tb_batch["end_date"], "2026-02-23")
+
+        # 2. Manual Closing batch has no duration or end_date and stays INACTIVE
+        mc_res = self.super_client.post(
+            "/api/organisations/batches/wizard/",
+            {
+                "college_id": str(self.college1.id),
+                "department_ids": [str(self.dept1.id)],
+                "name": "Manual Cohort",
+                "timeline_mode": "MANUAL_CLOSING",
+            },
+            format="json",
+        )
+        self.assertEqual(mc_res.status_code, status.HTTP_201_CREATED)
+        mc_batch_data = mc_res.data["batch"]
+        self.assertEqual(mc_batch_data["timeline_mode"], "MANUAL_CLOSING")
+        self.assertEqual(mc_batch_data["lifecycle_status"], "INACTIVE")
+        self.assertIsNone(mc_batch_data["duration_days"])
+        self.assertIsNone(mc_batch_data["end_date"])
+
+        # Import 1 problem into manual-closing batch while INACTIVE (does not activate it)
+        mc_batch = Batch.objects.get(id=mc_batch_data["id"])
+        TutorBatchAssignment.objects.create(
+            tutor=self.tutor1, batch=mc_batch, is_active=True, assigned_by=self.superuser
+        )
+        csv_bytes = b"Platform,Problem Link\nLEETCODE,https://leetcode.com/problems/two-sum/\n"
+        parse_res = self.tutor_client.post(
+            f"/api/tutor/coding/batches/{mc_batch.id}/pool/parse/",
+            {"file": SimpleUploadedFile("mc.csv", csv_bytes, content_type="text/csv")},
+            format="multipart",
+        )
+        self.assertEqual(parse_res.status_code, status.HTTP_201_CREATED)
+        conf_res = self.tutor_client.post(
+            f"/api/tutor/coding/batches/{mc_batch.id}/pool/confirm/",
+            {"job_id": parse_res.data["job_id"]},
+            format="json",
+        )
+        self.assertEqual(conf_res.status_code, status.HTTP_200_OK)
+        mc_batch.refresh_from_db()
+        self.assertEqual(mc_batch.lifecycle_status, Batch.LifecycleStatus.INACTIVE)
+
+        # Activate manual-closing batch -> ACTIVE, still no end_date
+        act_res = self.super_client.post(
+            f"/api/organisations/batches/{mc_batch.id}/activate/",
+            {"actual_start_date": "2026-01-10"},
+            format="json",
+        )
+        self.assertEqual(act_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(act_res.data["batch"]["lifecycle_status"], "ACTIVE")
+        self.assertIsNone(act_res.data["batch"]["end_date"])
+
+        # complete-expired must NOT close a manual-closing batch
+        exp_res = self.super_client.post("/api/organisations/batches/complete-expired/", {}, format="json")
+        self.assertEqual(exp_res.status_code, status.HTTP_200_OK)
+        mc_batch.refresh_from_db()
+        self.assertEqual(mc_batch.lifecycle_status, Batch.LifecycleStatus.ACTIVE)
+
+        # Explicit close requires confirmed=true and transitions to COMPLETED
+        bad_close = self.super_client.post(f"/api/organisations/batches/{mc_batch.id}/close/", {}, format="json")
+        self.assertEqual(bad_close.status_code, status.HTTP_400_BAD_REQUEST)
+        ok_close = self.super_client.post(
+            f"/api/organisations/batches/{mc_batch.id}/close/",
+            {"confirmed": True},
+            format="json",
+        )
+        self.assertEqual(ok_close.status_code, status.HTTP_200_OK)
+        self.assertEqual(ok_close.data["lifecycle_status"], "COMPLETED")
+        self.assertFalse(ok_close.data["is_active"])
+        self.assertIsNotNone(ok_close.data["completed_at"])

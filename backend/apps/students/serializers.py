@@ -31,6 +31,10 @@ class StudentAdminSerializer(serializers.ModelSerializer):
     college_id = serializers.UUIDField(source="batch.college_id", read_only=True)
     college_name = serializers.CharField(source="batch.college.name", read_only=True)
     assigned_courses = serializers.SerializerMethodField()
+    registration_number_updated = serializers.BooleanField(read_only=True)
+    registration_number_changed_by_name = serializers.CharField(
+        source="registration_number_changed_by.full_name", read_only=True, default=None
+    )
     invitation_email_sent = serializers.SerializerMethodField()
     invitation_delivery_status = serializers.SerializerMethodField()
     invitation_delivery_stage = serializers.SerializerMethodField()
@@ -47,6 +51,10 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "email",
             "full_name",
             "registration_number",
+            "original_registration_number",
+            "registration_number_updated",
+            "registration_number_changed_at",
+            "registration_number_changed_by_name",
             "mobile_number",
             "batch",
             "batch_name",
@@ -70,7 +78,18 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "user_id", "onboarding_status", "must_change_password", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "user_id",
+            "original_registration_number",
+            "registration_number_updated",
+            "registration_number_changed_at",
+            "registration_number_changed_by_name",
+            "onboarding_status",
+            "must_change_password",
+            "created_at",
+            "updated_at",
+        ]
 
     def get_assigned_courses(self, obj):
         return extract_assigned_courses_for_student(obj)
@@ -136,6 +155,16 @@ class StudentAdminSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {
                     "batch": "Student batch allocation is permanent. Use the controlled administrative batch correction workflow if an initial allocation error occurred."
+                }
+            )
+        if (
+            self.instance
+            and "registration_number" in attrs
+            and attrs["registration_number"] != self.instance.registration_number
+        ):
+            raise serializers.ValidationError(
+                {
+                    "registration_number": "Registration number can only be updated once through the dedicated registration number update action."
                 }
             )
         user_data = attrs.get("user", {})

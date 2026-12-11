@@ -244,6 +244,95 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
         )
         return Response(StudentAdminSerializer(student).data)
 
+    @action(detail=True, methods=["post"], url_path="update-registration-number")
+    @transaction.atomic
+    def update_registration_number(self, request, pk=None):
+        """Strictly one-time Super Admin update of a student's registration number."""
+        from apps.students.credentials import normalize_registration_number
+
+        student = (
+            StudentProfile.objects.select_for_update()
+            .select_related("user", "batch__college", "department", "registration_number_changed_by")
+            .filter(id=pk)
+            .first()
+        )
+        if student is None:
+            return Response(
+                {"error": {"code": "not_found", "message": "Student not found.", "details": None}},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if student.registration_number_changed_at is not None:
+            return Response(
+                {
+                    "error": {
+                        "code": "registration_number_already_updated",
+                        "message": "This student's registration number has already been updated once and cannot be changed again.",
+                        "details": {
+                            "original_registration_number": student.original_registration_number,
+                            "changed_at": student.registration_number_changed_at.isoformat(),
+                        },
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        raw_reg = request.data.get("registration_number")
+        new_reg_no = normalize_registration_number(str(raw_reg or ""))
+        if not new_reg_no:
+            return Response(
+                {"error": {"code": "invalid_registration_number", "message": "Registration number is required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(new_reg_no) < 4:
+            return Response(
+                {"error": {"code": "invalid_registration_number", "message": "Registration number must contain at least 4 characters.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if new_reg_no == student.registration_number:
+            return Response(
+                {"error": {"code": "unchanged_registration_number", "message": "New registration number matches the current registration number.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if StudentProfile.objects.filter(registration_number=new_reg_no).exclude(id=student.id).exists():
+            return Response(
+                {"error": {"code": "duplicate_registration_number", "message": "A student with this registration number already exists.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        old_reg_no = student.registration_number
+        reason = str(request.data.get("reason") or "").strip()[:500]
+        student.original_registration_number = old_reg_no
+        student.registration_number = new_reg_no
+        student.registration_number_changed_at = timezone.now()
+        student.registration_number_changed_by = request.user
+        student._allow_one_time_reg_no_update = True
+        student.save(
+            update_fields=[
+                "original_registration_number",
+                "registration_number",
+                "registration_number_changed_at",
+                "registration_number_changed_by",
+                "updated_at",
+            ]
+        )
+
+        log_audit(
+            action="STUDENT_REGISTRATION_NUMBER_UPDATED",
+            target_type="StudentProfile",
+            target_id=student.id,
+            college_id=student.batch.college_id,
+            batch_id=student.batch_id,
+            before_data={"registration_number": old_reg_no},
+            after_data={
+                "registration_number": new_reg_no,
+                "original_registration_number": old_reg_no,
+                "reason": reason,
+            },
+            request=request,
+        )
+        return Response(StudentAdminSerializer(student).data)
+
 
 class StudentDashboardView(APIView):
     """Real database-backed student dashboard aggregating coding, courses, and projects."""

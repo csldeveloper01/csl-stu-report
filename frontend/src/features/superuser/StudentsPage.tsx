@@ -52,7 +52,6 @@ const studentCreateSchema = z.object({
 const studentEditSchema = z.object({
   full_name: z.string().min(2, 'Student name is required.'),
   email: optionalEmailSchema.optional().default(''),
-  registration_number: z.string().min(2, 'Registration number is required.'),
   mobile_number: optionalMobileSchema.optional().default(''),
 });
 
@@ -84,6 +83,9 @@ export function StudentsPage() {
   const [detailTarget, setDetailTarget] = useState<StudentRecord | null>(null);
   const [editing, setEditing] = useState<StudentRecord | null>(null);
   const [correcting, setCorrecting] = useState<StudentRecord | null>(null);
+  const [regNoTarget, setRegNoTarget] = useState<StudentRecord | null>(null);
+  const [newRegNo, setNewRegNo] = useState('');
+  const [regNoReason, setRegNoReason] = useState('');
 
   const studentDetailQuery = useQuery({
     queryKey: ['admin-student-details', detailTarget?.id],
@@ -153,7 +155,6 @@ export function StudentsPage() {
     try {
       await api.patch(`/admin/students/${editing.id}/`, {
         full_name: values.full_name.trim(),
-        registration_number: values.registration_number.trim(),
         email: values.email?.trim() ? values.email.trim() : null,
         mobile_number: values.mobile_number?.trim() || '',
       });
@@ -170,6 +171,36 @@ export function StudentsPage() {
       notify(extractApiError(err), 'error');
     }
   };
+
+  const updateRegNoMutation = useMutation({
+    mutationFn: async () => {
+      if (!regNoTarget) return;
+      return (
+        await api.post<StudentRecord>(`/admin/students/${regNoTarget.id}/update-registration-number/`, {
+          registration_number: newRegNo.trim(),
+          reason: regNoReason.trim(),
+        })
+      ).data;
+    },
+    onSuccess: (updated) => {
+      notify('Registration number updated (one-time allowance used).', 'success');
+      setRegNoTarget(null);
+      setNewRegNo('');
+      setRegNoReason('');
+      if (updated && detailTarget?.id === updated.id) {
+        setDetailTarget(updated);
+      }
+      qc.invalidateQueries({ queryKey: ['admin-students'] });
+      qc.invalidateQueries({ queryKey: ['admin-student-details'] });
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batches-all'] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      qc.invalidateQueries({ queryKey: ['college-admin-overview'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
 
   const onCorrectBatch = async (values: z.infer<typeof batchCorrectionSchema>) => {
     if (!correcting) return;
@@ -313,6 +344,11 @@ export function StudentsPage() {
                       <p className="font-semibold text-slate-900">{r.full_name}</p>
                       <p className="text-xs text-slate-500">
                         <span className="font-mono font-semibold text-slate-700">{r.registration_number}</span>
+                        {r.registration_number_updated && (
+                          <span className="ml-1.5 inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                            Updated once
+                          </span>
+                        )}
                         {r.email ? ` · ${r.email}` : ''}
                       </p>
                       {r.mobile_number && (
@@ -367,13 +403,29 @@ export function StudentsPage() {
                             editForm.reset({
                               full_name: r.full_name,
                               email: r.email || '',
-                              registration_number: r.registration_number,
                               mobile_number: r.mobile_number || '',
                             });
                           }}
                           icon={<Pencil className="h-3.5 w-3.5" />}
                         >
                           Edit
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={Boolean(r.registration_number_updated)}
+                          title={
+                            r.registration_number_updated
+                              ? `Already updated once from ${r.original_registration_number}`
+                              : 'Update registration number (allowed once)'
+                          }
+                          onClick={() => {
+                            setRegNoTarget(r);
+                            setNewRegNo(r.registration_number);
+                            setRegNoReason('');
+                          }}
+                        >
+                          {r.registration_number_updated ? 'Reg No Locked' : 'Update Reg No'}
                         </Button>
                         <Button
                           size="sm"
@@ -525,10 +577,13 @@ export function StudentsPage() {
         )}
       </Modal>
 
-      <Modal open={Boolean(editing)} onClose={() => setEditing(null)} title="Edit Student Identity" description="Batch allocation is permanent and cannot be edited here.">
+      <Modal open={Boolean(editing)} onClose={() => setEditing(null)} title="Edit Student Identity" description="Batch allocation is permanent and registration number uses the one-time update action.">
         <form onSubmit={editForm.handleSubmit(onEdit)} className="space-y-4">
           <Input label="Full Name" error={editForm.formState.errors.full_name?.message} {...editForm.register('full_name')} />
-          <Input label="Registration Number" error={editForm.formState.errors.registration_number?.message} {...editForm.register('registration_number')} />
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            Registration Number: <strong className="font-mono text-slate-900">{editing?.registration_number}</strong>{' '}
+            {editing?.registration_number_updated ? '(Already updated once — locked)' : '(Use "Update Reg No" for one-time change)'}
+          </div>
           <Input label="Email Address (optional)" type="email" placeholder="Optional for students" error={editForm.formState.errors.email?.message} {...editForm.register('email')} />
           <Input label="Mobile Number (optional)" placeholder="Optional, e.g. 9876543210" error={editForm.formState.errors.mobile_number?.message} {...editForm.register('mobile_number')} />
           <div className="flex justify-end gap-2 pt-2">
@@ -536,6 +591,44 @@ export function StudentsPage() {
             <Button type="submit" loading={editForm.formState.isSubmitting}>Save Changes</Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(regNoTarget)}
+        onClose={() => setRegNoTarget(null)}
+        title="One-Time Registration Number Update"
+        description={regNoTarget ? `Update registration number for ${regNoTarget.full_name}. This can only be performed once.` : undefined}
+      >
+        <div className="space-y-4">
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            Current Registration Number: <strong className="font-mono">{regNoTarget?.registration_number}</strong>.
+            Once updated, this student&apos;s registration number is permanently locked against further changes.
+          </div>
+          <Input
+            label="New Registration Number *"
+            placeholder="e.g. 26CS1049"
+            value={newRegNo}
+            onChange={(e) => setNewRegNo(e.target.value)}
+          />
+          <Textarea
+            label="Reason (Optional)"
+            rows={2}
+            placeholder="e.g. Typo during initial student onboarding..."
+            value={regNoReason}
+            onChange={(e) => setRegNoReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" type="button" onClick={() => setRegNoTarget(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              loading={updateRegNoMutation.isPending}
+              disabled={!newRegNo.trim() || newRegNo.trim().toUpperCase() === regNoTarget?.registration_number}
+              onClick={() => updateRegNoMutation.mutate()}
+            >
+              Confirm One-Time Update
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       <Modal

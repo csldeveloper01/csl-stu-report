@@ -40,16 +40,37 @@ def calculate_batch_problem_requirements(
     end_date: date | None = None,
 ) -> dict:
     """Compute required vs imported LeetCode & HackerRank problem counts for a Batch timeline."""
-    working_dates = compute_working_dates(batch, start_date=start_date, end_date=end_date)
-    working_days = len(working_dates)
-    lc_per_day = settings.CODING_DAILY_LEETCODE_TARGET
-    hr_per_day = settings.CODING_DAILY_HACKERRANK_TARGET
-    req_lc = working_days * lc_per_day
-    req_hr = working_days * hr_per_day
-
     pool_qs = BatchProblem.objects.filter(batch=batch, is_validated=True)
     imported_lc = pool_qs.filter(platform=CodingSubmission.Platform.LEETCODE).count()
     imported_hr = pool_qs.filter(platform=CodingSubmission.Platform.HACKERRANK).count()
+    lc_per_day = settings.CODING_DAILY_LEETCODE_TARGET
+    hr_per_day = settings.CODING_DAILY_HACKERRANK_TARGET
+
+    if batch.timeline_mode == Batch.TimelineMode.MANUAL_CLOSING:
+        total_imported = imported_lc + imported_hr
+        shortages = []
+        if total_imported == 0:
+            shortages.append(
+                "Question pool is empty. At least one coding problem must be imported before activating this manual-closing batch."
+            )
+        return {
+            "working_days": 0,
+            "daily_leetcode_target": lc_per_day,
+            "daily_hackerrank_target": hr_per_day,
+            "required_leetcode": 0,
+            "required_hackerrank": 0,
+            "total_required": 0,
+            "imported_leetcode": imported_lc,
+            "imported_hackerrank": imported_hr,
+            "total_imported": total_imported,
+            "is_ready": total_imported > 0,
+            "shortages": shortages,
+        }
+
+    working_dates = compute_working_dates(batch, start_date=start_date, end_date=end_date)
+    working_days = len(working_dates)
+    req_lc = working_days * lc_per_day
+    req_hr = working_days * hr_per_day
 
     shortages = []
     if working_days == 0:
@@ -205,6 +226,8 @@ def generate_student_assignments_for_batch(
     students: list[StudentProfile] | None = None,
 ) -> int:
     """Persist deterministic randomized per-student 3 LC + 3 HR assignments per working day."""
+    if batch.timeline_mode == Batch.TimelineMode.MANUAL_CLOSING and not (end_date or batch.end_date):
+        return 0
     working_dates = compute_working_dates(batch, start_date=start_date, end_date=end_date)
     if not working_dates:
         raise ValidationError({"timeline": "Batch timeline has zero working days between start and end dates."})

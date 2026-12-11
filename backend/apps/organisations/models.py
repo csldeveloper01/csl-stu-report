@@ -83,6 +83,10 @@ class Batch(models.Model):
         COMPLETED = "COMPLETED", "Completed"
         CANCELLED = "CANCELLED", "Cancelled"
 
+    class TimelineMode(models.TextChoices):
+        TIMELINE_BASED = "TIMELINE_BASED", "Timeline-Based"
+        MANUAL_CLOSING = "MANUAL_CLOSING", "Manual Closing"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     college = models.ForeignKey(College, on_delete=models.PROTECT, related_name="batches")
     departments = models.ManyToManyField(Department, through="BatchDepartment", related_name="batches")
@@ -93,6 +97,12 @@ class Batch(models.Model):
         max_length=16,
         choices=LifecycleStatus.choices,
         default=LifecycleStatus.INACTIVE,
+        db_index=True,
+    )
+    timeline_mode = models.CharField(
+        max_length=24,
+        choices=TimelineMode.choices,
+        default=TimelineMode.TIMELINE_BASED,
         db_index=True,
     )
     planned_start_date = models.DateField(null=True, blank=True)
@@ -124,10 +134,10 @@ class Batch(models.Model):
         self.name = self.name.strip()
         if not self.code:
             self.code = generate_unique_batch_code(self.college)
-        # Keep compatibility field is_active strictly synchronized with lifecycle_status
-        if "lifecycle_status" not in (kwargs.get("update_fields") or []) and self._state.adding:
-            if self.is_active and self.lifecycle_status == self.LifecycleStatus.INACTIVE:
-                self.lifecycle_status = self.LifecycleStatus.ACTIVE
+        if self.timeline_mode == self.TimelineMode.MANUAL_CLOSING:
+            self.duration_days = None
+            self.end_date = None
+        # Keep compatibility field is_active strictly derived from authoritative lifecycle_status
         self.is_active = self.lifecycle_status == self.LifecycleStatus.ACTIVE
         super().save(*args, **kwargs)
 

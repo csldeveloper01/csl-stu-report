@@ -28,9 +28,22 @@ class StudentProfile(models.Model):
         related_name="students",
     )
     registration_number = models.CharField(max_length=64, unique=True, db_index=True)
+    original_registration_number = models.CharField(max_length=64, blank=True, default="")
+    registration_number_changed_at = models.DateTimeField(null=True, blank=True)
+    registration_number_changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="changed_student_reg_numbers",
+    )
     mobile_number = models.CharField(max_length=24, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    @property
+    def registration_number_updated(self) -> bool:
+        return self.registration_number_changed_at is not None
 
     class Meta:
         ordering = ["registration_number"]
@@ -46,18 +59,31 @@ class StudentProfile(models.Model):
             if first_dept is not None:
                 self.department = first_dept
         if not self._state.adding and self.pk:
-            current_batch_id = (
-                StudentProfile.objects.filter(pk=self.pk).values_list("batch_id", flat=True).first()
+            current = (
+                StudentProfile.objects.filter(pk=self.pk)
+                .values("batch_id", "registration_number", "registration_number_changed_at")
+                .first()
             )
-            if current_batch_id is not None and current_batch_id != self.batch_id:
-                if not getattr(self, "_allow_controlled_batch_correction", False):
-                    raise ValidationError(
-                        "Student batch allocation is immutable and cannot be changed through normal updates."
-                    )
+            if current is not None:
+                if current["batch_id"] != self.batch_id:
+                    if not getattr(self, "_allow_controlled_batch_correction", False):
+                        raise ValidationError(
+                            "Student batch allocation is immutable and cannot be changed through normal updates."
+                        )
+                if current["registration_number"] != self.registration_number:
+                    if not getattr(self, "_allow_one_time_reg_no_update", False):
+                        raise ValidationError(
+                            "Student registration number can only be changed through the one-time update workflow."
+                        )
+                    if current["registration_number_changed_at"] is not None:
+                        raise ValidationError(
+                            "Student registration number has already been updated once and cannot be changed again."
+                        )
         try:
             super().save(*args, **kwargs)
         finally:
             self._allow_controlled_batch_correction = False
+            self._allow_one_time_reg_no_update = False
 
     def __str__(self):
         return f"{self.user.full_name} ({self.registration_number})"

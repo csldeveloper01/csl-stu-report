@@ -84,6 +84,8 @@ export type BatchLifecycleStatus =
   | 'COMPLETED'
   | 'CANCELLED';
 
+export type BatchTimelineMode = 'TIMELINE_BASED' | 'MANUAL_CLOSING';
+
 export interface BatchDepartmentSummary {
   id: string;
   name: string;
@@ -103,6 +105,7 @@ export interface Batch {
   code: string;
   timezone: string;
   lifecycle_status: BatchLifecycleStatus;
+  timeline_mode?: BatchTimelineMode;
   planned_start_date?: string | null;
   actual_start_date?: string | null;
   duration_days?: number | null;
@@ -127,6 +130,10 @@ export interface StudentRecord {
   email: string | null;
   full_name: string;
   registration_number: string;
+  original_registration_number?: string;
+  registration_number_updated?: boolean;
+  registration_number_changed_at?: string | null;
+  registration_number_changed_by_name?: string | null;
   mobile_number?: string;
   batch: string;
   batch_name: string;
@@ -157,6 +164,10 @@ export interface StudentProfileDetailsPayload {
     full_name: string;
     email: string | null;
     registration_number: string;
+    original_registration_number?: string;
+    registration_number_updated?: boolean;
+    registration_number_changed_at?: string | null;
+    registration_number_changed_by_name?: string | null;
     mobile_number?: string;
     is_active: boolean;
     onboarding_status?: OnboardingStatus;

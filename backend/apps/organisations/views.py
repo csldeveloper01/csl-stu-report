@@ -231,7 +231,7 @@ class BatchViewSet(viewsets.ModelViewSet):
     permission_classes = [IsSuperuserRole]
     serializer_class = BatchSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["college", "departments", "is_active", "lifecycle_status"]
+    filterset_fields = ["college", "departments", "is_active", "lifecycle_status", "timeline_mode"]
     search_fields = ["name", "code", "departments__name", "college__name"]
     ordering_fields = ["created_at", "name", "code"]
 
@@ -521,6 +521,12 @@ class BatchViewSet(viewsets.ModelViewSet):
 
         name = (request.data.get("name") or "").strip()
         tz_name = (request.data.get("timezone") or settings.DEFAULT_ORG_TIMEZONE).strip()
+        timeline_mode = (request.data.get("timeline_mode") or Batch.TimelineMode.TIMELINE_BASED).strip()
+        if timeline_mode not in (Batch.TimelineMode.TIMELINE_BASED, Batch.TimelineMode.MANUAL_CLOSING):
+            return Response(
+                {"error": {"code": "invalid_timeline_mode", "message": "Invalid batch timeline mode.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         planned_start_raw = request.data.get("planned_start_date")
         duration_raw = request.data.get("duration_days")
         end_date_raw = request.data.get("end_date")
@@ -560,39 +566,41 @@ class BatchViewSet(viewsets.ModelViewSet):
                 )
 
         duration_days = None
-        if duration_raw not in (None, ""):
-            try:
-                duration_days = int(duration_raw)
-            except (TypeError, ValueError):
+        end_date = None
+        if timeline_mode == Batch.TimelineMode.TIMELINE_BASED:
+            if duration_raw not in (None, ""):
+                try:
+                    duration_days = int(duration_raw)
+                except (TypeError, ValueError):
+                    return Response(
+                        {"error": {"code": "invalid_duration", "message": "Duration must be a positive integer number of days.", "details": None}},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if duration_days < 1 or duration_days > 3650:
+                    return Response(
+                        {"error": {"code": "invalid_duration", "message": "Duration must be between 1 and 3650 days.", "details": None}},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                end_date = planned_start + timedelta(days=duration_days - 1) if planned_start is not None else None
+            elif planned_start is not None and end_date_raw not in (None, ""):
+                try:
+                    end_date = dt_date.fromisoformat(str(end_date_raw))
+                except (TypeError, ValueError):
+                    return Response(
+                        {"error": {"code": "invalid_timeline", "message": "Either duration_days or a valid end_date is required.", "details": None}},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if end_date < planned_start:
+                    return Response(
+                        {"error": {"code": "invalid_timeline", "message": "End date must be on or after planned start date.", "details": None}},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                duration_days = (end_date - planned_start).days + 1
+            else:
                 return Response(
-                    {"error": {"code": "invalid_duration", "message": "Duration must be a positive integer number of days.", "details": None}},
+                    {"error": {"code": "invalid_duration", "message": "Duration in days (positive integer) is required.", "details": None}},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if duration_days < 1 or duration_days > 3650:
-                return Response(
-                    {"error": {"code": "invalid_duration", "message": "Duration must be between 1 and 3650 days.", "details": None}},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            end_date = planned_start + timedelta(days=duration_days - 1) if planned_start is not None else None
-        elif planned_start is not None and end_date_raw not in (None, ""):
-            try:
-                end_date = dt_date.fromisoformat(str(end_date_raw))
-            except (TypeError, ValueError):
-                return Response(
-                    {"error": {"code": "invalid_timeline", "message": "Either duration_days or a valid end_date is required.", "details": None}},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if end_date < planned_start:
-                return Response(
-                    {"error": {"code": "invalid_timeline", "message": "End date must be on or after planned start date.", "details": None}},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            duration_days = (end_date - planned_start).days + 1
-        else:
-            return Response(
-                {"error": {"code": "invalid_duration", "message": "Duration in days (positive integer) is required.", "details": None}},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
         tutors = []
         if tutor_ids:
@@ -609,6 +617,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             name=name,
             timezone=tz_name,
             lifecycle_status=Batch.LifecycleStatus.INACTIVE,
+            timeline_mode=timeline_mode,
             is_active=False,
             planned_start_date=planned_start,
             duration_days=duration_days,
@@ -710,11 +719,14 @@ class BatchViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        calculated_end_date = (
-            actual_start + timedelta(days=batch.duration_days - 1)
-            if batch.duration_days and batch.duration_days >= 1
-            else batch.end_date
-        )
+        if batch.timeline_mode == Batch.TimelineMode.MANUAL_CLOSING:
+            calculated_end_date = None
+        else:
+            calculated_end_date = (
+                actual_start + timedelta(days=batch.duration_days - 1)
+                if batch.duration_days and batch.duration_days >= 1
+                else batch.end_date
+            )
         if calculated_end_date and actual_start > calculated_end_date:
             return Response(
                 {"error": {"code": "invalid_timeline", "message": "Actual activation date cannot exceed the declared end date.", "details": None}},
@@ -784,6 +796,61 @@ class BatchViewSet(viewsets.ModelViewSet):
             target_id=batch.id,
             college_id=batch.college_id,
             batch_id=batch.id,
+            request=request,
+        )
+        return Response(BatchSerializer(self.get_queryset().get(id=batch.id)).data)
+
+    @action(detail=True, methods=["post"], url_path="close")
+    @transaction.atomic
+    def close(self, request, pk=None):
+        """Explicitly close an ACTIVE manual-closing batch and transition it to COMPLETED."""
+        batch = Batch.objects.select_for_update().select_related("college").get(id=pk)
+        if batch.lifecycle_status != Batch.LifecycleStatus.ACTIVE:
+            return Response(
+                {
+                    "error": {
+                        "code": "invalid_transition",
+                        "message": f"Only ACTIVE batches can be closed (current status: {batch.lifecycle_status}).",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        if batch.timeline_mode != Batch.TimelineMode.MANUAL_CLOSING:
+            return Response(
+                {
+                    "error": {
+                        "code": "invalid_timeline_mode",
+                        "message": "Timeline-based batches complete automatically on their completion date and cannot be manually closed.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if request.data.get("confirmed") is not True:
+            return Response(
+                {
+                    "error": {
+                        "code": "confirmation_required",
+                        "message": "Explicit confirmation (confirmed=true) is required to close a batch.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        now = timezone.now()
+        batch.lifecycle_status = Batch.LifecycleStatus.COMPLETED
+        batch.is_active = False
+        batch.completed_at = now
+        batch.save(update_fields=["lifecycle_status", "is_active", "completed_at", "updated_at"])
+        log_audit(
+            action="BATCH_MANUALLY_CLOSED",
+            target_type="Batch",
+            target_id=batch.id,
+            college_id=batch.college_id,
+            batch_id=batch.id,
+            after_data={"completed_at": now.isoformat(), "closed_by": request.user.email},
             request=request,
         )
         return Response(BatchSerializer(self.get_queryset().get(id=batch.id)).data)

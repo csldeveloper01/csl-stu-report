@@ -98,6 +98,7 @@ export function BatchesPage() {
   // Preparation & Activation modal
   const [prepBatch, setPrepBatch] = useState<Batch | null>(null);
   const [actualStartDate, setActualStartDate] = useState('');
+  const [closeTarget, setCloseTarget] = useState<Batch | null>(null);
 
   // Bulk / Single Delete modal
   const { selectedIds, toggleRow, toggleAllPage, clearSelection } = useBulkSelection([
@@ -115,6 +116,7 @@ export function BatchesPage() {
   const [wizDepartmentIds, setWizDepartmentIds] = useState<string[]>([]);
   const [wizName, setWizName] = useState('');
   const [wizTimezone, setWizTimezone] = useState('Asia/Kolkata');
+  const [wizTimelineMode, setWizTimelineMode] = useState<'TIMELINE_BASED' | 'MANUAL_CLOSING'>('TIMELINE_BASED');
   const [wizPlannedStart, setWizPlannedStart] = useState('');
   const [wizDurationDays, setWizDurationDays] = useState('45');
   const [wizTutorIds, setWizTutorIds] = useState<string[]>([]);
@@ -228,6 +230,7 @@ export function BatchesPage() {
     }
     setWizName('');
     setWizTimezone('Asia/Kolkata');
+    setWizTimelineMode('TIMELINE_BASED');
     setWizPlannedStart('');
     setWizDurationDays('45');
     setWizTutorIds([]);
@@ -292,8 +295,13 @@ export function BatchesPage() {
           department_ids: wizDepartmentIds,
           name: wizName.trim(),
           timezone: wizTimezone.trim(),
-          planned_start_date: wizPlannedStart || undefined,
-          duration_days: parsedWizDuration,
+          timeline_mode: wizTimelineMode,
+          ...(wizTimelineMode === 'TIMELINE_BASED'
+            ? {
+                planned_start_date: wizPlannedStart || undefined,
+                duration_days: parsedWizDuration,
+              }
+            : {}),
           tutor_ids: wizTutorIds,
         })
       ).data,
@@ -370,6 +378,24 @@ export function BatchesPage() {
       qc.invalidateQueries({ queryKey: ['superuser-overview'] });
       qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
       qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  const closeBatchMutation = useMutation({
+    mutationFn: async (id: string) =>
+      (await api.post(`/organisations/batches/${id}/close/`, { confirmed: true })).data,
+    onSuccess: (_data, id) => {
+      notify('Manual-closing batch closed and marked COMPLETED.', 'success');
+      setCloseTarget(null);
+      setPrepBatch(null);
+      qc.invalidateQueries({ queryKey: ['batches'] });
+      qc.invalidateQueries({ queryKey: ['batch-preparation', id] });
+      qc.invalidateQueries({ queryKey: ['batch-details', id] });
+      qc.invalidateQueries({ queryKey: ['superuser-overview'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-batches'] });
+      qc.invalidateQueries({ queryKey: ['college-admin-overview'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
@@ -560,11 +586,17 @@ export function BatchesPage() {
                         <p className="font-mono text-xs text-slate-500">{r.code}</p>
                       </div>
                       <p className="text-[11px] text-slate-500">
-                        {r.actual_start_date
-                          ? `Active: ${r.actual_start_date} -> ${r.end_date || '—'}`
-                          : r.planned_start_date
-                            ? `Planned: ${r.planned_start_date} -> ${r.end_date || '—'}`
-                            : 'No timeline set'}
+                        {r.timeline_mode === 'MANUAL_CLOSING'
+                          ? r.actual_start_date
+                            ? `Manual Closing · Activated ${r.actual_start_date}${r.completed_at ? ` · Closed ${r.completed_at.slice(0, 10)}` : ''}`
+                            : 'Manual Closing (no fixed end date)'
+                          : r.actual_start_date
+                            ? `Active: ${r.actual_start_date} -> ${r.end_date || '—'}`
+                            : r.planned_start_date
+                              ? `Planned: ${r.planned_start_date} -> ${r.end_date || '—'}`
+                              : r.duration_days
+                                ? `Timeline-Based · ${r.duration_days} days`
+                                : 'No timeline set'}
                       </p>
                     </div>
                   ),
@@ -658,6 +690,16 @@ export function BatchesPage() {
                             Edit
                           </Button>
                         </>
+                      )}
+                      {r.lifecycle_status === 'ACTIVE' && r.timeline_mode === 'MANUAL_CLOSING' && (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => setCloseTarget(r)}
+                          icon={<XCircle className="h-3.5 w-3.5" />}
+                        >
+                          Close Batch
+                        </Button>
                       )}
                       <Button
                         size="sm"
@@ -825,45 +867,88 @@ export function BatchesPage() {
 
           {wizardStep === 2 && (
             <div className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Input
-                  label="Duration (Calendar Days) *"
-                  type="number"
-                  min={1}
-                  max={3650}
-                  step={1}
-                  placeholder="e.g. 45"
-                  value={wizDurationDays}
-                  onChange={(e) => setWizDurationDays(e.target.value)}
-                />
-                <Input
-                  label="Planned Opening Date (Optional)"
-                  type="date"
-                  value={wizPlannedStart}
-                  onChange={(e) => setWizPlannedStart(e.target.value)}
-                />
+              <div>
+                <p className="mb-2 text-xs font-semibold text-slate-700">Batch Timeline Mode *</p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setWizTimelineMode('TIMELINE_BASED')}
+                    className={`rounded-xl border p-3.5 text-left transition ${
+                      wizTimelineMode === 'TIMELINE_BASED'
+                        ? 'border-[#114b9a] bg-sky-50/70 ring-1 ring-[#114b9a]'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <p className="text-sm font-semibold text-slate-900">Timeline-Based</p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Fixed duration in calendar days; completion date is automatically calculated and auto-completed.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWizTimelineMode('MANUAL_CLOSING')}
+                    className={`rounded-xl border p-3.5 text-left transition ${
+                      wizTimelineMode === 'MANUAL_CLOSING'
+                        ? 'border-[#114b9a] bg-sky-50/70 ring-1 ring-[#114b9a]'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <p className="text-sm font-semibold text-slate-900">Manual Closing</p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      No predefined duration or end date; remains ACTIVE until explicitly closed by Super Admin.
+                    </p>
+                  </button>
+                </div>
               </div>
-              {wizDurationDays && !isWizDurationValid && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                  Duration must be a positive whole number between 1 and 3650 days.
+
+              {wizTimelineMode === 'TIMELINE_BASED' ? (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Input
+                      label="Duration (Calendar Days) *"
+                      type="number"
+                      min={1}
+                      max={3650}
+                      step={1}
+                      placeholder="e.g. 45"
+                      value={wizDurationDays}
+                      onChange={(e) => setWizDurationDays(e.target.value)}
+                    />
+                    <Input
+                      label="Planned Opening Date (Optional)"
+                      type="date"
+                      value={wizPlannedStart}
+                      onChange={(e) => setWizPlannedStart(e.target.value)}
+                    />
+                  </div>
+                  {wizDurationDays && !isWizDurationValid && (
+                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                      Duration must be a positive whole number between 1 and 3650 days.
+                    </div>
+                  )}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
+                    <span className="text-slate-500">Calculated Completion Date (Read-Only): </span>
+                    <strong className="text-slate-900">
+                      {wizCalculatedEndDate || 'Not configured yet (set opening date later in Edit Batch or at Activation)'}
+                    </strong>
+                    {wizCalculatedEndDate && (
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Opening date counts as Day 1. When activated later, the final completion date recalculates from the
+                        actual opening date.
+                      </p>
+                    )}
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                    Each working day requires <strong>3 LeetCode</strong> and <strong>3 HackerRank</strong> problems in the
+                    batch pool before activation.
+                  </div>
+                </>
+              ) : (
+                <div className="rounded-xl border border-sky-200 bg-sky-50/60 px-4 py-3 text-xs text-sky-900">
+                  Manual Closing batches do not have a predefined duration or end date. After Super Admin activates the batch,
+                  it stays ACTIVE until Super Admin explicitly closes it using <strong>Close Batch</strong>.
                 </div>
               )}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
-                <span className="text-slate-500">Calculated Completion Date (Read-Only): </span>
-                <strong className="text-slate-900">
-                  {wizCalculatedEndDate || 'Not configured yet (set opening date later in Edit Batch or at Activation)'}
-                </strong>
-                {wizCalculatedEndDate && (
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Opening date counts as Day 1. When activated later, the final completion date recalculates from the
-                    actual opening date.
-                  </p>
-                )}
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-                Each working day requires <strong>3 LeetCode</strong> and <strong>3 HackerRank</strong> problems in the
-                batch pool before activation.
-              </div>
             </div>
           )}
 
@@ -985,11 +1070,19 @@ export function BatchesPage() {
                 </span>
               </div>
               <div className="flex items-center justify-between">
+                <span className="text-slate-500">Batch Timeline Mode</span>
+                <span className="font-semibold text-slate-900">
+                  {wizTimelineMode === 'MANUAL_CLOSING' ? 'Manual Closing' : 'Timeline-Based'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
                 <span className="text-slate-500">Planned Timeline</span>
                 <span className="font-semibold text-slate-900">
-                  {wizPlannedStart
-                    ? `${wizPlannedStart} → ${wizCalculatedEndDate} (${parsedWizDuration} days)`
-                    : `${parsedWizDuration} days (opening date not configured yet)`}
+                  {wizTimelineMode === 'MANUAL_CLOSING'
+                    ? 'Manual Closing (No predefined end date or duration)'
+                    : wizPlannedStart
+                      ? `${wizPlannedStart} → ${wizCalculatedEndDate} (${parsedWizDuration} days)`
+                      : `${parsedWizDuration} days (opening date not configured yet)`}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -1015,7 +1108,7 @@ export function BatchesPage() {
               <Button
                 disabled={
                   (wizardStep === 1 && (wizDepartmentIds.length === 0 || wizName.trim().length < 2)) ||
-                  (wizardStep === 2 && !isWizDurationValid)
+                  (wizardStep === 2 && wizTimelineMode === 'TIMELINE_BASED' && !isWizDurationValid)
                 }
                 onClick={() => setWizardStep((s) => (s < 4 ? ((s + 1) as 1 | 2 | 3 | 4) : s))}
               >
@@ -1050,9 +1143,11 @@ export function BatchesPage() {
           <div className="space-y-4">
             <BatchTimelineBar
               lifecycleStatus={prepQuery.data.batch.lifecycle_status}
+              timelineMode={prepQuery.data.batch.timeline_mode}
               plannedStart={prepQuery.data.batch.planned_start_date}
               actualStart={prepQuery.data.batch.actual_start_date}
               endDate={prepQuery.data.batch.end_date}
+              completedAt={prepQuery.data.batch.completed_at}
             />
 
             <div className="grid gap-3 sm:grid-cols-3">
@@ -1114,15 +1209,17 @@ export function BatchesPage() {
                       onChange={(e) => setActualStartDate(e.target.value)}
                     />
                   </div>
-                  {prepQuery.data.batch.duration_days && actualStartDate && (
-                    <p className="text-[11px] text-slate-500">
-                      Calculated Completion Date:{' '}
-                      <strong className="text-slate-800">
-                        {addCalendarDaysInclusive(actualStartDate, prepQuery.data.batch.duration_days)}
-                      </strong>{' '}
-                      ({prepQuery.data.batch.duration_days} days)
-                    </p>
-                  )}
+                  {prepQuery.data.batch.timeline_mode !== 'MANUAL_CLOSING' &&
+                    prepQuery.data.batch.duration_days &&
+                    actualStartDate && (
+                      <p className="text-[11px] text-slate-500">
+                        Calculated Completion Date:{' '}
+                        <strong className="text-slate-800">
+                          {addCalendarDaysInclusive(actualStartDate, prepQuery.data.batch.duration_days)}
+                        </strong>{' '}
+                        ({prepQuery.data.batch.duration_days} days)
+                      </p>
+                    )}
                 </div>
                 <div className="flex items-center gap-2">
                   <Button
@@ -1427,6 +1524,38 @@ export function BatchesPage() {
                 </div>
               ))
             )}
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(closeTarget)}
+        onClose={() => setCloseTarget(null)}
+        title="Close Manual-Closing Batch"
+        description={
+          closeTarget
+            ? `Are you sure you want to close ${closeTarget.name} (${closeTarget.code})?`
+            : undefined
+        }
+      >
+        <div className="space-y-4">
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+            Closing this batch will permanently transition it from <strong>ACTIVE</strong> to{' '}
+            <strong>COMPLETED</strong>. New coding submissions, attendance, and academic activities will be prevented, while
+            all historical records remain preserved.
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setCloseTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              loading={closeBatchMutation.isPending}
+              onClick={() => closeTarget && closeBatchMutation.mutate(closeTarget.id)}
+              icon={<XCircle className="h-4 w-4" />}
+            >
+              Confirm & Close Batch
+            </Button>
           </div>
         </div>
       </Modal>

@@ -127,6 +127,7 @@ class BatchSerializer(serializers.ModelSerializer):
             "code",
             "timezone",
             "lifecycle_status",
+            "timeline_mode",
             "planned_start_date",
             "actual_start_date",
             "duration_days",
@@ -209,20 +210,28 @@ class BatchSerializer(serializers.ModelSerializer):
                     "This batch has already been opened or closed and its details are locked."
                 )
 
-        planned_start = attrs.get(
-            "planned_start_date",
-            self.instance.planned_start_date if self.instance else None,
+        timeline_mode = attrs.get(
+            "timeline_mode",
+            self.instance.timeline_mode if self.instance else Batch.TimelineMode.TIMELINE_BASED,
         )
-        duration = attrs.get(
-            "duration_days",
-            self.instance.duration_days if self.instance else None,
-        )
+        if timeline_mode == Batch.TimelineMode.MANUAL_CLOSING:
+            attrs["duration_days"] = None
+            attrs["end_date"] = None
+        else:
+            planned_start = attrs.get(
+                "planned_start_date",
+                self.instance.planned_start_date if self.instance else None,
+            )
+            duration = attrs.get(
+                "duration_days",
+                self.instance.duration_days if self.instance else None,
+            )
 
-        if "planned_start_date" in attrs or "duration_days" in attrs:
-            if planned_start is not None and duration is not None:
-                attrs["end_date"] = planned_start + timedelta(days=duration - 1)
-            elif planned_start is None:
-                attrs["end_date"] = None
+            if "planned_start_date" in attrs or "duration_days" in attrs:
+                if planned_start is not None and duration is not None:
+                    attrs["end_date"] = planned_start + timedelta(days=duration - 1)
+                elif planned_start is None:
+                    attrs["end_date"] = None
 
         dept_ids = attrs.get("department_ids")
         if dept_ids is not None:

@@ -23,17 +23,19 @@ def get_batch_today(batch: Batch, now_utc=None) -> date:
 
 
 def ensure_batch_current_lifecycle(batch: Batch, *, now_utc=None) -> Batch:
-    """Opportunistically transition an ACTIVE batch to COMPLETED if its end_date passed in batch TZ."""
+    """Opportunistically transition an ACTIVE timeline-based batch to COMPLETED if its end_date passed in batch TZ."""
     now_utc = now_utc or timezone.now()
     if (
-        batch.lifecycle_status == Batch.LifecycleStatus.ACTIVE
+        batch.timeline_mode == Batch.TimelineMode.TIMELINE_BASED
+        and batch.lifecycle_status == Batch.LifecycleStatus.ACTIVE
         and batch.end_date is not None
         and get_batch_today(batch, now_utc) > batch.end_date
     ):
         with transaction.atomic():
             locked = Batch.objects.select_for_update().get(id=batch.id)
             if (
-                locked.lifecycle_status == Batch.LifecycleStatus.ACTIVE
+                locked.timeline_mode == Batch.TimelineMode.TIMELINE_BASED
+                and locked.lifecycle_status == Batch.LifecycleStatus.ACTIVE
                 and locked.end_date is not None
                 and get_batch_today(locked, now_utc) > locked.end_date
             ):
@@ -54,10 +56,11 @@ def ensure_batch_current_lifecycle(batch: Batch, *, now_utc=None) -> Batch:
 
 
 def complete_expired_batches(*, now_utc=None) -> int:
-    """Idempotently transition all ACTIVE batches past their end_date in their configured timezone."""
+    """Idempotently transition all ACTIVE timeline-based batches past their end_date in their configured timezone."""
     now_utc = now_utc or timezone.now()
     completed_count = 0
     candidates = Batch.objects.filter(
+        timeline_mode=Batch.TimelineMode.TIMELINE_BASED,
         lifecycle_status=Batch.LifecycleStatus.ACTIVE,
         end_date__isnull=False,
     ).select_related("college")

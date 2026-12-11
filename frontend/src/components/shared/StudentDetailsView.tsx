@@ -24,6 +24,19 @@ export function StudentDetailsView({ data }: { data: StudentProfileDetailsPayloa
             <div>
               <p className="text-slate-500">Registration Number</p>
               <p className="font-mono font-semibold text-slate-900 mt-0.5">{student.registration_number}</p>
+              {student.registration_number_updated ? (
+                <p className="mt-0.5 text-[11px] text-amber-700">
+                  Changed once from <span className="font-mono">{student.original_registration_number}</span>
+                  {student.registration_number_changed_at
+                    ? ` on ${new Date(student.registration_number_changed_at).toLocaleDateString()}`
+                    : ''}
+                  {student.registration_number_changed_by_name
+                    ? ` by ${student.registration_number_changed_by_name}`
+                    : ''}
+                </p>
+              ) : (
+                <p className="mt-0.5 text-[11px] text-slate-400">One-time update available</p>
+              )}
             </div>
             {student.email && (
               <div>
