@@ -58,6 +58,7 @@ def get_session_availability(batch: Batch, target_date: date, now_utc=None) -> d
                 "present_count": existing.present_count,
                 "absent_count": existing.absent_count,
                 "total_students": existing.total_students,
+                "without_laptop_count": existing.without_laptop_count,
             }
         if batch.lifecycle_status != Batch.LifecycleStatus.ACTIVE:
             return {
@@ -157,13 +158,22 @@ def submit_attendance_session(
 
     active_map = {str(s.id): s for s in active_students}
     marked_map: dict[str, bool] = {}
+    laptop_map: dict[str, bool | None] = {}
     for entry in records_payload or []:
         sid = str(entry.get("student_id") or "").strip()
         if sid not in active_map:
             raise ValidationError({"records": f"Student '{sid}' does not belong to this batch."})
         if "is_present" not in entry or not isinstance(entry["is_present"], bool):
             raise ValidationError({"records": "Every student must be explicitly marked Present or Absent."})
-        marked_map[sid] = entry["is_present"]
+        is_pres = entry["is_present"]
+        marked_map[sid] = is_pres
+        raw_laptop = entry.get("brought_laptop")
+        if not is_pres:
+            laptop_map[sid] = None
+        elif isinstance(raw_laptop, bool):
+            laptop_map[sid] = raw_laptop
+        else:
+            laptop_map[sid] = None
 
     missing_ids = [sid for sid in active_map if sid not in marked_map]
     if missing_ids:
@@ -177,6 +187,9 @@ def submit_attendance_session(
 
     present_count = sum(1 for v in marked_map.values() if v)
     absent_count = len(active_students) - present_count
+    without_laptop_count = sum(
+        1 for sid, is_pres in marked_map.items() if is_pres and laptop_map.get(sid) is False
+    )
 
     try:
         session_obj = AttendanceSession.objects.create(
@@ -188,6 +201,7 @@ def submit_attendance_session(
             total_students=len(active_students),
             present_count=present_count,
             absent_count=absent_count,
+            without_laptop_count=without_laptop_count,
         )
     except IntegrityError:
         raise ValidationError({"session_type": f"{session_type.title()} attendance is already submitted and locked."})
@@ -198,6 +212,7 @@ def submit_attendance_session(
                 session=session_obj,
                 student=active_map[sid],
                 is_present=is_present,
+                brought_laptop=laptop_map.get(sid),
             )
             for sid, is_present in marked_map.items()
         ],
@@ -217,6 +232,7 @@ def submit_attendance_session(
             "total_students": len(active_students),
             "present_count": present_count,
             "absent_count": absent_count,
+            "without_laptop_count": without_laptop_count,
         },
     )
     return session_obj
@@ -254,19 +270,34 @@ def get_student_attendance_summary(student: StudentProfile, *, start_date: date 
     ).values_list("date", "session_type"):
         batch_sessions_by_date.setdefault(d, set()).add(stype)
 
-    rec_by_date: dict[date, dict[str, bool]] = {}
+    rec_by_date: dict[date, dict[str, tuple[bool, bool | None]]] = {}
     for r in all_records:
         if eff_start <= r.session.date <= eff_end:
-            rec_by_date.setdefault(r.session.date, {})[r.session.session_type] = r.is_present
+            rec_by_date.setdefault(r.session.date, {})[r.session.session_type] = (r.is_present, r.brought_laptop)
+
+    def _laptop_label(pair: tuple[bool, bool | None] | None) -> str:
+        if pair is None:
+            return "NOT_RECORDED"
+        pres, lap = pair
+        if not pres:
+            return "NOT_APPLICABLE"
+        if lap is True:
+            return "BROUGHT"
+        if lap is False:
+            return "NOT_BROUGHT"
+        return "NOT_RECORDED"
 
     unrecorded_sessions = 0
+    without_laptop_sessions = sum(1 for r in all_records if r.is_present and r.brought_laptop is False)
     calendar_days = []
     cur = eff_start
     while cur <= eff_end:
         working = is_working_fn(cur)
         day_recs = rec_by_date.get(cur, {})
-        m_val = day_recs.get(AttendanceSession.SessionType.MORNING)
-        a_val = day_recs.get(AttendanceSession.SessionType.AFTERNOON)
+        m_pair = day_recs.get(AttendanceSession.SessionType.MORNING)
+        a_pair = day_recs.get(AttendanceSession.SessionType.AFTERNOON)
+        m_val = m_pair[0] if m_pair is not None else None
+        a_val = a_pair[0] if a_pair is not None else None
         submitted_types = batch_sessions_by_date.get(cur, set())
 
         if not working:
@@ -299,6 +330,8 @@ def get_student_attendance_summary(student: StudentProfile, *, start_date: date 
                 "status": day_status,
                 "morning": "PRESENT" if m_val is True else ("ABSENT" if m_val is False else "NOT_RECORDED"),
                 "afternoon": "PRESENT" if a_val is True else ("ABSENT" if a_val is False else "NOT_RECORDED"),
+                "morning_laptop": _laptop_label(m_pair),
+                "afternoon_laptop": _laptop_label(a_pair),
                 "attendance_ratio": ratio,
             }
         )
@@ -313,18 +346,19 @@ def get_student_attendance_summary(student: StudentProfile, *, start_date: date 
         "present_afternoon_sessions": present_afternoon,
         "total_afternoon_recorded": len(afternoon_records),
         "unrecorded_sessions": unrecorded_sessions,
+        "without_laptop_sessions": without_laptop_sessions,
         "formula_note": "Percentage = (Attended recorded sessions / Total recorded sessions) × 100. Unrecorded sessions are never counted as absences.",
         "calendar_days": calendar_days,
     }
 
 
 def build_attendance_export_workbook(*, batches: list[Batch], start_date: date, end_date: date) -> bytes:
-    """Generate real .xlsx attendance export with exact columns: Reg No, Name, College, Department, Batch, Morning, Afternoon, Attendance/2."""
+    """Generate real .xlsx attendance export with columns: Reg No, Name, College, Department, Batch, Morning, Afternoon, Attendance/2, Laptop Status."""
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Attendance Report"
 
-    headers = ["Reg No", "Name", "College", "Department", "Batch", "Morning", "Afternoon", "Attendance/2"]
+    headers = ["Reg No", "Name", "College", "Department", "Batch", "Morning", "Afternoon", "Attendance/2", "Laptop Status"]
     ws.append(headers)
     for col_idx in range(1, len(headers) + 1):
         cell = ws.cell(row=1, column=col_idx)
@@ -336,9 +370,12 @@ def build_attendance_export_workbook(*, batches: list[Batch], start_date: date, 
         .order_by("date")
     )
     session_ids = [s.id for s in sessions]
-    records_map: dict[tuple[str, date, str], bool] = {}
+    records_map: dict[tuple[str, date, str], tuple[bool, bool | None]] = {}
     for rec in StudentAttendance.objects.filter(session_id__in=session_ids).select_related("session"):
-        records_map[(str(rec.student_id), rec.session.date, rec.session.session_type)] = rec.is_present
+        records_map[(str(rec.student_id), rec.session.date, rec.session.session_type)] = (
+            rec.is_present,
+            rec.brought_laptop,
+        )
 
     students = list(
         StudentProfile.objects.filter(batch__in=batches, user__is_active=True)
@@ -352,10 +389,17 @@ def build_attendance_export_workbook(*, batches: list[Batch], start_date: date, 
         export_dates.append(cur)
         cur += timedelta(days=1)
 
+    without_laptop_sessions_total = 0
+
     for student in students:
         for d in export_dates:
-            m_val = records_map.get((str(student.id), d, AttendanceSession.SessionType.MORNING))
-            a_val = records_map.get((str(student.id), d, AttendanceSession.SessionType.AFTERNOON))
+            m_rec = records_map.get((str(student.id), d, AttendanceSession.SessionType.MORNING))
+            a_rec = records_map.get((str(student.id), d, AttendanceSession.SessionType.AFTERNOON))
+            m_val = m_rec[0] if m_rec else None
+            a_val = a_rec[0] if a_rec else None
+            m_lap = m_rec[1] if m_rec else None
+            a_lap = a_rec[1] if a_rec else None
+
             if len(export_dates) > 1 and m_val is None and a_val is None:
                 continue
 
@@ -363,24 +407,51 @@ def build_attendance_export_workbook(*, batches: list[Batch], start_date: date, 
             a_label = "Present" if a_val is True else ("Absent" if a_val is False else "Not Recorded")
             if m_val is None and a_val is None:
                 ratio_label = "Not Recorded"
+                laptop_label = "Not Recorded"
             else:
                 att_cnt = (1 if m_val is True else 0) + (1 if a_val is True else 0)
                 ratio_label = f"{att_cnt}/2"
+
+                present_laptops = []
+                if m_val is True:
+                    present_laptops.append(m_lap)
+                if a_val is True:
+                    present_laptops.append(a_lap)
+
+                if not present_laptops:
+                    laptop_label = "Not Applicable"
+                else:
+                    without_cnt = sum(1 for v in present_laptops if v is False)
+                    without_laptop_sessions_total += without_cnt
+                    if without_cnt > 0:
+                        laptop_label = "Did Not Bring Laptop"
+                    elif all(v is True for v in present_laptops):
+                        laptop_label = "Brought Laptop"
+                    elif any(v is True for v in present_laptops):
+                        laptop_label = "Brought Laptop"
+                    else:
+                        laptop_label = "Not Recorded"
 
             ws.append(
                 [
                     student.registration_number,
                     student.user.full_name,
                     student.batch.college.name,
-                    student.department.name,
+                    student.department.name if student.department else "-",
                     f"{student.batch.name} ({student.batch.code})",
                     m_label,
                     a_label,
                     ratio_label,
+                    laptop_label,
                 ]
             )
 
-    widths = [18, 24, 26, 22, 26, 14, 14, 15]
+    ws.append(["Summary", "", "", "", "", "", "", "", f"Did Not Bring Laptop: {without_laptop_sessions_total} session(s)"])
+    summary_row = ws.max_row
+    for col_idx in range(1, len(headers) + 1):
+        ws.cell(row=summary_row, column=col_idx).font = openpyxl.styles.Font(bold=True)
+
+    widths = [18, 24, 26, 22, 26, 14, 14, 15, 24]
     for idx, width in enumerate(widths, start=1):
         col_letter = openpyxl.utils.get_column_letter(idx)
         ws.column_dimensions[col_letter].width = width

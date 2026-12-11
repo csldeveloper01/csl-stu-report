@@ -225,6 +225,7 @@ class Notification(models.Model):
         BATCH_READY_FOR_ACTIVATION = "BATCH_READY_FOR_ACTIVATION", "Batch Ready for Activation"
         BATCH_ACTIVATED = "BATCH_ACTIVATED", "Batch Activated"
         BATCH_COMPLETED = "BATCH_COMPLETED", "Batch Completed"
+        PROJECT_ASSIGNED = "PROJECT_ASSIGNED", "Project Assigned"
         INFO = "INFO", "Information"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

@@ -295,7 +295,12 @@ class FinalReadinessVerificationTests(BasePlatformTestMixin, APITestCase):
         # Valid controlled correction to a batch associated with the student's department succeeds & creates audit trail
         from apps.organisations.models import BatchDepartment
 
-        batch_alt = Batch.objects.create(college=self.college1, name="CSE 2026 Alt")
+        batch_alt = Batch.objects.create(
+            college=self.college1,
+            name="CSE 2026 Alt",
+            lifecycle_status=Batch.LifecycleStatus.ACTIVE,
+            is_active=True,
+        )
         BatchDepartment.objects.create(batch=batch_alt, department=self.dept1)
         ok = su.post(
             f"/api/admin/students/{self.student1.id}/correct-batch/",

@@ -250,22 +250,23 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
         self.assertEqual(stu_att.data["attended_sessions"], 1)
         self.assertEqual(stu_att.data["attendance_percentage"], 100.0)
 
-        # Excel export has exact 8 columns and Unrecorded for Afternoon
+        # Excel export has exact 9 columns (including Laptop Status) and Unrecorded for Afternoon
         exp = self.cadmin_client.get(
             f"/api/college-admin/attendance/export/?batch_id={self.batch1.id}&start_date=2026-06-08&end_date=2026-06-08"
         )
         self.assertEqual(exp.status_code, status.HTTP_200_OK)
         wb = openpyxl.load_workbook(io.BytesIO(exp.content))
         ws = wb.active
-        headers = [ws.cell(row=1, column=c).value for c in range(1, 9)]
+        headers = [ws.cell(row=1, column=c).value for c in range(1, 10)]
         self.assertEqual(
             headers,
-            ["Reg No", "Name", "College", "Department", "Batch", "Morning", "Afternoon", "Attendance/2"],
+            ["Reg No", "Name", "College", "Department", "Batch", "Morning", "Afternoon", "Attendance/2", "Laptop Status"],
         )
-        rows = {ws.cell(row=r, column=1).value: [ws.cell(row=r, column=c).value for c in range(1, 9)] for r in range(2, ws.max_row + 1)}
+        rows = {ws.cell(row=r, column=1).value: [ws.cell(row=r, column=c).value for c in range(1, 10)] for r in range(2, ws.max_row + 1)}
         self.assertEqual(rows["ALPHA26001"][5], "Present")
         self.assertEqual(rows["ALPHA26001"][6], "Not Recorded")
         self.assertEqual(rows["ALPHA26001"][7], "1/2")
+        self.assertEqual(rows["ALPHA26001"][8], "Not Recorded")
 
     def create_student_user_in_batch1(self):
         from apps.accounts.models import User
@@ -634,14 +635,15 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
             format="json",
         )
         self.assertEqual(locked_patch.status_code, status.HTTP_409_CONFLICT)
-        locked_pool = self.super_client.post(
+        # Bug 3: ACTIVE batches still allow problem pool import/modification; only COMPLETED/CANCELLED are locked
+        active_pool = self.super_client.post(
             f"/api/tutor/coding/batches/{batch_id}/pool/parse/",
             {"file": SimpleUploadedFile("late.csv", b"Platform,Problem Link\n", content_type="text/csv")},
             format="multipart",
         )
-        self.assertEqual(locked_pool.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(active_pool.status_code, status.HTTP_201_CREATED)
 
-        # COMPLETED & CANCELLED batches also reject PATCH
+        # COMPLETED & CANCELLED batches reject PATCH and pool parse
         comp_b = Batch.objects.create(college=self.college1, name="Done B", lifecycle_status=Batch.LifecycleStatus.COMPLETED, is_active=False)
         BatchDepartment.objects.create(batch=comp_b, department=self.dept1)
         canc_b = Batch.objects.create(college=self.college1, name="Canc B", lifecycle_status=Batch.LifecycleStatus.CANCELLED, is_active=False)
@@ -649,6 +651,12 @@ class RedesignWorkflowsTest(BasePlatformTestMixin, APITestCase):
         for b in (comp_b, canc_b):
             r = self.super_client.patch(f"/api/organisations/batches/{b.id}/", {"name": "Nope"}, format="json")
             self.assertEqual(r.status_code, status.HTTP_409_CONFLICT)
+            rp = self.super_client.post(
+                f"/api/tutor/coding/batches/{b.id}/pool/parse/",
+                {"file": SimpleUploadedFile("locked.csv", b"Platform,Problem Link\n", content_type="text/csv")},
+                format="multipart",
+            )
+            self.assertEqual(rp.status_code, status.HTTP_409_CONFLICT)
 
         # 6. Confirmed dependency-aware deletion & bulk deletion
         empty1 = Batch.objects.create(college=self.college1, name="Empty 1", lifecycle_status=Batch.LifecycleStatus.INACTIVE, is_active=False)

@@ -158,7 +158,10 @@ export function BatchProblemPoolSection({
   if (!poolQuery.data?.batch || !poolQuery.data?.requirements) return null;
 
   const { batch, requirements, problems, import_jobs } = poolQuery.data;
-  const canModify = batch.lifecycle_status === 'INACTIVE' || batch.lifecycle_status === 'DRAFT';
+  const canModify =
+    batch.lifecycle_status === 'INACTIVE' ||
+    batch.lifecycle_status === 'DRAFT' ||
+    batch.lifecycle_status === 'ACTIVE';
 
   return (
     <div className="space-y-4">

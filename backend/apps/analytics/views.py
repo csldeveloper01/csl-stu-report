@@ -44,7 +44,7 @@ class SuperuserOverviewView(APIView):
         now_utc = timezone.now()
         complete_expired_batches(now_utc=now_utc)
 
-        all_batches = list(Batch.objects.select_related("department__college").all())
+        all_batches = list(Batch.objects.select_related("college").prefetch_related("departments").all())
         inactive_batches = [b for b in all_batches if b.lifecycle_status in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE)]
         active_batches = [b for b in all_batches if b.lifecycle_status == Batch.LifecycleStatus.ACTIVE]
         completed_batches = [b for b in all_batches if b.lifecycle_status == Batch.LifecycleStatus.COMPLETED]
@@ -537,24 +537,36 @@ class CollegeAdminCodingAnalyticsView(APIView):
         by_department = list(
             Department.objects.filter(college=college)
             .annotate(
-                total=Count("batches__coding_submissions"),
+                total=Count("students__coding_submissions", distinct=True),
                 verified=Count(
-                    "batches__coding_submissions",
-                    filter=Q(batches__coding_submissions__status=CodingSubmission.Status.VERIFIED),
+                    "students__coding_submissions",
+                    filter=Q(students__coding_submissions__status=CodingSubmission.Status.VERIFIED),
+                    distinct=True,
                 ),
             )
             .values("id", "name", "code", "total", "verified")
             .order_by("name")
         )
-        by_batch = list(
-            Batch.objects.filter(department__college=college)
+        by_batch_qs = (
+            Batch.objects.filter(college=college)
+            .prefetch_related("departments")
             .annotate(
-                total=Count("coding_submissions"),
-                verified=Count("coding_submissions", filter=Q(coding_submissions__status=CodingSubmission.Status.VERIFIED)),
+                total=Count("coding_submissions", distinct=True),
+                verified=Count("coding_submissions", filter=Q(coding_submissions__status=CodingSubmission.Status.VERIFIED), distinct=True),
             )
-            .values("id", "name", "code", "department__name", "total", "verified")
             .order_by("name")
         )
+        by_batch = [
+            {
+                "id": str(b.id),
+                "name": b.name,
+                "code": b.code,
+                "department__name": ", ".join(d.name for d in b.departments.all()),
+                "total": b.total,
+                "verified": b.verified,
+            }
+            for b in by_batch_qs
+        ]
         return Response(
             {
                 "summary": summary,

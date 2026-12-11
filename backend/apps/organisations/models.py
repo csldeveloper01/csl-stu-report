@@ -92,7 +92,7 @@ class Batch(models.Model):
     lifecycle_status = models.CharField(
         max_length=16,
         choices=LifecycleStatus.choices,
-        default=LifecycleStatus.ACTIVE,
+        default=LifecycleStatus.INACTIVE,
         db_index=True,
     )
     planned_start_date = models.DateField(null=True, blank=True)
@@ -109,7 +109,7 @@ class Batch(models.Model):
     activated_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
-    is_active = models.BooleanField(default=True, db_index=True)
+    is_active = models.BooleanField(default=False, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -126,8 +126,8 @@ class Batch(models.Model):
             self.code = generate_unique_batch_code(self.college)
         # Keep compatibility field is_active strictly synchronized with lifecycle_status
         if "lifecycle_status" not in (kwargs.get("update_fields") or []) and self._state.adding:
-            if not self.is_active and self.lifecycle_status == self.LifecycleStatus.ACTIVE:
-                self.lifecycle_status = self.LifecycleStatus.INACTIVE
+            if self.is_active and self.lifecycle_status == self.LifecycleStatus.INACTIVE:
+                self.lifecycle_status = self.LifecycleStatus.ACTIVE
         self.is_active = self.lifecycle_status == self.LifecycleStatus.ACTIVE
         super().save(*args, **kwargs)
 

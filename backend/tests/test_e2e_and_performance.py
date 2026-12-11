@@ -50,14 +50,25 @@ class EndToEndAndPerformanceTests(APITestCase):
         self.assertEqual(dept.status_code, 201)
         dept_id = dept.data["id"]
 
-        # 3. Superuser creates batch
+        # 3. Superuser creates batch & marks it active for the legacy E2E workflow
         batch = su_client.post(
             "/api/organisations/batches/",
-            {"department": dept_id, "name": "CS Batch 1"},
+            {
+                "department": dept_id,
+                "name": "CS Batch 1",
+                "planned_start_date": "2026-12-01",
+                "end_date": "2026-12-31",
+            },
             format="json",
         )
         self.assertEqual(batch.status_code, 201)
         batch_id = batch.data["id"]
+        from apps.organisations.models import Batch
+        Batch.objects.filter(id=batch_id).update(
+            lifecycle_status=Batch.LifecycleStatus.ACTIVE,
+            is_active=True,
+            actual_start_date="2026-12-01",
+        )
 
         # 4. Superuser imports students (auto-generated password RegNoLast4-MobileLast4, active immediately, no email)
         csv_data = (

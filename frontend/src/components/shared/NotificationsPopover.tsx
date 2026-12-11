@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, CheckCheck } from 'lucide-react';
+import { Bell, CheckCheck, FolderKanban } from 'lucide-react';
 import { api } from '../../api/client';
 import type { NotificationItem } from '../../types';
 
@@ -13,6 +14,7 @@ interface PopoverPosition {
 }
 
 export function NotificationsPopover() {
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<PopoverPosition>({ top: 56, left: 16, width: 352, maxHeight: 380 });
   const buttonRef = useRef<HTMLButtonElement | null>(null);
@@ -154,31 +156,48 @@ export function NotificationsPopover() {
               {items.length === 0 ? (
                 <p className="px-4 py-6 text-center text-xs text-slate-500">No notifications yet.</p>
               ) : (
-                items.map((item) => (
-                  <div
-                    key={item.id}
-                    onClick={() => {
-                      if (!item.is_read) {
-                        markRead.mutate(item.id);
-                      }
-                      setOpen(false);
-                    }}
-                    className={`cursor-pointer px-4 py-3 text-xs transition hover:bg-slate-50 ${
-                      item.is_read ? 'bg-white' : 'bg-sky-50/60'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="font-semibold text-slate-900">{item.title}</p>
-                      {!item.is_read && <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#114b9a]" />}
+                items.map((item) => {
+                  const isProjectNotif = item.notification_type === 'PROJECT_ASSIGNED';
+                  const targetRoute =
+                    typeof item.metadata?.route === 'string'
+                      ? item.metadata.route
+                      : isProjectNotif
+                        ? '/student/projects'
+                        : null;
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => {
+                        if (!item.is_read) {
+                          markRead.mutate(item.id);
+                        }
+                        setOpen(false);
+                        if (targetRoute) {
+                          navigate(targetRoute);
+                        }
+                      }}
+                      className={`cursor-pointer px-4 py-3 text-xs transition hover:bg-slate-50 ${
+                        item.is_read ? 'bg-white' : 'bg-sky-50/60'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {isProjectNotif && (
+                            <FolderKanban className="h-3.5 w-3.5 shrink-0 text-[#114b9a]" aria-hidden="true" />
+                          )}
+                          <p className="font-semibold text-slate-900">{item.title}</p>
+                        </div>
+                        {!item.is_read && <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#114b9a]" />}
+                      </div>
+                      <p className="mt-0.5 text-slate-600">{item.message}</p>
+                      {item.related_batch_name && (
+                        <p className="mt-1 text-[11px] font-medium text-slate-500">
+                          Batch: {item.related_batch_name}
+                        </p>
+                      )}
                     </div>
-                    <p className="mt-0.5 text-slate-600">{item.message}</p>
-                    {item.related_batch_name && (
-                      <p className="mt-1 text-[11px] font-medium text-slate-500">
-                        Batch: {item.related_batch_name}
-                      </p>
-                    )}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>,

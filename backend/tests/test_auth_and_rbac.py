@@ -163,7 +163,12 @@ class AuthAndPermissionsTests(BasePlatformTestMixin, APITestCase):
         # Controlled administrative batch correction succeeds for a batch sharing the student's department & writes audit log
         from apps.organisations.models import Batch, BatchDepartment
 
-        batch_alt = Batch.objects.create(college=self.college1, name="CSE 2026 Alt")
+        batch_alt = Batch.objects.create(
+            college=self.college1,
+            name="CSE 2026 Alt",
+            lifecycle_status=Batch.LifecycleStatus.ACTIVE,
+            is_active=True,
+        )
         BatchDepartment.objects.create(batch=batch_alt, department=self.dept1)
 
         good_corr = su_client.post(

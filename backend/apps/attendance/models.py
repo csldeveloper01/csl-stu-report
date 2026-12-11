@@ -28,6 +28,7 @@ class AttendanceSession(models.Model):
     total_students = models.PositiveIntegerField(default=0)
     present_count = models.PositiveIntegerField(default=0)
     absent_count = models.PositiveIntegerField(default=0)
+    without_laptop_count = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ["-date", "session_type"]
@@ -52,6 +53,7 @@ class StudentAttendance(models.Model):
     session = models.ForeignKey(AttendanceSession, on_delete=models.CASCADE, related_name="records")
     student = models.ForeignKey(StudentProfile, on_delete=models.PROTECT, related_name="attendance_records")
     is_present = models.BooleanField()
+    brought_laptop = models.BooleanField(null=True, blank=True, default=None)
 
     class Meta:
         constraints = [

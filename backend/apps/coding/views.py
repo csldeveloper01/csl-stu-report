@@ -626,10 +626,9 @@ def _authorize_batch_problem_pool_access(request, batch_id, *, require_mutable: 
             status=status.HTTP_403_FORBIDDEN,
         )
 
-    if require_mutable and (
-        batch.lifecycle_status not in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE)
-        or batch.activated_at is not None
-        or batch.activated_by_id is not None
+    if require_mutable and batch.lifecycle_status in (
+        Batch.LifecycleStatus.COMPLETED,
+        Batch.LifecycleStatus.CANCELLED,
     ):
         return None, Response(
             {

@@ -128,6 +128,9 @@ class TutorProjectViewSet(viewsets.ModelViewSet):
             },
         )
         if created:
+            from apps.accounts.notifications import notify_students_project_assigned
+
+            notify_students_project_assigned([assignment], tutor=request.user)
             log_audit(
                 action="PROJECT_ASSIGNED_TO_STUDENT",
                 target_type="ProjectAssignment",
@@ -180,6 +183,15 @@ class TutorProjectViewSet(viewsets.ModelViewSet):
         ]
         if new_assignments:
             ProjectAssignment.objects.bulk_create(new_assignments)
+            from apps.accounts.notifications import notify_students_project_assigned
+
+            created_with_rel = list(
+                ProjectAssignment.objects.filter(
+                    project=project,
+                    student_id__in=[a.student_id for a in new_assignments],
+                ).select_related("project", "student__user")
+            )
+            notify_students_project_assigned(created_with_rel, tutor=request.user)
 
         log_audit(
             action="PROJECT_ASSIGNED_TO_BATCH",

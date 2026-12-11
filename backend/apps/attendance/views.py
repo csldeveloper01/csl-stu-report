@@ -59,8 +59,10 @@ class TutorAttendanceAvailabilityView(APIView):
         )
         sessions = AttendanceSession.objects.filter(batch=batch, date=target_date).prefetch_related("records")
         rec_by_sess = {}
+        laptop_by_sess = {}
         for sess in sessions:
             rec_by_sess[sess.session_type] = {str(r.student_id): r.is_present for r in sess.records.all()}
+            laptop_by_sess[sess.session_type] = {str(r.student_id): r.brought_laptop for r in sess.records.all()}
 
         return Response(
             {
@@ -78,6 +80,8 @@ class TutorAttendanceAvailabilityView(APIView):
                         "registration_number": s.registration_number,
                         "morning_present": rec_by_sess.get(AttendanceSession.SessionType.MORNING, {}).get(str(s.id)),
                         "afternoon_present": rec_by_sess.get(AttendanceSession.SessionType.AFTERNOON, {}).get(str(s.id)),
+                        "morning_laptop": laptop_by_sess.get(AttendanceSession.SessionType.MORNING, {}).get(str(s.id)),
+                        "afternoon_laptop": laptop_by_sess.get(AttendanceSession.SessionType.AFTERNOON, {}).get(str(s.id)),
                     }
                     for s in students
                 ],
@@ -129,6 +133,7 @@ class TutorAttendanceSubmitView(APIView):
                 "total_students": session_obj.total_students,
                 "present_count": session_obj.present_count,
                 "absent_count": session_obj.absent_count,
+                "without_laptop_count": session_obj.without_laptop_count,
                 "submitted_by_name": request.user.full_name,
                 "submitted_at": session_obj.submitted_at,
             },
@@ -159,6 +164,7 @@ class TutorAttendanceSessionListView(APIView):
                     "total_students": s.total_students,
                     "present_count": s.present_count,
                     "absent_count": s.absent_count,
+                    "without_laptop_count": s.without_laptop_count,
                 }
                 for s in sessions
             ]

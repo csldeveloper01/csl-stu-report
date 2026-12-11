@@ -27,6 +27,8 @@ interface StudentTileRow {
   registration_number: string;
   morning_present: boolean | null | undefined;
   afternoon_present: boolean | null | undefined;
+  morning_laptop?: boolean | null | undefined;
+  afternoon_laptop?: boolean | null | undefined;
 }
 
 interface AvailabilityResponse {
@@ -52,6 +54,7 @@ export function TutorAttendancePage() {
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [sessionType, setSessionType] = useState<'MORNING' | 'AFTERNOON'>('MORNING');
   const [marks, setMarks] = useState<Record<string, boolean | null>>({});
+  const [laptopMarks, setLaptopMarks] = useState<Record<string, boolean | null>>({});
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   // Export modal
@@ -85,11 +88,15 @@ export function TutorAttendancePage() {
   useEffect(() => {
     if (!availQuery.data) return;
     const next: Record<string, boolean | null> = {};
+    const nextLaptop: Record<string, boolean | null> = {};
     for (const s of availQuery.data.students) {
       const existing = sessionType === 'MORNING' ? s.morning_present : s.afternoon_present;
+      const existingLaptop = sessionType === 'MORNING' ? s.morning_laptop : s.afternoon_laptop;
       next[s.student_id] = typeof existing === 'boolean' ? existing : null;
+      nextLaptop[s.student_id] = typeof existingLaptop === 'boolean' ? existingLaptop : null;
     }
     setMarks(next);
+    setLaptopMarks(nextLaptop);
   }, [availQuery.data, sessionType]);
 
   const activeSession = availQuery.data
@@ -103,23 +110,42 @@ export function TutorAttendancePage() {
     let present = 0;
     let absent = 0;
     let unmarked = 0;
+    let withoutLaptop = 0;
     const absentees: StudentTileRow[] = [];
+    const withoutLaptopStudents: StudentTileRow[] = [];
     for (const s of students) {
       const val = marks[s.student_id];
-      if (val === true) present += 1;
-      else if (val === false) {
+      const lap = laptopMarks[s.student_id];
+      if (val === true) {
+        present += 1;
+        if (lap === false) {
+          withoutLaptop += 1;
+          withoutLaptopStudents.push(s);
+        }
+      } else if (val === false) {
         absent += 1;
         absentees.push(s);
-      } else unmarked += 1;
+      } else {
+        unmarked += 1;
+      }
     }
-    return { total: students.length, present, absent, unmarked, absentees };
-  }, [availQuery.data?.students, marks]);
+    return {
+      total: students.length,
+      present,
+      absent,
+      unmarked,
+      withoutLaptop,
+      absentees,
+      withoutLaptopStudents,
+    };
+  }, [availQuery.data?.students, marks, laptopMarks]);
 
   const submitMutation = useMutation({
     mutationFn: async () => {
       const records = Object.entries(marks).map(([student_id, is_present]) => ({
         student_id,
         is_present,
+        brought_laptop: is_present === true ? (laptopMarks[student_id] ?? null) : null,
       }));
       return (
         await api.post(`/tutor/attendance/batches/${selectedBatchId}/submit/`, {
@@ -250,7 +276,11 @@ export function TutorAttendancePage() {
                     </p>
                     <p className="mt-0.5 text-xs text-slate-500">
                       {info.is_submitted
-                        ? `Locked by ${info.submitted_by_name} · ${info.present_count}/${info.total_students} Present`
+                        ? `Locked by ${info.submitted_by_name} · ${info.present_count}/${info.total_students} Present${
+                            typeof info.without_laptop_count === 'number'
+                              ? ` · ${info.without_laptop_count} No Laptop`
+                              : ''
+                          }`
                         : info.can_submit
                           ? 'Open for attendance marking'
                           : info.reason}
@@ -293,7 +323,8 @@ export function TutorAttendancePage() {
                 <p className="mt-0.5 text-xs text-slate-500">
                   Present: <strong className="text-emerald-700">{summary.present}</strong> · Absent:{' '}
                   <strong className="text-rose-700">{summary.absent}</strong> · Unmarked:{' '}
-                  <strong className="text-amber-700">{summary.unmarked}</strong>
+                  <strong className="text-amber-700">{summary.unmarked}</strong> · No Laptop:{' '}
+                  <strong className="text-amber-700">{summary.withoutLaptop}</strong>
                 </p>
               </div>
 
@@ -316,8 +347,13 @@ export function TutorAttendancePage() {
                     variant="outline"
                     onClick={() => {
                       const next: Record<string, boolean | null> = {};
-                      for (const s of availQuery.data.students) next[s.student_id] = false;
+                      const nextLap: Record<string, boolean | null> = {};
+                      for (const s of availQuery.data.students) {
+                        next[s.student_id] = false;
+                        nextLap[s.student_id] = null;
+                      }
                       setMarks(next);
+                      setLaptopMarks(nextLap);
                     }}
                     icon={<UserX className="h-3.5 w-3.5" />}
                   >
@@ -341,6 +377,7 @@ export function TutorAttendancePage() {
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
                   {availQuery.data.students.map((s) => {
                     const status = marks[s.student_id];
+                    const laptopStatus = laptopMarks[s.student_id];
                     const disabled = !activeSession?.can_submit;
                     const tileClass =
                       status === true
@@ -372,7 +409,10 @@ export function TutorAttendancePage() {
                           <button
                             type="button"
                             disabled={disabled}
-                            onClick={() => setMarks((prev) => ({ ...prev, [s.student_id]: false }))}
+                            onClick={() => {
+                              setMarks((prev) => ({ ...prev, [s.student_id]: false }));
+                              setLaptopMarks((prev) => ({ ...prev, [s.student_id]: null }));
+                            }}
                             className={`rounded-lg px-2 py-1 text-xs font-semibold transition ${
                               status === false
                                 ? 'bg-rose-600 text-white'
@@ -381,6 +421,50 @@ export function TutorAttendancePage() {
                           >
                             Absent
                           </button>
+                        </div>
+                        <div className="mt-2 border-t border-slate-200/70 pt-2">
+                          {status === false ? (
+                            <p className="text-center text-[11px] font-medium text-slate-400">
+                              Laptop: N/A (Absent)
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-1">
+                              <button
+                                type="button"
+                                disabled={disabled}
+                                onClick={() =>
+                                  setLaptopMarks((prev) => ({
+                                    ...prev,
+                                    [s.student_id]: laptopStatus === true ? null : true,
+                                  }))
+                                }
+                                className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition ${
+                                  laptopStatus === true
+                                    ? 'bg-sky-600 text-white'
+                                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-sky-50'
+                                } disabled:opacity-60`}
+                              >
+                                Brought Laptop
+                              </button>
+                              <button
+                                type="button"
+                                disabled={disabled}
+                                onClick={() =>
+                                  setLaptopMarks((prev) => ({
+                                    ...prev,
+                                    [s.student_id]: laptopStatus === false ? null : false,
+                                  }))
+                                }
+                                className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition ${
+                                  laptopStatus === false
+                                    ? 'bg-amber-600 text-white'
+                                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-amber-50'
+                                } disabled:opacity-60`}
+                              >
+                                No Laptop
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -401,7 +485,7 @@ export function TutorAttendancePage() {
         maxWidth="max-w-lg"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-2 text-center text-xs">
+          <div className="grid grid-cols-2 gap-2 text-center text-xs sm:grid-cols-4">
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
               <p className="text-slate-500">Total</p>
               <p className="text-base font-bold text-slate-900">{summary.total}</p>
@@ -414,7 +498,26 @@ export function TutorAttendancePage() {
               <p className="text-rose-700">Absent</p>
               <p className="text-base font-bold text-rose-900">{summary.absent}</p>
             </div>
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5">
+              <p className="text-amber-700">No Laptop</p>
+              <p className="text-base font-bold text-amber-900">{summary.withoutLaptop}</p>
+            </div>
           </div>
+
+          {summary.withoutLaptopStudents.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3">
+              <p className="text-xs font-semibold text-amber-900">
+                Present Without Laptop ({summary.withoutLaptopStudents.length}):
+              </p>
+              <ul className="mt-1.5 max-h-32 space-y-1 overflow-y-auto text-xs text-amber-800">
+                {summary.withoutLaptopStudents.map((s) => (
+                  <li key={s.student_id}>
+                    <span className="font-mono">{s.registration_number}</span> — {s.full_name}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {summary.absentees.length > 0 && (
             <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">

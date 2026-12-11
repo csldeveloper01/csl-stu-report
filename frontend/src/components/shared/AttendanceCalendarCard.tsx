@@ -69,7 +69,7 @@ export function AttendanceCalendarCard({
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-4">
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
             <p className="text-xs text-slate-500">Morning Sessions (08:30)</p>
             <p className="mt-1 text-base font-semibold text-slate-900">
@@ -85,6 +85,12 @@ export function AttendanceCalendarCard({
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
             <p className="text-xs text-slate-500">Absent Sessions</p>
             <p className="mt-1 text-base font-semibold text-rose-700">{attendance.absent_sessions}</p>
+          </div>
+          <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
+            <p className="text-xs text-amber-800">Without Laptop (Present)</p>
+            <p className="mt-1 text-base font-semibold text-amber-900">
+              {attendance.without_laptop_sessions ?? 0}
+            </p>
           </div>
         </div>
 
@@ -149,6 +155,15 @@ export function AttendanceCalendarCard({
                       status={SESSION_BADGE[selectedDay.morning].status}
                       label={SESSION_BADGE[selectedDay.morning].label}
                     />
+                    {selectedDay.morning === 'PRESENT' && (
+                      <span className="text-[11px] text-slate-600">
+                        ({selectedDay.morning_laptop === true
+                          ? 'Brought Laptop'
+                          : selectedDay.morning_laptop === false
+                            ? 'No Laptop'
+                            : 'Laptop: Not Recorded'})
+                      </span>
+                    )}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     {selectedDay.afternoon === 'PRESENT' ? (
@@ -163,6 +178,15 @@ export function AttendanceCalendarCard({
                       status={SESSION_BADGE[selectedDay.afternoon].status}
                       label={SESSION_BADGE[selectedDay.afternoon].label}
                     />
+                    {selectedDay.afternoon === 'PRESENT' && (
+                      <span className="text-[11px] text-slate-600">
+                        ({selectedDay.afternoon_laptop === true
+                          ? 'Brought Laptop'
+                          : selectedDay.afternoon_laptop === false
+                            ? 'No Laptop'
+                            : 'Laptop: Not Recorded'})
+                      </span>
+                    )}
                   </span>
                 </div>
               </div>

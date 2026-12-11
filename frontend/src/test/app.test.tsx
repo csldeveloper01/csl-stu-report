@@ -406,7 +406,7 @@ describe('CSL Frontend Workflows & Role Isolation', () => {
     // 1. Sample CSV generator produces exact 10 records with expected headers
     const sampleCsv = buildSampleCsvContent();
     expect(SAMPLE_CSV_ROWS).toHaveLength(10);
-    expect(sampleCsv.startsWith('full_name,registration_number,email,mobile_number\n')).toBe(true);
+    expect(sampleCsv.startsWith('full_name,registration_number,email,mobile_number,department\n')).toBe(true);
     expect(sampleCsv).toContain('26CS1048');
     expect(sampleCsv).toContain('0987650003');
 

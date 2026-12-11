@@ -72,3 +72,56 @@ def notify_superadmins_batch_ready(batch: Batch) -> None:
     ]
     if to_create:
         Notification.objects.bulk_create(to_create)
+
+
+def notify_students_project_assigned(assignments: list, *, tutor: User) -> None:
+    """Create individual in-app notifications for students newly assigned a project."""
+    if not assignments:
+        return
+
+    recipient_ids = [a.student.user_id for a in assignments]
+    existing_pairs = {
+        (rid, (meta or {}).get("project_id"))
+        for rid, meta in Notification.objects.filter(
+            recipient_id__in=recipient_ids,
+            notification_type=Notification.Type.PROJECT_ASSIGNED,
+        ).values_list("recipient_id", "metadata")
+    }
+
+    to_create = []
+    for a in assignments:
+        project = a.project
+        user_id = a.student.user_id
+        if (user_id, str(project.id)) in existing_pairs:
+            continue
+        existing_pairs.add((user_id, str(project.id)))
+
+        due_dt = a.due_date or project.due_date
+        due_str = due_dt.strftime("%Y-%m-%d") if due_dt else None
+        assigned_str = a.assigned_at.strftime("%Y-%m-%d") if a.assigned_at else None
+        deadline_clause = f" Deadline: {due_str}." if due_str else ""
+        to_create.append(
+            Notification(
+                recipient_id=user_id,
+                notification_type=Notification.Type.PROJECT_ASSIGNED,
+                title="New Project Assigned",
+                message=(
+                    f"Your tutor {tutor.full_name} has assigned you a new project: {project.title}."
+                    f"{deadline_clause} Open your projects section to view the details."
+                ),
+                batch_id=a.batch_id,
+                metadata={
+                    "project_id": str(project.id),
+                    "project_title": project.title,
+                    "assignment_id": str(a.id),
+                    "tutor_id": str(tutor.id),
+                    "tutor_name": tutor.full_name,
+                    "assigned_date": assigned_str,
+                    "due_date": due_str,
+                    "route": "/student/projects",
+                },
+            )
+        )
+
+    if to_create:
+        Notification.objects.bulk_create(to_create)

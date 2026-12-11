@@ -336,6 +336,7 @@ export interface AttendanceSessionAvailability {
   submitted_at?: string;
   present_count?: number;
   absent_count?: number;
+  without_laptop_count?: number;
   total_students?: number;
 }
 
@@ -344,6 +345,8 @@ export interface AttendanceCalendarDay {
   day_status: 'PRESENT' | 'PARTIAL' | 'ABSENT' | 'NOT_RECORDED' | 'NON_WORKING';
   morning: 'PRESENT' | 'ABSENT' | 'NOT_RECORDED';
   afternoon: 'PRESENT' | 'ABSENT' | 'NOT_RECORDED';
+  morning_laptop?: boolean | null;
+  afternoon_laptop?: boolean | null;
   is_working_day: boolean;
 }
 
@@ -351,6 +354,7 @@ export interface AttendanceSummary {
   total_recorded_sessions: number;
   attended_sessions: number;
   absent_sessions: number;
+  without_laptop_sessions?: number;
   attendance_percentage: number;
   morning_attended: number;
   morning_recorded: number;

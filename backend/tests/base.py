@@ -14,9 +14,19 @@ class BasePlatformTestMixin:
         self.college2 = College.objects.create(name="Beta Science College", code="BETA")
         self.dept1 = Department.objects.create(college=self.college1, name="Computer Science", code="CSE")
         self.dept2 = Department.objects.create(college=self.college2, name="Information Tech", code="IT")
-        self.batch1 = Batch.objects.create(college=self.college1, name="CSE 2026 A")
+        self.batch1 = Batch.objects.create(
+            college=self.college1,
+            name="CSE 2026 A",
+            lifecycle_status=Batch.LifecycleStatus.ACTIVE,
+            is_active=True,
+        )
         BatchDepartment.objects.create(batch=self.batch1, department=self.dept1)
-        self.batch2 = Batch.objects.create(college=self.college2, name="IT 2026 A")
+        self.batch2 = Batch.objects.create(
+            college=self.college2,
+            name="IT 2026 A",
+            lifecycle_status=Batch.LifecycleStatus.ACTIVE,
+            is_active=True,
+        )
         BatchDepartment.objects.create(batch=self.batch2, department=self.dept2)
 
         self.superuser = User.objects.create_superuser(
