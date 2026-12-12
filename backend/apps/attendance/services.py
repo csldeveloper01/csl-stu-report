@@ -7,7 +7,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from apps.attendance.models import AttendanceSession, StudentAttendance
+from apps.attendance.models import AttendanceScheduleConfig, AttendanceSession, StudentAttendance
 from apps.audit.services import log_audit
 from apps.coding.services import build_working_day_checker
 from apps.organisations.lifecycle import (
@@ -20,17 +20,20 @@ from apps.organisations.models import Batch
 from apps.students.models import StudentProfile
 
 MORNING_OPEN_TIME = time(8, 30)
-AFTERNOON_OPEN_TIME = time(12, 0)
+MORNING_CLOSE_TIME = time(12, 0)
+AFTERNOON_OPEN_TIME = time(13, 0)
+AFTERNOON_CLOSE_TIME = time(18, 0)
 
 
 def get_session_availability(batch: Batch, target_date: date, now_utc=None) -> dict:
-    """Compute backend-authoritative Morning (08:30) and Afternoon (12:00) session availability."""
+    """Compute backend-authoritative Morning and Afternoon session availability."""
     now_utc = now_utc or timezone.now()
     batch = ensure_batch_current_lifecycle(batch, now_utc=now_utc)
     tz = get_batch_zone(batch)
     now_local = now_utc.astimezone(tz)
     today_local = now_local.date()
     local_time = now_local.time()
+    schedule = AttendanceScheduleConfig.get_solo()
 
     is_working = build_working_day_checker(batch)(target_date)
     within_timeline = True
@@ -44,7 +47,7 @@ def get_session_availability(batch: Batch, target_date: date, now_utc=None) -> d
         for s in AttendanceSession.objects.filter(batch=batch, date=target_date).select_related("submitted_by")
     }
 
-    def _session_state(session_type: str, open_time: time) -> dict:
+    def _session_state(session_type: str, open_time: time, close_time: time) -> dict:
         existing = sessions.get(session_type)
         if existing is not None:
             return {
@@ -52,6 +55,8 @@ def get_session_availability(batch: Batch, target_date: date, now_utc=None) -> d
                 "is_submitted": True,
                 "is_locked": True,
                 "can_submit": False,
+                "open_time": open_time.strftime("%H:%M"),
+                "close_time": close_time.strftime("%H:%M"),
                 "reason": f"{session_type.title()} attendance was already submitted and locked.",
                 "submitted_by_name": existing.submitted_by.full_name,
                 "submitted_at": existing.submitted_at,
@@ -98,13 +103,27 @@ def get_session_availability(batch: Batch, target_date: date, now_utc=None) -> d
                 "is_submitted": False,
                 "is_locked": False,
                 "can_submit": False,
+                "open_time": open_time.strftime("%H:%M"),
+                "close_time": close_time.strftime("%H:%M"),
                 "reason": f"{session_type.title()} attendance opens at {open_time.strftime('%H:%M')} ({tz}).",
+            }
+        if target_date == today_local and local_time >= close_time:
+            return {
+                "session_type": session_type,
+                "is_submitted": False,
+                "is_locked": False,
+                "can_submit": False,
+                "open_time": open_time.strftime("%H:%M"),
+                "close_time": close_time.strftime("%H:%M"),
+                "reason": f"{session_type.title()} attendance closed at {close_time.strftime('%H:%M')} ({tz}).",
             }
         return {
             "session_type": session_type,
             "is_submitted": False,
             "is_locked": False,
             "can_submit": True,
+            "open_time": open_time.strftime("%H:%M"),
+            "close_time": close_time.strftime("%H:%M"),
             "reason": "",
         }
 
@@ -115,8 +134,22 @@ def get_session_availability(batch: Batch, target_date: date, now_utc=None) -> d
         "today_local": today_local.isoformat(),
         "is_working_day": is_working,
         "within_timeline": within_timeline,
-        "morning": _session_state(AttendanceSession.SessionType.MORNING, MORNING_OPEN_TIME),
-        "afternoon": _session_state(AttendanceSession.SessionType.AFTERNOON, AFTERNOON_OPEN_TIME),
+        "schedule": {
+            "morning_open_time": schedule.morning_open_time.strftime("%H:%M"),
+            "morning_close_time": schedule.morning_close_time.strftime("%H:%M"),
+            "afternoon_open_time": schedule.afternoon_open_time.strftime("%H:%M"),
+            "afternoon_close_time": schedule.afternoon_close_time.strftime("%H:%M"),
+        },
+        "morning": _session_state(
+            AttendanceSession.SessionType.MORNING,
+            schedule.morning_open_time,
+            schedule.morning_close_time,
+        ),
+        "afternoon": _session_state(
+            AttendanceSession.SessionType.AFTERNOON,
+            schedule.afternoon_open_time,
+            schedule.afternoon_close_time,
+        ),
     }
 
 

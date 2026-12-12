@@ -700,6 +700,7 @@ class BatchViewSet(viewsets.ModelViewSet):
     def activate(self, request, pk=None):
         from datetime import date as dt_date, timedelta
         from apps.coding.pool_services import calculate_batch_problem_requirements, generate_student_assignments_for_batch
+        from apps.organisations.lifecycle import get_batch_today
 
         batch = Batch.objects.select_for_update().select_related("college").get(id=pk)
         if batch.lifecycle_status not in (Batch.LifecycleStatus.DRAFT, Batch.LifecycleStatus.INACTIVE):
@@ -709,7 +710,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             )
 
         actual_start_raw = request.data.get("actual_start_date") or (
-            batch.planned_start_date.isoformat() if batch.planned_start_date else timezone.now().date().isoformat()
+            batch.planned_start_date.isoformat() if batch.planned_start_date else get_batch_today(batch).isoformat()
         )
         try:
             actual_start = dt_date.fromisoformat(str(actual_start_raw))

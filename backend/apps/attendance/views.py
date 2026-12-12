@@ -1,14 +1,15 @@
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsCollegeAdminRole, IsStudentRole, IsSuperuserRole, IsTutorRole
-from apps.attendance.models import AttendanceSession, StudentAttendance
+from apps.attendance.models import AttendanceScheduleConfig, AttendanceSession, StudentAttendance
 from apps.attendance.services import (
     build_attendance_export_workbook,
     get_session_availability,
@@ -248,3 +249,85 @@ class StudentAttendanceView(APIView):
     def get(self, request):
         student = StudentProfile.objects.select_related("batch__college").get(user=request.user)
         return Response(get_student_attendance_summary(student))
+
+
+class AttendanceScheduleConfigView(APIView):
+    """Read global attendance schedule (any authenticated user) or update it (Superuser only)."""
+
+    def get_permissions(self):
+        if self.request.method in ("PUT", "PATCH"):
+            return [IsSuperuserRole()]
+        return [IsAuthenticated()]
+
+    @staticmethod
+    def _serialize(cfg: AttendanceScheduleConfig) -> dict:
+        return {
+            "morning_open_time": cfg.morning_open_time.strftime("%H:%M"),
+            "morning_close_time": cfg.morning_close_time.strftime("%H:%M"),
+            "afternoon_open_time": cfg.afternoon_open_time.strftime("%H:%M"),
+            "afternoon_close_time": cfg.afternoon_close_time.strftime("%H:%M"),
+            "updated_at": cfg.updated_at,
+        }
+
+    @staticmethod
+    def _parse_time(raw: str | None, field: str) -> time:
+        if not raw or not isinstance(raw, str):
+            raise ValueError(f"{field} is required in HH:MM format.")
+        parts = raw.strip().split(":")
+        if len(parts) not in (2, 3):
+            raise ValueError(f"{field} must be in HH:MM format.")
+        return time(int(parts[0]), int(parts[1]))
+
+    def get(self, request):
+        cfg = AttendanceScheduleConfig.get_solo()
+        return Response(self._serialize(cfg))
+
+    def put(self, request):
+        return self._update(request)
+
+    def patch(self, request):
+        return self._update(request)
+
+    def _update(self, request):
+        cfg = AttendanceScheduleConfig.get_solo()
+        try:
+            m_open = self._parse_time(
+                request.data.get("morning_open_time", cfg.morning_open_time.strftime("%H:%M")),
+                "morning_open_time",
+            )
+            m_close = self._parse_time(
+                request.data.get("morning_close_time", cfg.morning_close_time.strftime("%H:%M")),
+                "morning_close_time",
+            )
+            a_open = self._parse_time(
+                request.data.get("afternoon_open_time", cfg.afternoon_open_time.strftime("%H:%M")),
+                "afternoon_open_time",
+            )
+            a_close = self._parse_time(
+                request.data.get("afternoon_close_time", cfg.afternoon_close_time.strftime("%H:%M")),
+                "afternoon_close_time",
+            )
+        except (ValueError, TypeError) as exc:
+            return Response(
+                {"error": {"code": "invalid_time", "message": str(exc), "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if m_open >= m_close:
+            return Response(
+                {"error": {"code": "invalid_range", "message": "Morning opening time must be earlier than morning closing time.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if a_open >= a_close:
+            return Response(
+                {"error": {"code": "invalid_range", "message": "Afternoon opening time must be earlier than afternoon closing time.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        cfg.morning_open_time = m_open
+        cfg.morning_close_time = m_close
+        cfg.afternoon_open_time = a_open
+        cfg.afternoon_close_time = a_close
+        cfg.updated_by = request.user
+        cfg.save()
+        return Response(self._serialize(cfg))

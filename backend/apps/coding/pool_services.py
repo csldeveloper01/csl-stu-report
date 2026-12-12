@@ -21,6 +21,14 @@ SUPPORTED_PLATFORMS = {
 def compute_working_dates(batch: Batch, *, start_date: date | None = None, end_date: date | None = None) -> list[date]:
     s_date = start_date or batch.actual_start_date or batch.planned_start_date
     e_date = end_date or batch.end_date
+    if (
+        s_date
+        and not e_date
+        and batch.timeline_mode == Batch.TimelineMode.TIMELINE_BASED
+        and batch.duration_days
+        and batch.duration_days >= 1
+    ):
+        e_date = s_date + timedelta(days=batch.duration_days - 1)
     if not s_date or not e_date or e_date < s_date:
         return []
     is_working = build_working_day_checker(batch)

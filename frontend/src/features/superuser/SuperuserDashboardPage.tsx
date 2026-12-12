@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Building2, FileSpreadsheet, GraduationCap, Layers, RotateCcw, Users } from 'lucide-react';
+import { AlertTriangle, Building2, Clock, FileSpreadsheet, GraduationCap, Layers, RotateCcw, Users } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import { Card, CardContent, CardHeader, CardTitle, StatCard } from '../../components/ui/Card';
@@ -232,6 +232,18 @@ export function SuperuserDashboardPage() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Clock className="h-5 w-5 text-indigo-600" />
+            Global Attendance Schedule
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <AttendanceScheduleSettingsCard />
+        </CardContent>
+      </Card>
+
       <Card className="border-red-200 bg-red-50/40">
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
@@ -323,6 +335,77 @@ export function SuperuserDashboardPage() {
           </div>
         </div>
       </Modal>
+    </div>
+  );
+}
+
+function AttendanceScheduleSettingsCard() {
+  const { notify } = useToast();
+  const qc = useQueryClient();
+  const [mOpen, setMOpen] = useState('08:30');
+  const [mClose, setMClose] = useState('12:00');
+  const [aOpen, setAOpen] = useState('13:00');
+  const [aClose, setAClose] = useState('18:00');
+
+  const scheduleQuery = useQuery({
+    queryKey: ['attendance-schedule'],
+    queryFn: async () =>
+      (
+        await api.get<{
+          morning_open_time: string;
+          morning_close_time: string;
+          afternoon_open_time: string;
+          afternoon_close_time: string;
+        }>('/attendance/schedule/')
+      ).data,
+  });
+
+  useEffect(() => {
+    if (scheduleQuery.data) {
+      setMOpen(scheduleQuery.data.morning_open_time);
+      setMClose(scheduleQuery.data.morning_close_time);
+      setAOpen(scheduleQuery.data.afternoon_open_time);
+      setAClose(scheduleQuery.data.afternoon_close_time);
+    }
+  }, [scheduleQuery.data]);
+
+  const saveMutation = useMutation({
+    mutationFn: async () =>
+      (
+        await api.put('/attendance/schedule/', {
+          morning_open_time: mOpen,
+          morning_close_time: mClose,
+          afternoon_open_time: aOpen,
+          afternoon_close_time: aClose,
+        })
+      ).data,
+    onSuccess: () => {
+      notify('Global attendance schedule updated.', 'success');
+      qc.invalidateQueries({ queryKey: ['attendance-schedule'] });
+      qc.invalidateQueries({ queryKey: ['tutor-attendance'] });
+    },
+    onError: (err) => notify(extractApiError(err), 'error'),
+  });
+
+  if (scheduleQuery.isLoading) return <LoadingState message="Loading attendance schedule..." />;
+  if (scheduleQuery.isError) return <ErrorState message={extractApiError(scheduleQuery.error)} onRetry={scheduleQuery.refetch} />;
+
+  return (
+    <div className="space-y-4">
+      <p className="text-xs text-slate-500">
+        Configure global morning and afternoon attendance windows (in each batch&apos;s configured timezone). Opening time is inclusive; closing time is exclusive.
+      </p>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Input label="Morning opens at" type="time" value={mOpen} onChange={(e) => setMOpen(e.target.value)} />
+        <Input label="Morning closes at" type="time" value={mClose} onChange={(e) => setMClose(e.target.value)} />
+        <Input label="Afternoon opens at" type="time" value={aOpen} onChange={(e) => setAOpen(e.target.value)} />
+        <Input label="Afternoon closes at" type="time" value={aClose} onChange={(e) => setAClose(e.target.value)} />
+      </div>
+      <div className="flex justify-end">
+        <Button size="sm" loading={saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+          Save Schedule
+        </Button>
+      </div>
     </div>
   );
 }

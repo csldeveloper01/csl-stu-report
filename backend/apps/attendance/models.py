@@ -1,4 +1,5 @@
 import uuid
+from datetime import time
 
 from django.conf import settings
 from django.db import models
@@ -65,3 +66,35 @@ class StudentAttendance(models.Model):
 
     def __str__(self):
         return f"{self.session} -> {self.student.registration_number}: {'P' if self.is_present else 'A'}"
+
+
+class AttendanceScheduleConfig(models.Model):
+    """Global singleton configuration for Morning and Afternoon attendance windows."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    morning_open_time = models.TimeField(default=time(8, 30))
+    morning_close_time = models.TimeField(default=time(12, 0))
+    afternoon_open_time = models.TimeField(default=time(13, 0))
+    afternoon_close_time = models.TimeField(default=time(18, 0))
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="updated_attendance_schedules",
+    )
+
+    class Meta:
+        verbose_name = "Attendance Schedule Configuration"
+
+    @classmethod
+    def get_solo(cls) -> "AttendanceScheduleConfig":
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def __str__(self):
+        return (
+            f"Morning {self.morning_open_time.strftime('%H:%M')}-{self.morning_close_time.strftime('%H:%M')}, "
+            f"Afternoon {self.afternoon_open_time.strftime('%H:%M')}-{self.afternoon_close_time.strftime('%H:%M')}"
+        )

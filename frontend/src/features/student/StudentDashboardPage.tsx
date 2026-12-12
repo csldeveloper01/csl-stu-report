@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { BookOpen, Code2, FolderGit2, ShieldCheck } from 'lucide-react';
+import { BookOpen, CalendarClock, Code2, FolderGit2, Info, ShieldCheck } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle, StatCard } from '../../components/ui/Card';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -72,10 +73,65 @@ interface StudentDashboardResponse {
 }
 
 export function StudentDashboardPage() {
+  const { user } = useAuth();
+  const orgCtx = user?.organisational_context as Record<string, any> | null | undefined;
+  const batchStatus = orgCtx?.batch_lifecycle_status as string | undefined;
+  const batchIsActive = orgCtx?.batch_is_active as boolean | undefined;
+  const hasNoBatch = orgCtx === null;
+  const hasActiveBatch = !hasNoBatch && (batchStatus === undefined || batchStatus === 'ACTIVE' || (batchStatus == null && batchIsActive !== false));
+
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['student-dashboard'],
     queryFn: async () => (await api.get<StudentDashboardResponse>('/student/dashboard/')).data,
+    enabled: hasActiveBatch,
   });
+
+  if (hasNoBatch) {
+    return (
+      <Card className="mx-auto mt-8 max-w-xl">
+        <CardContent className="flex flex-col items-center gap-3 py-10 text-center">
+          <Info className="h-10 w-10 text-slate-400" />
+          <h2 className="text-lg font-semibold text-slate-900">No Active Batch Allocation</h2>
+          <p className="text-sm text-slate-600">Sorry, you are not committed to any active batches.</p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (batchStatus === 'DRAFT' || batchStatus === 'INACTIVE') {
+    return (
+      <Card className="mx-auto mt-8 max-w-xl">
+        <CardContent className="flex flex-col items-center gap-3 py-10 text-center">
+          <CalendarClock className="h-10 w-10 text-indigo-500" />
+          <h2 className="text-lg font-semibold text-slate-900">Batch Upcoming</h2>
+          <p className="text-sm text-slate-600">
+            Your batch is upcoming. You will be able to access your learning dashboard once the batch is activated.
+          </p>
+          <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-left text-xs text-slate-600 space-y-1">
+            <div><span className="font-medium text-slate-800">Batch:</span> {orgCtx?.batch_name} ({orgCtx?.batch_code})</div>
+            {orgCtx?.batch_planned_start_date && (
+              <div><span className="font-medium text-slate-800">Planned Start Date:</span> {orgCtx.batch_planned_start_date}</div>
+            )}
+            <div><span className="font-medium text-slate-800">Status:</span> {batchStatus}</div>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!hasActiveBatch) {
+    return (
+      <Card className="mx-auto mt-8 max-w-xl">
+        <CardContent className="flex flex-col items-center gap-3 py-10 text-center">
+          <Info className="h-10 w-10 text-slate-400" />
+          <h2 className="text-lg font-semibold text-slate-900">Batch Unavailable</h2>
+          <p className="text-sm text-slate-600">
+            Your batch ({orgCtx?.batch_name || 'Assigned Batch'}) is currently {batchStatus ? batchStatus.toLowerCase() : 'inactive'} and your learning dashboard is no longer active.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
 
   if (isLoading) return <LoadingState message="Loading your academic dashboard..." />;
   if (isError) return <ErrorState message={extractApiError(error)} onRetry={refetch} />;

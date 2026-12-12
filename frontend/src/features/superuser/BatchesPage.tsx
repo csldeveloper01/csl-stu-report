@@ -256,7 +256,7 @@ export function BatchesPage() {
 
   const openPreparation = (b: Batch) => {
     setPrepBatch(b);
-    setActualStartDate(b.actual_start_date || b.planned_start_date || new Date().toISOString().slice(0, 10));
+    setActualStartDate(b.actual_start_date || b.planned_start_date || new Date().toLocaleDateString('en-CA'));
   };
 
   const onEditSubmit = async (values: z.infer<typeof editBatchSchema>) => {

@@ -1,0 +1,187 @@
+from datetime import date, time, timedelta
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from apps.attendance.models import AttendanceScheduleConfig
+from apps.attendance.services import get_session_availability
+from apps.coding.models import BatchProblem
+from apps.coding.pool_services import calculate_batch_problem_requirements
+from apps.organisations.models import Batch, College, Department
+from apps.students.models import StudentProfile
+
+User = get_user_model()
+
+
+class FocusedBugfixesTests(TestCase):
+    def setUp(self):
+        self.client = APIClient(HTTP_X_FORWARDED_PROTO="https")
+        self.superuser = User.objects.create_user(
+            email="su@csl.test",
+            password="StrongPassword123!",
+            full_name="Super User",
+            role=User.Role.SUPERUSER,
+            onboarding_status=User.OnboardingStatus.ACTIVE,
+            is_active=True,
+        )
+        self.college = College.objects.create(name="Test College", code="TC01", is_active=True)
+        self.dept = Department.objects.create(college=self.college, name="CSE", code="CSE", is_active=True)
+
+    def test_batch_preparation_duration_without_end_date_computes_working_days(self):
+        batch = Batch.objects.create(
+            college=self.college,
+            name="Prep Batch",
+            code="PB01",
+            timeline_mode=Batch.TimelineMode.TIMELINE_BASED,
+            planned_start_date=date(2026, 12, 14),  # Monday
+            duration_days=5,
+            end_date=None,
+            lifecycle_status=Batch.LifecycleStatus.INACTIVE,
+            is_active=False,
+        )
+        batch.departments.add(self.dept)
+        reqs = calculate_batch_problem_requirements(batch)
+        self.assertEqual(reqs["working_days"], 5)
+        self.assertGreater(reqs["required_leetcode"], 0)
+
+    def test_same_day_batch_activation(self):
+        today = date(2026, 12, 12)
+        batch = Batch.objects.create(
+            college=self.college,
+            name="Same Day Batch",
+            code="SD01",
+            timeline_mode=Batch.TimelineMode.TIMELINE_BASED,
+            planned_start_date=today,
+            duration_days=3,
+            end_date=today + timedelta(days=2),
+            lifecycle_status=Batch.LifecycleStatus.INACTIVE,
+            is_active=False,
+        )
+        batch.departments.add(self.dept)
+        reqs = calculate_batch_problem_requirements(batch)
+        for i in range(reqs["required_leetcode"]):
+            BatchProblem.objects.create(
+                batch=batch,
+                platform="LEETCODE",
+                problem_url=f"https://leetcode.com/problems/p{i}/",
+                imported_by=self.superuser,
+                is_validated=True,
+            )
+        for i in range(reqs["required_hackerrank"]):
+            BatchProblem.objects.create(
+                batch=batch,
+                platform="HACKERRANK",
+                problem_url=f"https://www.hackerrank.com/challenges/p{i}/problem",
+                imported_by=self.superuser,
+                is_validated=True,
+            )
+        self.client.force_authenticate(user=self.superuser)
+        res = self.client.post(f"/api/organisations/batches/{batch.id}/activate/", {}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        batch.refresh_from_db()
+        self.assertEqual(batch.lifecycle_status, Batch.LifecycleStatus.ACTIVE)
+        self.assertTrue(batch.is_active)
+        self.assertEqual(batch.actual_start_date, today)
+        self.assertIsNotNone(batch.activated_at)
+        self.assertEqual(batch.activated_by_id, self.superuser.id)
+
+    def test_student_login_context_includes_batch_lifecycle(self):
+        inactive_batch = Batch.objects.create(
+            college=self.college,
+            name="Upcoming Batch",
+            code="UP01",
+            planned_start_date=date(2026, 12, 20),
+            duration_days=10,
+            lifecycle_status=Batch.LifecycleStatus.INACTIVE,
+            is_active=False,
+        )
+        inactive_batch.departments.add(self.dept)
+        stu_user = User.objects.create_user(
+            email="stu1@csl.test",
+            password="StrongPassword123!",
+            full_name="Student One",
+            role=User.Role.STUDENT,
+            onboarding_status=User.OnboardingStatus.ACTIVE,
+            is_active=True,
+        )
+        StudentProfile.objects.create(
+            user=stu_user,
+            batch=inactive_batch,
+            department=self.dept,
+            registration_number="REG001",
+        )
+        res = self.client.post(
+            "/api/auth/login/",
+            {"login_type": "STUDENT", "registration_number": "REG001", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        ctx = res.data["user"]["organisational_context"]
+        self.assertEqual(ctx["batch_lifecycle_status"], "INACTIVE")
+        self.assertFalse(ctx["batch_is_active"])
+        self.assertEqual(ctx["batch_planned_start_date"], "2026-12-20")
+
+        # Protected academic endpoint remains blocked for inactive batch
+        self.client.force_authenticate(user=stu_user)
+        dash_res = self.client.get("/api/student/dashboard/")
+        self.assertEqual(dash_res.status_code, 403)
+
+    def test_attendance_schedule_defaults_and_update(self):
+        cfg = AttendanceScheduleConfig.get_solo()
+        self.assertEqual(cfg.afternoon_open_time, time(13, 0))
+
+        self.client.force_authenticate(user=self.superuser)
+        # Invalid range rejected
+        bad = self.client.put(
+            "/api/attendance/schedule/",
+            {
+                "morning_open_time": "12:00",
+                "morning_close_time": "09:00",
+                "afternoon_open_time": "13:00",
+                "afternoon_close_time": "18:00",
+            },
+            format="json",
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # Valid update
+        ok = self.client.put(
+            "/api/attendance/schedule/",
+            {
+                "morning_open_time": "09:00",
+                "morning_close_time": "12:30",
+                "afternoon_open_time": "13:00",
+                "afternoon_close_time": "17:30",
+            },
+            format="json",
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.data["morning_open_time"], "09:00")
+        self.assertEqual(ok.data["afternoon_open_time"], "13:00")
+
+        # Non-superuser cannot update
+        tutor = User.objects.create_user(
+            email="tutor@csl.test",
+            password="StrongPassword123!",
+            full_name="Tutor",
+            role=User.Role.TUTOR,
+            onboarding_status=User.OnboardingStatus.ACTIVE,
+            is_active=True,
+        )
+        self.client.force_authenticate(user=tutor)
+        forbidden = self.client.put(
+            "/api/attendance/schedule/",
+            {
+                "morning_open_time": "08:00",
+                "morning_close_time": "12:00",
+                "afternoon_open_time": "13:00",
+                "afternoon_close_time": "18:00",
+            },
+            format="json",
+        )
+        self.assertEqual(forbidden.status_code, 403)

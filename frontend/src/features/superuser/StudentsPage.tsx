@@ -237,8 +237,10 @@ export function StudentsPage() {
   });
 
   const batchOptions = (batchesQuery.data || [])
-    .filter((b) => b.is_active)
-    .map((b) => ({ value: b.id, label: `${b.college_name} · ${b.name} (${b.code})` }));
+    .map((b) => ({
+      value: b.id,
+      label: `${b.college_name} · ${b.name} (${b.code})${b.lifecycle_status && b.lifecycle_status !== 'ACTIVE' ? ` [${b.lifecycle_status}]` : ''}`,
+    }));
 
   return (
     <div className="space-y-5">

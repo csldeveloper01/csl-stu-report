@@ -10,6 +10,7 @@ from rest_framework.response import Response
 
 from apps.accounts.views import AdminEmailDiagnosticsView, AdminInvitationOutboxProcessView
 from apps.analytics.views import SuperuserOverviewView
+from apps.attendance.views import AttendanceScheduleConfigView
 from apps.organisations.views import AdminDangerZoneResetExecuteView, AdminDangerZoneResetPreviewView
 
 @api_view(["GET"])
@@ -40,6 +41,7 @@ urlpatterns = [
     path("api/admin/college-admins/", include("apps.organisations.college_admin_urls")),
     path("api/admin/super-admins/", include("apps.accounts.admin_urls")),
     path("api/admin/attendance/", include("apps.attendance.admin_urls")),
+    path("api/attendance/schedule/", AttendanceScheduleConfigView.as_view(), name="attendance-schedule-config"),
     path("api/admin/assessments/", include("apps.assessments.admin_urls")),
     path("api/tutor/", include("apps.tutors.urls")),
     path("api/tutor/coding/", include("apps.coding.tutor_urls")),
