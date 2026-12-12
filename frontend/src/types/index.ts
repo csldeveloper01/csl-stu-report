@@ -133,6 +133,7 @@ export interface StudentRecord {
   original_registration_number?: string;
   registration_number_updated?: boolean;
   registration_number_changed_at?: string | null;
+  registration_number_changed_by?: string | null;
   registration_number_changed_by_name?: string | null;
   mobile_number?: string;
   batch: string;

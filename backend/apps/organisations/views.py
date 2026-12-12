@@ -666,12 +666,23 @@ class BatchViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="preparation")
     def preparation(self, request, pk=None):
+        from datetime import date as dt_date
         from apps.coding.models import ProblemPoolImportJob
         from apps.coding.pool_services import calculate_batch_problem_requirements
         from apps.organisations.lifecycle import ensure_batch_current_lifecycle
 
         batch = ensure_batch_current_lifecycle(self.get_object())
-        reqs = calculate_batch_problem_requirements(batch)
+        start_date_param = request.query_params.get("start_date")
+        start_date_override = None
+        if start_date_param:
+            try:
+                start_date_override = dt_date.fromisoformat(str(start_date_param))
+            except ValueError:
+                return Response(
+                    {"error": {"code": "invalid_date", "message": "Invalid start_date (YYYY-MM-DD).", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        reqs = calculate_batch_problem_requirements(batch, start_date=start_date_override)
         tutors = TutorBatchAssignment.objects.filter(batch=batch, is_active=True).select_related("tutor")
         imports = ProblemPoolImportJob.objects.filter(batch=batch).select_related("uploaded_by").order_by("-created_at")[:10]
         return Response(

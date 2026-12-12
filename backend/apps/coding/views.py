@@ -647,10 +647,22 @@ class TutorBatchProblemPoolView(APIView):
     permission_classes = [IsSuperuserOrTutorRole]
 
     def get(self, request, batch_id):
+        from datetime import date as dt_date
+
         batch, err = _authorize_batch_problem_pool_access(request, batch_id, require_mutable=False)
         if err is not None:
             return err
-        reqs = calculate_batch_problem_requirements(batch)
+        start_date_param = request.query_params.get("start_date")
+        start_date_override = None
+        if start_date_param:
+            try:
+                start_date_override = dt_date.fromisoformat(str(start_date_param))
+            except ValueError:
+                return Response(
+                    {"error": {"code": "invalid_date", "message": "Invalid start_date (YYYY-MM-DD).", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        reqs = calculate_batch_problem_requirements(batch, start_date=start_date_override)
         problems = list(BatchProblem.objects.filter(batch=batch).order_by("platform", "imported_at"))
         lc_idx = 0
         hr_idx = 0

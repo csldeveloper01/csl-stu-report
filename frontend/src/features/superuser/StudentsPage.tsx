@@ -86,6 +86,7 @@ export function StudentsPage() {
   const [regNoTarget, setRegNoTarget] = useState<StudentRecord | null>(null);
   const [newRegNo, setNewRegNo] = useState('');
   const [regNoReason, setRegNoReason] = useState('');
+  const [regNoConfirmed, setRegNoConfirmed] = useState(false);
 
   const studentDetailQuery = useQuery({
     queryKey: ['admin-student-details', detailTarget?.id],
@@ -187,6 +188,7 @@ export function StudentsPage() {
       setRegNoTarget(null);
       setNewRegNo('');
       setRegNoReason('');
+      setRegNoConfirmed(false);
       if (updated && detailTarget?.id === updated.id) {
         setDetailTarget(updated);
       }
@@ -425,6 +427,7 @@ export function StudentsPage() {
                             setRegNoTarget(r);
                             setNewRegNo(r.registration_number);
                             setRegNoReason('');
+                            setRegNoConfirmed(false);
                           }}
                         >
                           {r.registration_number_updated ? 'Reg No Locked' : 'Update Reg No'}
@@ -613,18 +616,34 @@ export function StudentsPage() {
             onChange={(e) => setNewRegNo(e.target.value)}
           />
           <Textarea
-            label="Reason (Optional)"
+            label="Audit Reason *"
             rows={2}
-            placeholder="e.g. Typo during initial student onboarding..."
+            placeholder="Explain why the registration number needs one-time correction..."
             value={regNoReason}
             onChange={(e) => setRegNoReason(e.target.value)}
           />
+          <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={regNoConfirmed}
+              onChange={(e) => setRegNoConfirmed(e.target.checked)}
+            />
+            <span>
+              I confirm this one-time registration number correction. Further edits will be permanently locked.
+            </span>
+          </label>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" type="button" onClick={() => setRegNoTarget(null)}>Cancel</Button>
             <Button
               variant="danger"
               loading={updateRegNoMutation.isPending}
-              disabled={!newRegNo.trim() || newRegNo.trim().toUpperCase() === regNoTarget?.registration_number}
+              disabled={
+                !newRegNo.trim() ||
+                !regNoReason.trim() ||
+                !regNoConfirmed ||
+                newRegNo.trim().toUpperCase() === regNoTarget?.registration_number
+              }
               onClick={() => updateRegNoMutation.mutate()}
             >
               Confirm One-Time Update
@@ -693,7 +712,34 @@ export function StudentsPage() {
         ) : studentDetailQuery.isError ? (
           <ErrorState message={extractApiError(studentDetailQuery.error)} onRetry={studentDetailQuery.refetch} />
         ) : studentDetailQuery.data ? (
-          <StudentDetailsView data={studentDetailQuery.data} />
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+              <div>
+                <span className="text-slate-500">Registration Number: </span>
+                <strong className="font-mono text-slate-900">{studentDetailQuery.data.student.registration_number}</strong>
+                {studentDetailQuery.data.student.registration_number_updated && (
+                  <span className="ml-2 text-slate-600">
+                    (One-time correction used · Original: <span className="font-mono">{studentDetailQuery.data.student.original_registration_number}</span>)
+                  </span>
+                )}
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={Boolean(studentDetailQuery.data.student.registration_number_updated)}
+                onClick={() => {
+                  if (!detailTarget) return;
+                  setRegNoTarget(detailTarget);
+                  setNewRegNo(studentDetailQuery.data.student.registration_number);
+                  setRegNoReason('');
+                  setRegNoConfirmed(false);
+                }}
+              >
+                {studentDetailQuery.data.student.registration_number_updated ? 'Reg No Locked' : 'Update Reg No (One-Time)'}
+              </Button>
+            </div>
+            <StudentDetailsView data={studentDetailQuery.data} />
+          </div>
         ) : null}
       </Modal>
 

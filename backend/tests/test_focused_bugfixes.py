@@ -185,3 +185,97 @@ class FocusedBugfixesTests(TestCase):
             format="json",
         )
         self.assertEqual(forbidden.status_code, 403)
+
+    def test_preparation_with_start_date_and_parse_confirm_persistence(self):
+        batch = Batch.objects.create(
+            college=self.college,
+            name="No Start Date Batch",
+            code="NSD01",
+            timeline_mode=Batch.TimelineMode.TIMELINE_BASED,
+            planned_start_date=None,
+            duration_days=5,
+            end_date=None,
+            lifecycle_status=Batch.LifecycleStatus.INACTIVE,
+            is_active=False,
+        )
+        batch.departments.add(self.dept)
+        self.client.force_authenticate(user=self.superuser)
+
+        # Parse CSV (preview only, does not persist BatchProblem)
+        csv_content = (
+            b"Platform,Problem Link\n"
+            b"LEETCODE,https://leetcode.com/problems/two-sum/\n"
+            b"LEETCODE,https://leetcode.com/problems/two-sum/\n"
+            b"HACKERRANK,https://www.hackerrank.com/challenges/solve-me-first/problem\n"
+            b"LEETCODE,not-a-valid-url\n"
+        )
+        upload = SimpleUploadedFile("pool.csv", csv_content, content_type="text/csv")
+        parse_res = self.client.post(f"/api/tutor/coding/batches/{batch.id}/pool/parse/", {"file": upload}, format="multipart")
+        self.assertEqual(parse_res.status_code, 201, parse_res.data)
+        self.assertEqual(BatchProblem.objects.filter(batch=batch).count(), 0)
+
+        # Confirm persists only valid unique problems
+        job_id = parse_res.data["job_id"]
+        confirm_res = self.client.post(
+            f"/api/tutor/coding/batches/{batch.id}/pool/confirm/",
+            {"job_id": job_id},
+            format="json",
+        )
+        self.assertEqual(confirm_res.status_code, 200, confirm_res.data)
+        self.assertEqual(confirm_res.data["created_count"], 2)
+        self.assertEqual(BatchProblem.objects.filter(batch=batch).count(), 2)
+
+        # Preparation with start_date computes working days & requirements accurately
+        prep_res = self.client.get(
+            f"/api/organisations/batches/{batch.id}/preparation/",
+            {"start_date": "2026-12-14"},
+        )
+        self.assertEqual(prep_res.status_code, 200, prep_res.data)
+        reqs = prep_res.data["requirements"]
+        self.assertEqual(reqs["working_days"], 5)
+        self.assertGreater(reqs["required_leetcode"], 0)
+        self.assertEqual(reqs["imported_leetcode"], 1)
+        self.assertEqual(reqs["imported_hackerrank"], 1)
+
+    def test_registration_number_correction_metadata_and_idempotency(self):
+        batch = Batch.objects.create(
+            college=self.college,
+            name="Reg Batch",
+            code="RB01",
+            lifecycle_status=Batch.LifecycleStatus.ACTIVE,
+            is_active=True,
+        )
+        batch.departments.add(self.dept)
+        stu_user = User.objects.create_user(
+            email="regstu@csl.test",
+            password="StrongPassword123!",
+            full_name="Reg Student",
+            role=User.Role.STUDENT,
+            onboarding_status=User.OnboardingStatus.ACTIVE,
+            is_active=True,
+        )
+        student = StudentProfile.objects.create(
+            user=stu_user,
+            batch=batch,
+            department=self.dept,
+            registration_number="OLDREG01",
+        )
+        self.client.force_authenticate(user=self.superuser)
+        ok_res = self.client.post(
+            f"/api/admin/students/{student.id}/update-registration-number/",
+            {"registration_number": "NEWREG01", "reason": "Typo fix"},
+            format="json",
+        )
+        self.assertEqual(ok_res.status_code, 200, ok_res.data)
+        self.assertEqual(ok_res.data["registration_number"], "NEWREG01")
+        self.assertEqual(ok_res.data["original_registration_number"], "OLDREG01")
+        self.assertEqual(str(ok_res.data["registration_number_changed_by"]), str(self.superuser.id))
+        self.assertTrue(ok_res.data["registration_number_updated"])
+
+        # Second attempt rejected
+        second_res = self.client.post(
+            f"/api/admin/students/{student.id}/update-registration-number/",
+            {"registration_number": "NEWREG02", "reason": "Second try"},
+            format="json",
+        )
+        self.assertEqual(second_res.status_code, 409)

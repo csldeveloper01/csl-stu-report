@@ -111,6 +111,9 @@ def build_student_full_profile_payload(student: StudentProfile, *, now_utc=None)
             "original_registration_number": student.original_registration_number,
             "registration_number_updated": student.registration_number_changed_at is not None,
             "registration_number_changed_at": student.registration_number_changed_at,
+            "registration_number_changed_by": (
+                str(student.registration_number_changed_by_id) if student.registration_number_changed_by_id else None
+            ),
             "registration_number_changed_by_name": (
                 student.registration_number_changed_by.full_name
                 if student.registration_number_changed_by_id

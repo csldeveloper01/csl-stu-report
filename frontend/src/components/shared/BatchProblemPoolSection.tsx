@@ -66,10 +66,12 @@ interface ParsePreviewResponse {
 export function BatchProblemPoolSection({
   batchId,
   compact = false,
+  startDate,
   onImported,
 }: {
   batchId: string;
   compact?: boolean;
+  startDate?: string;
   onImported?: () => void;
 }) {
   const { notify } = useToast();
@@ -81,9 +83,14 @@ export function BatchProblemPoolSection({
   const [missingCols, setMissingCols] = useState<string[] | null>(null);
 
   const poolQuery = useQuery({
-    queryKey: ['tutor-problem-pool', batchId],
+    queryKey: ['tutor-problem-pool', batchId, startDate],
     enabled: Boolean(batchId),
-    queryFn: async () => (await api.get<PoolResponse>(`/tutor/coding/batches/${batchId}/pool/`)).data,
+    queryFn: async () =>
+      (
+        await api.get<PoolResponse>(`/tutor/coding/batches/${batchId}/pool/`, {
+          params: startDate ? { start_date: startDate } : undefined,
+        })
+      ).data,
   });
 
   const parseMutation = useMutation({
@@ -128,7 +135,7 @@ export function BatchProblemPoolSection({
       setLinkCol('');
       setMissingCols(null);
       qc.invalidateQueries({ queryKey: ['tutor-problem-pool', batchId] });
-      qc.invalidateQueries({ queryKey: ['batch-preparation', batchId] });
+      qc.invalidateQueries({ queryKey: ['batch-preparation'] });
       qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
       qc.invalidateQueries({ queryKey: ['tutor-batches'] });
       qc.invalidateQueries({ queryKey: ['batches'] });

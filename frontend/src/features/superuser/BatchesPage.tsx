@@ -169,9 +169,14 @@ export function BatchesPage() {
   });
 
   const prepQuery = useQuery({
-    queryKey: ['batch-preparation', prepBatch?.id],
+    queryKey: ['batch-preparation', prepBatch?.id, actualStartDate],
     enabled: Boolean(prepBatch),
-    queryFn: async () => (await api.get<PreparationResponse>(`/organisations/batches/${prepBatch!.id}/preparation/`)).data,
+    queryFn: async () =>
+      (
+        await api.get<PreparationResponse>(`/organisations/batches/${prepBatch!.id}/preparation/`, {
+          params: actualStartDate ? { start_date: actualStartDate } : undefined,
+        })
+      ).data,
   });
 
   const detailQuery = useQuery({
@@ -1193,6 +1198,7 @@ export function BatchesPage() {
                 key={prepBatch.id}
                 batchId={prepBatch.id}
                 compact
+                startDate={actualStartDate}
                 onImported={() => prepQuery.refetch()}
               />
             )}
