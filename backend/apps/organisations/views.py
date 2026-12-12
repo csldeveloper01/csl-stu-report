@@ -709,8 +709,12 @@ class BatchViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="activate")
     @transaction.atomic
     def activate(self, request, pk=None):
-        from datetime import date as dt_date, timedelta
-        from apps.coding.pool_services import calculate_batch_problem_requirements, generate_student_assignments_for_batch
+        from datetime import date as dt_date
+        from apps.coding.pool_services import (
+            calculate_batch_problem_requirements,
+            generate_student_assignments_for_batch,
+            resolve_effective_timeline,
+        )
         from apps.organisations.lifecycle import get_batch_today
 
         batch = Batch.objects.select_for_update().select_related("college").get(id=pk)
@@ -734,11 +738,7 @@ class BatchViewSet(viewsets.ModelViewSet):
         if batch.timeline_mode == Batch.TimelineMode.MANUAL_CLOSING:
             calculated_end_date = None
         else:
-            calculated_end_date = (
-                actual_start + timedelta(days=batch.duration_days - 1)
-                if batch.duration_days and batch.duration_days >= 1
-                else batch.end_date
-            )
+            _, calculated_end_date = resolve_effective_timeline(batch, start_date=actual_start)
         if calculated_end_date and actual_start > calculated_end_date:
             return Response(
                 {"error": {"code": "invalid_timeline", "message": "Actual activation date cannot exceed the declared end date.", "details": None}},

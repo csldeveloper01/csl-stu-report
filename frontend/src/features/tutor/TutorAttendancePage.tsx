@@ -192,7 +192,7 @@ export function TutorAttendancePage() {
     <div className="space-y-5">
       <PageHeader
         title="Batch Attendance"
-        description="Two-session attendance (Morning 08:30 & Afternoon 12:00 batch timezone) with permanent session locking."
+        description="Two-session attendance (Morning & Afternoon in batch timezone) with permanent session locking."
         actions={
           <Button
             variant="outline"
@@ -272,7 +272,13 @@ export function TutorAttendancePage() {
                 >
                   <div>
                     <p className="text-sm font-semibold text-slate-900">
-                      {sessKey === 'MORNING' ? 'Morning Session (08:30+)' : 'Afternoon Session (12:00+)'}
+                      {sessKey === 'MORNING' ? 'Morning Session' : 'Afternoon Session'}
+                      {(info as { open_time?: string; close_time?: string }).open_time &&
+                        (info as { open_time?: string; close_time?: string }).close_time && (
+                          <span className="ml-1.5 text-xs font-normal text-slate-500">
+                            ({(info as { open_time?: string }).open_time}–{(info as { close_time?: string }).close_time})
+                          </span>
+                        )}
                     </p>
                     <p className="mt-0.5 text-xs text-slate-500">
                       {info.is_submitted

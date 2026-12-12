@@ -18,17 +18,35 @@ SUPPORTED_PLATFORMS = {
 }
 
 
-def compute_working_dates(batch: Batch, *, start_date: date | None = None, end_date: date | None = None) -> list[date]:
+def resolve_effective_timeline(
+    batch: Batch, *, start_date: date | None = None, end_date: date | None = None
+) -> tuple[date | None, date | None]:
+    """Single shared effective start/end date calculation for preparation, activation, and assignments."""
     s_date = start_date or batch.actual_start_date or batch.planned_start_date
-    e_date = end_date or batch.end_date
-    if (
-        s_date
-        and not e_date
+    if end_date is not None:
+        e_date = end_date
+    elif (
+        start_date is not None
         and batch.timeline_mode == Batch.TimelineMode.TIMELINE_BASED
         and batch.duration_days
         and batch.duration_days >= 1
     ):
-        e_date = s_date + timedelta(days=batch.duration_days - 1)
+        e_date = start_date + timedelta(days=batch.duration_days - 1)
+    else:
+        e_date = batch.end_date
+        if (
+            s_date
+            and not e_date
+            and batch.timeline_mode == Batch.TimelineMode.TIMELINE_BASED
+            and batch.duration_days
+            and batch.duration_days >= 1
+        ):
+            e_date = s_date + timedelta(days=batch.duration_days - 1)
+    return s_date, e_date
+
+
+def compute_working_dates(batch: Batch, *, start_date: date | None = None, end_date: date | None = None) -> list[date]:
+    s_date, e_date = resolve_effective_timeline(batch, start_date=start_date, end_date=end_date)
     if not s_date or not e_date or e_date < s_date:
         return []
     is_working = build_working_day_checker(batch)
@@ -75,6 +93,7 @@ def calculate_batch_problem_requirements(
             "shortages": shortages,
         }
 
+    s_date, e_date = resolve_effective_timeline(batch, start_date=start_date, end_date=end_date)
     working_dates = compute_working_dates(batch, start_date=start_date, end_date=end_date)
     working_days = len(working_dates)
     req_lc = working_days * lc_per_day
@@ -82,10 +101,14 @@ def calculate_batch_problem_requirements(
 
     shortages = []
     if working_days == 0:
-        if batch.duration_days and not (start_date or batch.actual_start_date or batch.planned_start_date):
+        if batch.duration_days and not s_date:
             shortages.append(
                 f"Opening date not configured yet ({batch.duration_days}-day duration). "
-                "Configure a planned opening date or confirm it during activation to compute working-day targets."
+                "Select a Batch Opening Date to compute working-day targets."
+            )
+        elif s_date and e_date:
+            shortages.append(
+                f"Selected timeline ({s_date.isoformat()} to {e_date.isoformat()}) has 0 eligible working days under the batch's weekend/holiday schedule."
             )
         else:
             shortages.append("Batch timeline has 0 eligible working days.")
@@ -95,6 +118,8 @@ def calculate_batch_problem_requirements(
         shortages.append(f"HackerRank shortage: {imported_hr}/{req_hr} imported (need {req_hr - imported_hr} more).")
 
     return {
+        "effective_start_date": s_date.isoformat() if s_date else None,
+        "effective_end_date": e_date.isoformat() if e_date else None,
         "working_days": working_days,
         "daily_leetcode_target": lc_per_day,
         "daily_hackerrank_target": hr_per_day,

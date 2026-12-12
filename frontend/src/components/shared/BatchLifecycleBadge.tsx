@@ -18,6 +18,8 @@ export function BatchLifecycleBadge({ status }: { status?: BatchLifecycleStatus 
 
 export function BatchTimelineBar({
   plannedStart,
+  effectiveOpeningDate,
+  effectiveCompletionDate,
   actualStart,
   endDate,
   lifecycleStatus,
@@ -25,6 +27,8 @@ export function BatchTimelineBar({
   completedAt,
 }: {
   plannedStart?: string | null;
+  effectiveOpeningDate?: string | null;
+  effectiveCompletionDate?: string | null;
   actualStart?: string | null;
   endDate?: string | null;
   lifecycleStatus?: BatchLifecycleStatus | string | null;
@@ -32,6 +36,7 @@ export function BatchTimelineBar({
   completedAt?: string | null;
 }) {
   const isManual = timelineMode === 'MANUAL_CLOSING';
+  const displayCompletion = endDate || effectiveCompletionDate;
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
       <BatchLifecycleBadge status={lifecycleStatus} />
@@ -43,9 +48,14 @@ export function BatchTimelineBar({
           </strong>
         </span>
       )}
-      {!isManual && (
+      {!isManual && plannedStart && (
         <span>
-          Planned Start: <strong className="text-slate-900">{plannedStart || 'Not set'}</strong>
+          Planned Start: <strong className="text-slate-900">{plannedStart}</strong>
+        </span>
+      )}
+      {!isManual && !actualStart && effectiveOpeningDate && (
+        <span>
+          Selected Opening: <strong className="text-indigo-700">{effectiveOpeningDate}</strong>
         </span>
       )}
       <span>
@@ -60,7 +70,7 @@ export function BatchTimelineBar({
         </span>
       ) : (
         <span>
-          Completion Date: <strong className="text-slate-900">{endDate || 'Not set'}</strong>
+          Completion Date: <strong className="text-slate-900">{displayCompletion || 'Not set'}</strong>
         </span>
       )}
     </div>

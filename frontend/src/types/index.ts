@@ -315,6 +315,8 @@ export interface NotificationItem {
 }
 
 export interface BatchProblemRequirements {
+  effective_start_date?: string | null;
+  effective_end_date?: string | null;
   working_days: number;
   daily_leetcode_target: number;
   daily_hackerrank_target: number;

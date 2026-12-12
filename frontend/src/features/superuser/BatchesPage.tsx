@@ -98,6 +98,7 @@ export function BatchesPage() {
   // Preparation & Activation modal
   const [prepBatch, setPrepBatch] = useState<Batch | null>(null);
   const [actualStartDate, setActualStartDate] = useState('');
+  const [confirmActivateOpen, setConfirmActivateOpen] = useState(false);
   const [closeTarget, setCloseTarget] = useState<Batch | null>(null);
 
   // Bulk / Single Delete modal
@@ -261,7 +262,18 @@ export function BatchesPage() {
 
   const openPreparation = (b: Batch) => {
     setPrepBatch(b);
-    setActualStartDate(b.actual_start_date || b.planned_start_date || new Date().toLocaleDateString('en-CA'));
+    setConfirmActivateOpen(false);
+    let defaultDate = b.actual_start_date || b.planned_start_date || '';
+    if (!defaultDate) {
+      try {
+        defaultDate = new Intl.DateTimeFormat('en-CA', {
+          timeZone: b.timezone || 'Asia/Kolkata',
+        }).format(new Date());
+      } catch {
+        defaultDate = new Date().toLocaleDateString('en-CA');
+      }
+    }
+    setActualStartDate(defaultDate);
   };
 
   const onEditSubmit = async (values: z.infer<typeof editBatchSchema>) => {
@@ -1135,9 +1147,12 @@ export function BatchesPage() {
       {/* Preparation & Activation Modal */}
       <Modal
         open={Boolean(prepBatch)}
-        onClose={() => setPrepBatch(null)}
+        onClose={() => {
+          setPrepBatch(null);
+          setConfirmActivateOpen(false);
+        }}
         title={`Batch Preparation — ${prepBatch?.name || ''}`}
-        description={`Code: ${prepBatch?.code || ''}. Validate working-day problem pools before activation.`}
+        description={`Code: ${prepBatch?.code || ''}. Select the Batch Opening Date and validate working-day problem pools before activation.`}
         maxWidth="max-w-2xl"
       >
         {prepQuery.isLoading ? (
@@ -1150,10 +1165,57 @@ export function BatchesPage() {
               lifecycleStatus={prepQuery.data.batch.lifecycle_status}
               timelineMode={prepQuery.data.batch.timeline_mode}
               plannedStart={prepQuery.data.batch.planned_start_date}
+              effectiveOpeningDate={actualStartDate}
+              effectiveCompletionDate={
+                prepQuery.data.requirements.effective_end_date ||
+                (prepQuery.data.batch.timeline_mode !== 'MANUAL_CLOSING' &&
+                prepQuery.data.batch.duration_days &&
+                actualStartDate
+                  ? addCalendarDaysInclusive(actualStartDate, prepQuery.data.batch.duration_days)
+                  : null)
+              }
               actualStart={prepQuery.data.batch.actual_start_date}
               endDate={prepQuery.data.batch.end_date}
               completedAt={prepQuery.data.batch.completed_at}
             />
+
+            {(prepQuery.data.batch.lifecycle_status === 'INACTIVE' ||
+              prepQuery.data.batch.lifecycle_status === 'DRAFT') && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div className="w-60">
+                    <Input
+                      label="Batch Opening Date"
+                      type="date"
+                      value={actualStartDate}
+                      onChange={(e) => setActualStartDate(e.target.value)}
+                    />
+                  </div>
+                  {prepQuery.data.batch.timeline_mode !== 'MANUAL_CLOSING' &&
+                    prepQuery.data.batch.duration_days &&
+                    actualStartDate && (
+                      <div className="text-xs text-slate-600">
+                        <div>
+                          Effective Opening: <strong className="text-slate-900">{actualStartDate}</strong>
+                        </div>
+                        <div>
+                          Expected Completion:{' '}
+                          <strong className="text-slate-900">
+                            {prepQuery.data.requirements.effective_end_date ||
+                              addCalendarDaysInclusive(actualStartDate, prepQuery.data.batch.duration_days)}
+                          </strong>{' '}
+                          ({prepQuery.data.batch.duration_days} {prepQuery.data.batch.duration_days === 1 ? 'day' : 'days'})
+                        </div>
+                      </div>
+                    )}
+                </div>
+                {!actualStartDate && (
+                  <p className="text-xs font-medium text-amber-700">
+                    Select a Batch Opening Date to calculate eligible working days and required problems.
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
@@ -1205,52 +1267,96 @@ export function BatchesPage() {
 
             {(prepQuery.data.batch.lifecycle_status === 'INACTIVE' ||
               prepQuery.data.batch.lifecycle_status === 'DRAFT') && (
-              <div className="flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-3">
-                <div className="space-y-1">
-                  <div className="w-56">
-                    <Input
-                      label="Actual Opening Date"
-                      type="date"
-                      value={actualStartDate}
-                      onChange={(e) => setActualStartDate(e.target.value)}
-                    />
-                  </div>
-                  {prepQuery.data.batch.timeline_mode !== 'MANUAL_CLOSING' &&
-                    prepQuery.data.batch.duration_days &&
-                    actualStartDate && (
-                      <p className="text-[11px] text-slate-500">
-                        Calculated Completion Date:{' '}
-                        <strong className="text-slate-800">
-                          {addCalendarDaysInclusive(actualStartDate, prepQuery.data.batch.duration_days)}
-                        </strong>{' '}
-                        ({prepQuery.data.batch.duration_days} days)
-                      </p>
-                    )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    loading={cancelMutation.isPending}
-                    onClick={() => prepBatch && cancelMutation.mutate(prepBatch.id)}
-                    icon={<XCircle className="h-4 w-4" />}
-                  >
-                    Cancel Batch
-                  </Button>
-                  <Button
-                    disabled={!prepQuery.data.requirements.is_ready || !actualStartDate}
-                    loading={activateMutation.isPending}
-                    onClick={() =>
-                      prepBatch && activateMutation.mutate({ id: prepBatch.id, actual_start_date: actualStartDate })
-                    }
-                    icon={<Rocket className="h-4 w-4" />}
-                  >
-                    Activate Batch
-                  </Button>
-                </div>
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                <Button
+                  variant="outline"
+                  loading={cancelMutation.isPending}
+                  onClick={() => prepBatch && cancelMutation.mutate(prepBatch.id)}
+                  icon={<XCircle className="h-4 w-4" />}
+                >
+                  Cancel Batch
+                </Button>
+                <Button
+                  disabled={!prepQuery.data.requirements.is_ready || !actualStartDate}
+                  loading={activateMutation.isPending}
+                  onClick={() => setConfirmActivateOpen(true)}
+                  icon={<Rocket className="h-4 w-4" />}
+                >
+                  Activate Batch
+                </Button>
               </div>
             )}
           </div>
         ) : null}
+      </Modal>
+
+      {/* Activation Confirmation Dialog */}
+      <Modal
+        open={Boolean(prepBatch && confirmActivateOpen && prepQuery.data)}
+        onClose={() => setConfirmActivateOpen(false)}
+        title="Confirm Batch Activation"
+        description="Review the batch timeline, problem pool, and student count before activating."
+      >
+        {prepBatch && prepQuery.data && (
+          <div className="space-y-4 text-sm">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Batch Name</span>
+                <strong className="text-slate-900">{prepQuery.data.batch.name} ({prepQuery.data.batch.code})</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Opening Date</span>
+                <strong className="text-slate-900">{actualStartDate}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Expected Completion Date</span>
+                <strong className="text-slate-900">
+                  {prepQuery.data.batch.timeline_mode === 'MANUAL_CLOSING'
+                    ? 'Manual Closing'
+                    : prepQuery.data.requirements.effective_end_date ||
+                      (prepQuery.data.batch.duration_days
+                        ? addCalendarDaysInclusive(actualStartDate, prepQuery.data.batch.duration_days)
+                        : '—')}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Eligible Working Days</span>
+                <strong className="text-slate-900">{prepQuery.data.requirements.working_days}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">LeetCode Pool (Imported / Required)</span>
+                <strong className="text-slate-900">
+                  {prepQuery.data.requirements.imported_leetcode} / {prepQuery.data.requirements.required_leetcode}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">HackerRank Pool (Imported / Required)</span>
+                <strong className="text-slate-900">
+                  {prepQuery.data.requirements.imported_hackerrank} / {prepQuery.data.requirements.required_hackerrank}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Assigned Students</span>
+                <strong className="text-slate-900">{prepQuery.data.batch.students_count ?? 0}</strong>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setConfirmActivateOpen(false)}>
+                Go Back
+              </Button>
+              <Button
+                loading={activateMutation.isPending}
+                onClick={() => {
+                  setConfirmActivateOpen(false);
+                  activateMutation.mutate({ id: prepBatch.id, actual_start_date: actualStartDate });
+                }}
+                icon={<Rocket className="h-4 w-4" />}
+              >
+                Confirm & Activate
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Edit Batch Modal */}
