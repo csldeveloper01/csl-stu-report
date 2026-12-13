@@ -192,3 +192,123 @@ class CourseBatchAssignmentRegressionTests(BasePlatformTestMixin, APITestCase):
             ).status_code,
             status.HTTP_403_FORBIDDEN,
         )
+
+    def test_assign_course_respects_batch_lifecycle_status(self):
+        from apps.students.models import StudentProfile
+
+        tutor1_client = self.auth_client("tutor1@csl.local")
+
+        # Create INACTIVE, COMPLETED, and CANCELLED batches assigned to tutor1
+        inactive_batch = Batch.objects.create(
+            college=self.college1,
+            name="Inactive Prep Batch",
+            code="PREP01",
+            lifecycle_status=Batch.LifecycleStatus.INACTIVE,
+            is_active=False,
+        )
+        completed_batch = Batch.objects.create(
+            college=self.college1,
+            name="Completed Batch",
+            code="COMP01",
+            lifecycle_status=Batch.LifecycleStatus.COMPLETED,
+            is_active=False,
+        )
+        cancelled_batch = Batch.objects.create(
+            college=self.college1,
+            name="Cancelled Batch",
+            code="CANC01",
+            lifecycle_status=Batch.LifecycleStatus.CANCELLED,
+            is_active=False,
+        )
+        for b in (inactive_batch, completed_batch, cancelled_batch):
+            BatchDepartment.objects.create(batch=b, department=self.dept1)
+            TutorBatchAssignment.objects.create(
+                tutor=self.tutor1, batch=b, is_active=True, assigned_by=self.superuser
+            )
+
+        # Student in inactive batch cannot access courses
+        inactive_student_user = User.objects.create_user(
+            email="inactive_stu@csl.local",
+            full_name="Inactive Student",
+            role=User.Role.STUDENT,
+            password="StrongPassword!123",
+            is_active=True,
+            onboarding_status=User.OnboardingStatus.ACTIVE,
+        )
+        StudentProfile.objects.create(
+            user=inactive_student_user,
+            batch=inactive_batch,
+            department=self.dept1,
+            registration_number="INACT001",
+        )
+
+        # 1. Empty course cannot be assigned to INACTIVE batch
+        empty_course = Course.objects.create(title="Empty Course", created_by=self.tutor1)
+        empty_res = tutor1_client.post(
+            f"/api/tutor/courses/{empty_course.id}/assign-batch/",
+            {"batch_id": str(inactive_batch.id)},
+            format="json",
+        )
+        self.assertEqual(empty_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 2. Tutor CAN assign course to assigned INACTIVE batch
+        ok_inactive = tutor1_client.post(
+            f"/api/tutor/courses/{self.course.id}/assign-batch/",
+            {"batch_id": str(inactive_batch.id)},
+            format="json",
+        )
+        self.assertEqual(ok_inactive.status_code, status.HTTP_201_CREATED, ok_inactive.data)
+        self.assertTrue(
+            BatchTopicCompletion.objects.filter(
+                assignment_id=ok_inactive.data["id"], topic=self.topic1
+            ).exists()
+        )
+        inactive_batch.refresh_from_db()
+        self.assertEqual(inactive_batch.lifecycle_status, Batch.LifecycleStatus.INACTIVE)
+        self.assertFalse(inactive_batch.is_active)
+
+        # 3. Duplicate assignment to INACTIVE batch returns 409 Conflict
+        dup_res = tutor1_client.post(
+            f"/api/tutor/courses/{self.course.id}/assign-batch/",
+            {"batch_id": str(inactive_batch.id)},
+            format="json",
+        )
+        self.assertEqual(dup_res.status_code, status.HTTP_409_CONFLICT)
+
+        # 4. Student in INACTIVE batch remains blocked from course endpoint
+        from rest_framework.test import APIClient
+        stu_client = APIClient()
+        stu_client.force_authenticate(user=inactive_student_user)
+        self.assertEqual(stu_client.get("/api/student/courses/").status_code, status.HTTP_403_FORBIDDEN)
+
+        # 5. Tutor CAN assign course to assigned ACTIVE batch
+        ok_active = tutor1_client.post(
+            f"/api/tutor/courses/{self.course.id}/assign-batch/",
+            {"batch_id": str(self.batch1.id)},
+            format="json",
+        )
+        self.assertEqual(ok_active.status_code, status.HTTP_201_CREATED, ok_active.data)
+
+        # 6. Tutor CANNOT assign to COMPLETED batch
+        comp_res = tutor1_client.post(
+            f"/api/tutor/courses/{self.course.id}/assign-batch/",
+            {"batch_id": str(completed_batch.id)},
+            format="json",
+        )
+        self.assertEqual(comp_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 7. Tutor CANNOT assign to CANCELLED batch
+        canc_res = tutor1_client.post(
+            f"/api/tutor/courses/{self.course.id}/assign-batch/",
+            {"batch_id": str(cancelled_batch.id)},
+            format="json",
+        )
+        self.assertEqual(canc_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 8. Tutor CANNOT assign to unassigned batch
+        unassigned_res = tutor1_client.post(
+            f"/api/tutor/courses/{self.course.id}/assign-batch/",
+            {"batch_id": str(self.batch2.id)},
+            format="json",
+        )
+        self.assertEqual(unassigned_res.status_code, status.HTTP_403_FORBIDDEN)

@@ -54,8 +54,14 @@ export function TutorCoursesPage() {
 
   const batchesQuery = useQuery({
     queryKey: ['tutor-batches'],
-    queryFn: async () => (await api.get<Array<{ id: string; name: string; code: string }>>('/tutor/batches/')).data,
+    queryFn: async () =>
+      (await api.get<Array<{ id: string; name: string; code: string; lifecycle_status?: string }>>('/tutor/batches/'))
+        .data,
   });
+
+  const eligibleBatches = (batchesQuery.data || []).filter(
+    (b) => b.lifecycle_status !== 'COMPLETED' && b.lifecycle_status !== 'CANCELLED'
+  );
 
   const createMutation = useMutation({
     mutationFn: async () =>
@@ -215,9 +221,9 @@ export function TutorCoursesPage() {
               Add at least one topic in the curriculum builder before assigning this course to a batch.
             </div>
           )}
-          {(batchesQuery.data || []).length === 0 && !batchesQuery.isLoading && (
+          {eligibleBatches.length === 0 && !batchesQuery.isLoading && (
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
-              No active batches are currently assigned to your account.
+              No eligible (preparation or active) batches are currently assigned to your account.
             </div>
           )}
           {assignError && (
@@ -233,7 +239,10 @@ export function TutorCoursesPage() {
               setSelectedBatchId(e.target.value);
               setAssignError('');
             }}
-            options={(batchesQuery.data || []).map((b) => ({ value: b.id, label: `${b.name} (${b.code})` }))}
+            options={eligibleBatches.map((b) => ({
+              value: b.id,
+              label: `${b.name} (${b.code})${b.lifecycle_status && b.lifecycle_status !== 'ACTIVE' ? ` [${b.lifecycle_status}]` : ''}`,
+            }))}
           />
           <div className="flex justify-end gap-2">
             <Button

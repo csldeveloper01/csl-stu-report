@@ -301,7 +301,18 @@ class TutorCourseViewSet(viewsets.ModelViewSet):
                 {"error": {"code": "forbidden_batch", "message": "You can only assign courses to batches assigned to you.", "details": None}},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id, is_active=True)
+        batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id)
+        if batch.lifecycle_status in (Batch.LifecycleStatus.COMPLETED, Batch.LifecycleStatus.CANCELLED):
+            return Response(
+                {
+                    "error": {
+                        "code": "batch_unavailable",
+                        "message": f"Courses cannot be assigned to a {batch.lifecycle_status.lower()} batch.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if not course.topics.exists():
             return Response(
                 {"error": {"code": "empty_course", "message": "Add at least one topic before assigning the course to a batch.", "details": None}},
