@@ -41,6 +41,7 @@ const DAY_CARD_STYLE: Record<string, string> = {
   PARTIAL_MISSED: 'bg-rose-50/70 border-rose-200 text-rose-900',
   OPEN: 'bg-white border-slate-300 text-slate-900',
   NON_WORKING: 'bg-slate-100 border-slate-200 text-slate-500',
+  NOT_ASSIGNED: 'bg-slate-50 border-slate-200 text-slate-500',
   FUTURE: 'bg-white border-slate-200 text-slate-400',
   NON_APPLICABLE: 'bg-slate-50 border-slate-100 text-slate-400',
 };

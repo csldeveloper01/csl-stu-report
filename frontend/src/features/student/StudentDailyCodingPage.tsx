@@ -208,7 +208,7 @@ export function StudentDailyCodingPage() {
                           {(slot as CodingSlot & { assigned_problem_label?: string }).assigned_problem_label ||
                             `Problem ${slot.slot_number}`}
                         </p>
-                        {(slot as CodingSlot & { assigned_problem_url?: string | null }).assigned_problem_url && (
+                        {(slot as CodingSlot & { assigned_problem_url?: string | null }).assigned_problem_url ? (
                           <a
                             href={(slot as CodingSlot & { assigned_problem_url?: string }).assigned_problem_url}
                             target="_blank"
@@ -218,7 +218,9 @@ export function StudentDailyCodingPage() {
                             Open Assigned Problem
                             <ExternalLink className="h-3 w-3 shrink-0" />
                           </a>
-                        )}
+                        ) : slot.effective_status === 'NOT_ASSIGNED' ? (
+                          <p className="mt-1 text-xs text-slate-500">No problem assigned for this slot</p>
+                        ) : null}
                         {slot.submission_url ? (
                           <a
                             href={slot.submission_url}

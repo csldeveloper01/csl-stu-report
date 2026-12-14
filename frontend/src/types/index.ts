@@ -317,15 +317,22 @@ export interface NotificationItem {
 export interface BatchProblemRequirements {
   effective_start_date?: string | null;
   effective_end_date?: string | null;
+  original_duration_days?: number;
   working_days: number;
+  elapsed_working_days?: number;
+  remaining_working_days?: number;
   daily_leetcode_target: number;
   daily_hackerrank_target: number;
   required_leetcode: number;
   required_hackerrank: number;
+  original_required_leetcode?: number;
+  original_required_hackerrank?: number;
   total_required: number;
   imported_leetcode: number;
   imported_hackerrank: number;
   total_imported: number;
+  is_pool_complete?: boolean;
+  can_activate?: boolean;
   is_ready: boolean;
   shortages: string[];
 }

@@ -229,7 +229,10 @@ class BatchSerializer(serializers.ModelSerializer):
 
             if "planned_start_date" in attrs or "duration_days" in attrs:
                 if planned_start is not None and duration is not None:
-                    attrs["end_date"] = planned_start + timedelta(days=duration - 1)
+                    from apps.coding.pool_services import compute_working_end_date
+
+                    probe_batch = self.instance or Batch(timeline_mode=timeline_mode, duration_days=duration)
+                    attrs["end_date"] = compute_working_end_date(probe_batch, planned_start, duration)
                 elif planned_start is None:
                     attrs["end_date"] = None
 

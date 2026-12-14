@@ -106,7 +106,7 @@ describe('Redesign Workflows UI', () => {
     expect(screen.getAllByText('Inactive (Prep)').length).toBeGreaterThanOrEqual(2);
 
     await user.click(screen.getByRole('button', { name: /prepare \/ activate/i }));
-    expect(await screen.findByText(/Activation Blocked — Problem Pool Shortages/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Problem Pool Incomplete|Activation Blocked/i)).toBeInTheDocument();
     expect(screen.getByText(/LeetCode shortage: 4\/6 imported/i)).toBeInTheDocument();
   });
 

@@ -844,6 +844,13 @@ class TutorBatchProblemConfirmView(APIView):
         )
         job.save()
 
+        from apps.coding.pool_services import generate_student_assignments_for_batch
+        from apps.organisations.models import Batch
+
+        assignments_created = 0
+        if batch.lifecycle_status == Batch.LifecycleStatus.ACTIVE:
+            assignments_created = generate_student_assignments_for_batch(batch)
+
         reqs = calculate_batch_problem_requirements(batch)
         notify_superadmins_batch_ready(batch)
         log_audit(
@@ -852,7 +859,11 @@ class TutorBatchProblemConfirmView(APIView):
             target_id=job.id,
             college_id=batch.college_id,
             batch_id=batch.id,
-            after_data={"created_count": job.created_count, "is_ready": reqs["is_ready"]},
+            after_data={
+                "created_count": job.created_count,
+                "assignments_created": assignments_created,
+                "is_pool_complete": reqs.get("is_pool_complete"),
+            },
             request=request,
         )
         return Response(
@@ -860,6 +871,7 @@ class TutorBatchProblemConfirmView(APIView):
                 "job_id": str(job.id),
                 "status": job.status,
                 "created_count": job.created_count,
+                "assignments_created": assignments_created,
                 "requirements": reqs,
             }
         )

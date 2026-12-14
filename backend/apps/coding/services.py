@@ -104,6 +104,7 @@ def compute_effective_slot_state(
     student_start_date: date,
     is_working: bool,
     now_utc,
+    has_assignment: bool = True,
 ):
     decay_days = settings.CODING_DECAY_DAYS
     if submission is not None:
@@ -135,6 +136,8 @@ def compute_effective_slot_state(
         eff = "NON_WORKING"
     elif target_date < student_start_date:
         eff = "NON_APPLICABLE"
+    elif not has_assignment:
+        eff = "NOT_ASSIGNED"
     elif target_date < today_local:
         eff = "MISSED"
     else:
@@ -189,8 +192,12 @@ def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=N
         within_batch_window = False
     batch_is_active = batch.lifecycle_status == Batch.LifecycleStatus.ACTIVE
     is_applicable = (batch_is_active and within_batch_window and target_date >= student_start_date) or bool(submissions)
-    req_lc = base_lc if (is_working and is_applicable) else 0
-    req_hr = base_hr if (is_working and is_applicable) else 0
+    assigned_lc = sum(1 for (p, _) in assign_map if p == CodingSubmission.Platform.LEETCODE)
+    assigned_hr = sum(1 for (p, _) in assign_map if p == CodingSubmission.Platform.HACKERRANK)
+    sub_lc_count = sum(1 for (p, _) in sub_map if p == CodingSubmission.Platform.LEETCODE)
+    sub_hr_count = sum(1 for (p, _) in sub_map if p == CodingSubmission.Platform.HACKERRANK)
+    req_lc = max(assigned_lc, sub_lc_count) if (is_working and is_applicable) else 0
+    req_hr = max(assigned_hr, sub_hr_count) if (is_working and is_applicable) else 0
 
     slots = []
     counts = {
@@ -212,6 +219,7 @@ def get_student_day_detail(student: StudentProfile, target_date: date, now_utc=N
                 student_start_date=student_start_date,
                 is_working=is_working and is_applicable,
                 now_utc=now_utc,
+                has_assignment=(assigned is not None),
             )
             slot_info["platform"] = platform
             slot_info["slot_number"] = slot_num
@@ -312,22 +320,29 @@ def get_student_lifetime_coding_stats(student: StudentProfile, now_utc=None) -> 
         key = (sub_date, platform)
         subs_by_date_platform[key] = subs_by_date_platform.get(key, 0) + 1
 
+    assigned_by_date_platform: dict[tuple[date, str], int] = {}
+    for sched_date, platform in StudentProblemAssignment.objects.filter(
+        student=student, batch=batch, scheduled_date__gte=start_date, scheduled_date__lt=end_bound
+    ).values_list("scheduled_date", "platform"):
+        key = (sched_date, platform)
+        assigned_by_date_platform[key] = assigned_by_date_platform.get(key, 0) + 1
+
     missed_slots = 0
     missed_days = 0
     if batch.lifecycle_status in (Batch.LifecycleStatus.ACTIVE, Batch.LifecycleStatus.COMPLETED):
         cur = start_date
         while cur < end_bound:
             if is_working_fn(cur):
-                req_lc, req_hr = resolve_daily_targets_for_date(
-                    cur, progress_by_date=progress_by_date, policies=policies
-                )
-                sub_lc = min(req_lc, subs_by_date_platform.get((cur, CodingSubmission.Platform.LEETCODE), 0))
-                sub_hr = min(req_hr, subs_by_date_platform.get((cur, CodingSubmission.Platform.HACKERRANK), 0))
-                day_missed = (req_lc - sub_lc) + (req_hr - sub_hr)
-                if day_missed > 0:
-                    missed_slots += day_missed
-                    if (sub_lc + sub_hr) == 0:
-                        missed_days += 1
+                req_lc = assigned_by_date_platform.get((cur, CodingSubmission.Platform.LEETCODE), 0)
+                req_hr = assigned_by_date_platform.get((cur, CodingSubmission.Platform.HACKERRANK), 0)
+                if req_lc > 0 or req_hr > 0:
+                    sub_lc = min(req_lc, subs_by_date_platform.get((cur, CodingSubmission.Platform.LEETCODE), 0))
+                    sub_hr = min(req_hr, subs_by_date_platform.get((cur, CodingSubmission.Platform.HACKERRANK), 0))
+                    day_missed = (req_lc - sub_lc) + (req_hr - sub_hr)
+                    if day_missed > 0:
+                        missed_slots += day_missed
+                        if (sub_lc + sub_hr) == 0:
+                            missed_days += 1
             cur += timedelta(days=1)
 
     return {
@@ -373,11 +388,18 @@ def get_student_month_calendar(student: StudentProfile, year: int, month: int, n
     for s in subs:
         subs_by_date.setdefault(s.date, []).append(s)
 
+    assigned_by_date_plat: dict[tuple[date, str], int] = {}
+    for sched_date, plat in StudentProblemAssignment.objects.filter(
+        student=student, batch=student.batch, scheduled_date__gte=start_d, scheduled_date__lte=end_d
+    ).values_list("scheduled_date", "platform"):
+        assigned_by_date_plat[(sched_date, plat)] = assigned_by_date_plat.get((sched_date, plat), 0) + 1
+
     days = []
     for day_num in range(1, last_day + 1):
         d = date(year, month, day_num)
         is_working = is_working_fn(d)
-        req_lc, req_hr = resolve_daily_targets_for_date(d, progress_by_date=progress_by_date, policies=policies)
+        req_lc = assigned_by_date_plat.get((d, CodingSubmission.Platform.LEETCODE), 0)
+        req_hr = assigned_by_date_plat.get((d, CodingSubmission.Platform.HACKERRANK), 0)
         daily_target = req_lc + req_hr
 
         day_subs = subs_by_date.get(d, [])
@@ -400,6 +422,9 @@ def get_student_month_calendar(student: StudentProfile, year: int, month: int, n
             missed_count = 0
         elif d < student_start_date and submitted_count == 0:
             summary_status = "NON_APPLICABLE"
+            missed_count = 0
+        elif daily_target == 0 and submitted_count == 0:
+            summary_status = "NOT_ASSIGNED"
             missed_count = 0
         else:
             is_past = d < today_local

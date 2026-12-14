@@ -3,10 +3,12 @@ from datetime import date, timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.coding.models import BatchProblem, CodingSubmission, StudentProblemAssignment
 from apps.coding.services import build_working_day_checker, validate_platform_url
+from apps.organisations.lifecycle import get_batch_today, get_batch_zone
 from apps.organisations.models import Batch
 from apps.students.models import StudentProfile
 
@@ -16,6 +18,23 @@ SUPPORTED_PLATFORMS = {
     "HACKERRANK": CodingSubmission.Platform.HACKERRANK,
     "HR": CodingSubmission.Platform.HACKERRANK,
 }
+
+
+def compute_working_end_date(batch: Batch, start_date: date, target_working_days: int) -> date | None:
+    """Walk forward across months/years until target_working_days eligible working days are reached."""
+    if target_working_days < 1:
+        return None
+    is_working = build_working_day_checker(batch) if batch.pk else (lambda d: d.weekday() < 5)
+    cur = start_date
+    found = 0
+    max_calendar_days = max(target_working_days * 14, 3650)
+    for _ in range(max_calendar_days):
+        if is_working(cur):
+            found += 1
+            if found == target_working_days:
+                return cur
+        cur += timedelta(days=1)
+    return None
 
 
 def resolve_effective_timeline(
@@ -31,7 +50,7 @@ def resolve_effective_timeline(
         and batch.duration_days
         and batch.duration_days >= 1
     ):
-        e_date = start_date + timedelta(days=batch.duration_days - 1)
+        e_date = compute_working_end_date(batch, start_date, batch.duration_days)
     else:
         e_date = batch.end_date
         if (
@@ -41,7 +60,7 @@ def resolve_effective_timeline(
             and batch.duration_days
             and batch.duration_days >= 1
         ):
-            e_date = s_date + timedelta(days=batch.duration_days - 1)
+            e_date = compute_working_end_date(batch, s_date, batch.duration_days)
     return s_date, e_date
 
 
@@ -64,8 +83,9 @@ def calculate_batch_problem_requirements(
     *,
     start_date: date | None = None,
     end_date: date | None = None,
+    now_utc=None,
 ) -> dict:
-    """Compute required vs imported LeetCode & HackerRank problem counts for a Batch timeline."""
+    """Compute dynamic required vs imported LeetCode & HackerRank problem counts for a Batch timeline."""
     pool_qs = BatchProblem.objects.filter(batch=batch, is_validated=True)
     imported_lc = pool_qs.filter(platform=CodingSubmission.Platform.LEETCODE).count()
     imported_hr = pool_qs.filter(platform=CodingSubmission.Platform.HACKERRANK).count()
@@ -74,30 +94,48 @@ def calculate_batch_problem_requirements(
 
     if batch.timeline_mode == Batch.TimelineMode.MANUAL_CLOSING:
         total_imported = imported_lc + imported_hr
-        shortages = []
-        if total_imported == 0:
-            shortages.append(
-                "Question pool is empty. At least one coding problem must be imported before activating this manual-closing batch."
-            )
         return {
+            "effective_start_date": batch.actual_start_date.isoformat() if batch.actual_start_date else None,
+            "effective_end_date": None,
+            "original_duration_days": 0,
             "working_days": 0,
+            "elapsed_working_days": 0,
+            "remaining_working_days": 0,
             "daily_leetcode_target": lc_per_day,
             "daily_hackerrank_target": hr_per_day,
             "required_leetcode": 0,
             "required_hackerrank": 0,
+            "original_required_leetcode": 0,
+            "original_required_hackerrank": 0,
             "total_required": 0,
             "imported_leetcode": imported_lc,
             "imported_hackerrank": imported_hr,
             "total_imported": total_imported,
-            "is_ready": total_imported > 0,
-            "shortages": shortages,
+            "is_pool_complete": total_imported > 0,
+            "can_activate": True,
+            "is_ready": True,
+            "shortages": [],
         }
 
     s_date, e_date = resolve_effective_timeline(batch, start_date=start_date, end_date=end_date)
     working_dates = compute_working_dates(batch, start_date=start_date, end_date=end_date)
     working_days = len(working_dates)
-    req_lc = working_days * lc_per_day
-    req_hr = working_days * hr_per_day
+    tz = get_batch_zone(batch)
+    today_local = (now_utc or timezone.now()).astimezone(tz).date()
+
+    if batch.lifecycle_status == Batch.LifecycleStatus.ACTIVE:
+        elapsed_dates = [d for d in working_dates if d < today_local]
+        remaining_dates = [d for d in working_dates if d >= today_local]
+    else:
+        elapsed_dates = []
+        remaining_dates = list(working_dates)
+
+    elapsed_days = len(elapsed_dates)
+    remaining_days = len(remaining_dates)
+    orig_req_lc = working_days * lc_per_day
+    orig_req_hr = working_days * hr_per_day
+    req_lc = remaining_days * lc_per_day
+    req_hr = remaining_days * hr_per_day
 
     shortages = []
     if working_days == 0:
@@ -113,23 +151,33 @@ def calculate_batch_problem_requirements(
         else:
             shortages.append("Batch timeline has 0 eligible working days.")
     if imported_lc < req_lc:
-        shortages.append(f"LeetCode shortage: {imported_lc}/{req_lc} imported (need {req_lc - imported_lc} more).")
+        shortages.append(f"LeetCode pool pending: {imported_lc}/{req_lc} imported ({req_lc - imported_lc} remaining).")
     if imported_hr < req_hr:
-        shortages.append(f"HackerRank shortage: {imported_hr}/{req_hr} imported (need {req_hr - imported_hr} more).")
+        shortages.append(f"HackerRank pool pending: {imported_hr}/{req_hr} imported ({req_hr - imported_hr} remaining).")
+
+    can_activate = working_days > 0
+    is_pool_complete = can_activate and imported_lc >= req_lc and imported_hr >= req_hr
 
     return {
         "effective_start_date": s_date.isoformat() if s_date else None,
         "effective_end_date": e_date.isoformat() if e_date else None,
+        "original_duration_days": batch.duration_days or working_days,
         "working_days": working_days,
+        "elapsed_working_days": elapsed_days,
+        "remaining_working_days": remaining_days,
         "daily_leetcode_target": lc_per_day,
         "daily_hackerrank_target": hr_per_day,
         "required_leetcode": req_lc,
         "required_hackerrank": req_hr,
+        "original_required_leetcode": orig_req_lc,
+        "original_required_hackerrank": orig_req_hr,
         "total_required": req_lc + req_hr,
         "imported_leetcode": imported_lc,
         "imported_hackerrank": imported_hr,
         "total_imported": imported_lc + imported_hr,
-        "is_ready": working_days > 0 and imported_lc >= req_lc and imported_hr >= req_hr,
+        "is_pool_complete": is_pool_complete,
+        "can_activate": can_activate,
+        "is_ready": can_activate,
         "shortages": shortages,
     }
 
@@ -257,31 +305,29 @@ def generate_student_assignments_for_batch(
     start_date: date | None = None,
     end_date: date | None = None,
     students: list[StudentProfile] | None = None,
+    now_utc=None,
 ) -> int:
-    """Persist deterministic randomized per-student 3 LC + 3 HR assignments per working day."""
+    """Persist deterministic randomized per-student assignments for available pools on today/future working days."""
     if batch.timeline_mode == Batch.TimelineMode.MANUAL_CLOSING and not (end_date or batch.end_date):
         return 0
     working_dates = compute_working_dates(batch, start_date=start_date, end_date=end_date)
     if not working_dates:
-        raise ValidationError({"timeline": "Batch timeline has zero working days between start and end dates."})
+        return 0
+
+    tz = get_batch_zone(batch)
+    today_local = (now_utc or timezone.now()).astimezone(tz).date()
+    eligible_dates = [d for d in working_dates if d >= today_local]
+    if not eligible_dates:
+        return 0
 
     lc_per_day = settings.CODING_DAILY_LEETCODE_TARGET
     hr_per_day = settings.CODING_DAILY_HACKERRANK_TARGET
-    req_lc = len(working_dates) * lc_per_day
-    req_hr = len(working_dates) * hr_per_day
 
     lc_pool = list(BatchProblem.objects.filter(batch=batch, platform=CodingSubmission.Platform.LEETCODE, is_validated=True).order_by("id"))
     hr_pool = list(BatchProblem.objects.filter(batch=batch, platform=CodingSubmission.Platform.HACKERRANK, is_validated=True).order_by("id"))
 
-    if len(lc_pool) < req_lc or len(hr_pool) < req_hr:
-        raise ValidationError(
-            {
-                "problem_pool": (
-                    f"Insufficient problem pool for activation. Need {req_lc} LeetCode (have {len(lc_pool)}) "
-                    f"and {req_hr} HackerRank (have {len(hr_pool)})."
-                )
-            }
-        )
+    if not lc_pool and not hr_pool:
+        return 0
 
     target_students = (
         students
@@ -296,27 +342,40 @@ def generate_student_assignments_for_batch(
             "student_id", "scheduled_date", "platform", "slot_number"
         )
     )
+    existing_problem_ids_by_student: dict[tuple, set] = {}
+    for sid, plat, pid in StudentProblemAssignment.objects.filter(
+        batch=batch, student__in=target_students
+    ).values_list("student_id", "platform", "batch_problem_id"):
+        existing_problem_ids_by_student.setdefault((sid, plat), set()).add(pid)
 
     to_create: list[StudentProblemAssignment] = []
     for s_idx, student in enumerate(target_students):
-        for platform, pool, daily_count, req_total in (
-            (CodingSubmission.Platform.LEETCODE, lc_pool, lc_per_day, req_lc),
-            (CodingSubmission.Platform.HACKERRANK, hr_pool, hr_per_day, req_hr),
+        for platform, pool, daily_count in (
+            (CodingSubmission.Platform.LEETCODE, lc_pool, lc_per_day),
+            (CodingSubmission.Platform.HACKERRANK, hr_pool, hr_per_day),
         ):
-            # Fair offset rotation + deterministic per-student seeded shuffle
+            if not pool:
+                continue
+            used_ids = existing_problem_ids_by_student.get((student.id, platform), set())
+            available_pool = [p for p in pool if p.id not in used_ids]
+            if not available_pool:
+                continue
+
             rng = random.Random(f"{batch.id}:{student.id}:{platform}")
-            shuffled = list(pool)
+            shuffled = list(available_pool)
             rng.shuffle(shuffled)
             offset = (s_idx * daily_count) % len(shuffled)
             rotated = shuffled[offset:] + shuffled[:offset]
-            selected = rotated[:req_total]
 
             cursor = 0
-            for w_date in working_dates:
+            for w_date in eligible_dates:
                 for slot in range(1, daily_count + 1):
-                    prob = selected[cursor]
-                    cursor += 1
+                    if cursor >= len(rotated):
+                        break
                     if (student.id, w_date, platform, slot) not in existing_keys:
+                        prob = rotated[cursor]
+                        cursor += 1
+                        existing_keys.add((student.id, w_date, platform, slot))
                         to_create.append(
                             StudentProblemAssignment(
                                 student=student,
@@ -327,9 +386,11 @@ def generate_student_assignments_for_batch(
                                 slot_number=slot,
                             )
                         )
+                if cursor >= len(rotated):
+                    break
 
     if to_create:
-        StudentProblemAssignment.objects.bulk_create(to_create, batch_size=500)
+        StudentProblemAssignment.objects.bulk_create(to_create, batch_size=500, ignore_conflicts=True)
     return len(to_create)
 
 

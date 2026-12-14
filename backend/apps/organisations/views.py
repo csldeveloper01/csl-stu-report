@@ -746,12 +746,12 @@ class BatchViewSet(viewsets.ModelViewSet):
             )
 
         reqs = calculate_batch_problem_requirements(batch, start_date=actual_start, end_date=calculated_end_date)
-        if not reqs["is_ready"]:
+        if batch.timeline_mode != Batch.TimelineMode.MANUAL_CLOSING and reqs["working_days"] == 0:
             return Response(
                 {
                     "error": {
-                        "code": "insufficient_problem_pool",
-                        "message": "Batch cannot be activated until required LeetCode and HackerRank problem pools are imported.",
+                        "code": "invalid_timeline",
+                        "message": "Batch timeline has zero eligible working days for the selected opening date.",
                         "details": reqs,
                     }
                 },

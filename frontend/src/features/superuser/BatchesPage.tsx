@@ -1220,7 +1220,16 @@ export function BatchesPage() {
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                 <p className="text-xs text-slate-500">Working Days</p>
-                <p className="mt-1 text-lg font-bold text-slate-900">{prepQuery.data.requirements.working_days}</p>
+                <p className="mt-1 text-lg font-bold text-slate-900">
+                  {prepQuery.data.requirements.remaining_working_days ?? prepQuery.data.requirements.working_days}
+                  <span className="ml-1 text-xs font-normal text-slate-500">
+                    / {prepQuery.data.requirements.original_duration_days ?? prepQuery.data.requirements.working_days} total
+                  </span>
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Elapsed: {prepQuery.data.requirements.elapsed_working_days ?? 0} · Remaining:{' '}
+                  {prepQuery.data.requirements.remaining_working_days ?? prepQuery.data.requirements.working_days}
+                </p>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                 <p className="text-xs text-slate-500">LeetCode Pool</p>
@@ -1236,12 +1245,28 @@ export function BatchesPage() {
               </div>
             </div>
 
-            {!prepQuery.data.requirements.is_ready ? (
+            {!(prepQuery.data.requirements.can_activate ?? prepQuery.data.requirements.is_ready) ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-900">
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle className="h-4 w-4" />
+                  Activation Blocked — Invalid Timeline
+                </div>
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
+                  {prepQuery.data.requirements.shortages.map((s) => (
+                    <li key={s}>{s}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : !(prepQuery.data.requirements.is_pool_complete ?? true) ||
+              prepQuery.data.requirements.shortages.length > 0 ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
                 <div className="flex items-center gap-2 font-semibold">
                   <AlertTriangle className="h-4 w-4" />
-                  Activation Blocked — Problem Pool Shortages
+                  Problem Pool Incomplete (Optional Before Activation)
                 </div>
+                <p className="mt-1 text-amber-800">
+                  You can activate this batch now and import remaining problems after activation. Days without assigned problems will not penalize students.
+                </p>
                 <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
                   {prepQuery.data.requirements.shortages.map((s) => (
                     <li key={s}>{s}</li>
@@ -1277,7 +1302,7 @@ export function BatchesPage() {
                   Cancel Batch
                 </Button>
                 <Button
-                  disabled={!prepQuery.data.requirements.is_ready || !actualStartDate}
+                  disabled={!(prepQuery.data.requirements.can_activate ?? prepQuery.data.requirements.is_ready) || !actualStartDate}
                   loading={activateMutation.isPending}
                   onClick={() => setConfirmActivateOpen(true)}
                   icon={<Rocket className="h-4 w-4" />}

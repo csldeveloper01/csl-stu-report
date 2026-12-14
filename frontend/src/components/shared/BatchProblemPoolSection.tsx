@@ -141,6 +141,9 @@ export function BatchProblemPoolSection({
       qc.invalidateQueries({ queryKey: ['batches'] });
       qc.invalidateQueries({ queryKey: ['superuser-overview'] });
       qc.invalidateQueries({ queryKey: ['auth-notifications'] });
+      qc.invalidateQueries({ queryKey: ['student-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['student-coding-day'] });
+      qc.invalidateQueries({ queryKey: ['student-calendar'] });
       onImported?.();
     },
     onError: (err) => notify(extractApiError(err), 'error'),
@@ -176,10 +179,14 @@ export function BatchProblemPoolSection({
         <div className="grid gap-4 sm:grid-cols-3">
           <Card>
             <CardContent>
-              <p className="text-xs text-slate-500">Working Days in Timeline</p>
-              <p className="mt-1 text-2xl font-bold text-slate-900">{requirements.working_days}</p>
+              <p className="text-xs text-slate-500">Remaining Working Days</p>
+              <p className="mt-1 text-2xl font-bold text-slate-900">
+                {requirements.remaining_working_days ?? requirements.working_days}
+              </p>
               <p className="mt-0.5 text-xs text-slate-500">
-                {requirements.daily_leetcode_target} LC + {requirements.daily_hackerrank_target} HR per day
+                Total: {requirements.original_duration_days ?? requirements.working_days}d · Elapsed:{' '}
+                {requirements.elapsed_working_days ?? 0}d · {requirements.daily_leetcode_target} LC +{' '}
+                {requirements.daily_hackerrank_target} HR/day
               </p>
             </CardContent>
           </Card>

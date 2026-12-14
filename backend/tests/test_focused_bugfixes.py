@@ -335,7 +335,8 @@ class FocusedBugfixesTests(TestCase):
         self.assertEqual(reqs["required_hackerrank"], 3)
         self.assertEqual(reqs["effective_start_date"], open_date)
         self.assertEqual(reqs["effective_end_date"], open_date)
-        self.assertFalse(reqs["is_ready"])
+        self.assertTrue(reqs["is_ready"])
+        self.assertFalse(reqs["is_pool_complete"])
 
         # Import 3 LC + 3 HR via parse & confirm
         csv_content = (

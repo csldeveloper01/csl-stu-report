@@ -42,6 +42,7 @@ const STATUS_STYLES: Record<string, string> = {
   DUPLICATE: 'bg-amber-50 text-amber-800 border-amber-200',
   SKIPPED: 'bg-slate-100 text-slate-600 border-slate-200',
   NOT_SUBMITTED: 'bg-slate-50 text-slate-600 border-slate-200',
+  NOT_ASSIGNED: 'bg-slate-50 text-slate-500 border-slate-200',
   NOT_STARTED: 'bg-slate-50 text-slate-600 border-slate-200',
   NON_WORKING: 'bg-slate-100 text-slate-500 border-slate-200',
   ASSIGNED: 'bg-slate-100 text-slate-700 border-slate-200',
