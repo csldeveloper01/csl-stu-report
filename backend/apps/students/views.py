@@ -247,7 +247,7 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="update-registration-number")
     @transaction.atomic
     def update_registration_number(self, request, pk=None):
-        """Strictly one-time Super Admin update of a student's registration number."""
+        """Super Admin registration number update (supports admin override after student one-time edit)."""
         from apps.students.credentials import normalize_registration_number
 
         student = (
@@ -260,21 +260,6 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             return Response(
                 {"error": {"code": "not_found", "message": "Student not found.", "details": None}},
                 status=status.HTTP_404_NOT_FOUND,
-            )
-
-        if student.registration_number_changed_at is not None:
-            return Response(
-                {
-                    "error": {
-                        "code": "registration_number_already_updated",
-                        "message": "This student's registration number has already been updated once and cannot be changed again.",
-                        "details": {
-                            "original_registration_number": student.original_registration_number,
-                            "changed_at": student.registration_number_changed_at.isoformat(),
-                        },
-                    }
-                },
-                status=status.HTTP_409_CONFLICT,
             )
 
         raw_reg = request.data.get("registration_number")
@@ -302,11 +287,12 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
 
         old_reg_no = student.registration_number
         reason = str(request.data.get("reason") or "").strip()[:500]
-        student.original_registration_number = old_reg_no
+        if not student.original_registration_number:
+            student.original_registration_number = old_reg_no
         student.registration_number = new_reg_no
         student.registration_number_changed_at = timezone.now()
         student.registration_number_changed_by = request.user
-        student._allow_one_time_reg_no_update = True
+        student._allow_admin_reg_no_override = True
         student.save(
             update_fields=[
                 "original_registration_number",
@@ -326,8 +312,9 @@ class StudentManagementViewSet(viewsets.ModelViewSet):
             before_data={"registration_number": old_reg_no},
             after_data={
                 "registration_number": new_reg_no,
-                "original_registration_number": old_reg_no,
+                "original_registration_number": student.original_registration_number,
                 "reason": reason,
+                "admin_override": True,
             },
             request=request,
         )
@@ -426,4 +413,104 @@ class StudentDashboardView(APIView):
                 "project_summary": project_summary,
                 "recent_coding_submissions": recent_coding,
             }
+        )
+
+
+class StudentRegistrationNumberUpdateView(APIView):
+    """Allow an active student to update their registration number strictly once."""
+
+    permission_classes = [IsStudentRole]
+
+    @transaction.atomic
+    def post(self, request):
+        from apps.students.credentials import normalize_registration_number
+
+        student = (
+            StudentProfile.objects.select_for_update()
+            .select_related("user", "batch__college", "department")
+            .get(user=request.user)
+        )
+        if student.student_reg_no_updated:
+            return Response(
+                {
+                    "error": {
+                        "code": "registration_number_already_updated",
+                        "message": "Your one-time registration number update has already been used.",
+                        "details": {
+                            "original_registration_number": student.original_registration_number,
+                            "changed_at": (
+                                student.registration_number_changed_at.isoformat()
+                                if student.registration_number_changed_at
+                                else None
+                            ),
+                        },
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        raw_reg = request.data.get("registration_number")
+        new_reg_no = normalize_registration_number(str(raw_reg or ""))
+        if not new_reg_no:
+            return Response(
+                {"error": {"code": "invalid_registration_number", "message": "Registration number is required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(new_reg_no) < 4:
+            return Response(
+                {"error": {"code": "invalid_registration_number", "message": "Registration number must contain at least 4 characters.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if new_reg_no == student.registration_number:
+            return Response(
+                {"error": {"code": "unchanged_registration_number", "message": "New registration number matches your current registration number.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if StudentProfile.objects.filter(registration_number=new_reg_no).exclude(id=student.id).exists():
+            return Response(
+                {"error": {"code": "duplicate_registration_number", "message": "A student with this registration number already exists.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        old_reg_no = student.registration_number
+        if not student.original_registration_number:
+            student.original_registration_number = old_reg_no
+        student.registration_number = new_reg_no
+        student.student_reg_no_updated = True
+        student.registration_number_changed_at = timezone.now()
+        student.registration_number_changed_by = request.user
+        student._allow_one_time_reg_no_update = True
+        student.save(
+            update_fields=[
+                "original_registration_number",
+                "registration_number",
+                "student_reg_no_updated",
+                "registration_number_changed_at",
+                "registration_number_changed_by",
+                "updated_at",
+            ]
+        )
+
+        log_audit(
+            actor=request.user,
+            action="STUDENT_SELF_REGISTRATION_NUMBER_UPDATED",
+            target_type="StudentProfile",
+            target_id=student.id,
+            college_id=student.batch.college_id,
+            batch_id=student.batch_id,
+            before_data={"registration_number": old_reg_no},
+            after_data={
+                "registration_number": new_reg_no,
+                "original_registration_number": student.original_registration_number,
+            },
+            request=request,
+        )
+        request.user.refresh_from_db()
+        return Response(
+            {
+                "registration_number": student.registration_number,
+                "student_reg_no_updated": student.student_reg_no_updated,
+                "user": UserContextSerializer(request.user).data,
+            },
+            status=status.HTTP_200_OK,
         )

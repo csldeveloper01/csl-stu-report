@@ -272,13 +272,13 @@ class FocusedBugfixesTests(TestCase):
         self.assertEqual(str(ok_res.data["registration_number_changed_by"]), str(self.superuser.id))
         self.assertTrue(ok_res.data["registration_number_updated"])
 
-        # Second attempt rejected
+        # Admin override succeeds on subsequent correction without resetting student one-time flag
         second_res = self.client.post(
             f"/api/admin/students/{student.id}/update-registration-number/",
-            {"registration_number": "NEWREG02", "reason": "Second try"},
+            {"registration_number": "NEWREG02", "reason": "Admin override"},
             format="json",
         )
-        self.assertEqual(second_res.status_code, 409)
+        self.assertEqual(second_res.status_code, 200)
 
     def test_one_day_batch_end_to_end_preparation_and_activation(self):
         from datetime import datetime

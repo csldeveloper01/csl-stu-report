@@ -29,6 +29,7 @@ class StudentProfile(models.Model):
     )
     registration_number = models.CharField(max_length=64, unique=True, db_index=True)
     original_registration_number = models.CharField(max_length=64, blank=True, default="")
+    student_reg_no_updated = models.BooleanField(default=False)
     registration_number_changed_at = models.DateTimeField(null=True, blank=True)
     registration_number_changed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -61,7 +62,7 @@ class StudentProfile(models.Model):
         if not self._state.adding and self.pk:
             current = (
                 StudentProfile.objects.filter(pk=self.pk)
-                .values("batch_id", "registration_number", "registration_number_changed_at")
+                .values("batch_id", "registration_number", "registration_number_changed_at", "student_reg_no_updated")
                 .first()
             )
             if current is not None:
@@ -71,11 +72,13 @@ class StudentProfile(models.Model):
                             "Student batch allocation is immutable and cannot be changed through normal updates."
                         )
                 if current["registration_number"] != self.registration_number:
-                    if not getattr(self, "_allow_one_time_reg_no_update", False):
+                    is_admin_override = getattr(self, "_allow_admin_reg_no_override", False)
+                    is_student_one_time = getattr(self, "_allow_one_time_reg_no_update", False)
+                    if not is_admin_override and not is_student_one_time:
                         raise ValidationError(
                             "Student registration number can only be changed through the one-time update workflow."
                         )
-                    if current["registration_number_changed_at"] is not None:
+                    if is_student_one_time and not is_admin_override and current["student_reg_no_updated"]:
                         raise ValidationError(
                             "Student registration number has already been updated once and cannot be changed again."
                         )
@@ -84,6 +87,7 @@ class StudentProfile(models.Model):
         finally:
             self._allow_controlled_batch_correction = False
             self._allow_one_time_reg_no_update = False
+            self._allow_admin_reg_no_override = False
 
     def __str__(self):
         return f"{self.user.full_name} ({self.registration_number})"

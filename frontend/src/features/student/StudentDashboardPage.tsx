@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { BookOpen, CalendarClock, Code2, FolderGit2, Info, ShieldCheck } from 'lucide-react';
+import { BookOpen, CalendarClock, Code2, FolderGit2, Info, Pencil, ShieldCheck } from 'lucide-react';
 import { api, extractApiError } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/ui/Button';
@@ -9,6 +10,7 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/Badge';
 import { AttendanceCalendarCard } from '../../components/shared/AttendanceCalendarCard';
 import { BatchTimelineBar } from '../../components/shared/BatchLifecycleBadge';
+import { StudentRegNoEditModal } from '../../components/shared/StudentRegNoEditModal';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 
 interface StudentDashboardResponse {
@@ -74,6 +76,7 @@ interface StudentDashboardResponse {
 
 export function StudentDashboardPage() {
   const { user } = useAuth();
+  const [regModalOpen, setRegModalOpen] = useState(false);
   const orgCtx = user?.organisational_context as Record<string, any> | null | undefined;
   const batchStatus = orgCtx?.batch_lifecycle_status as string | undefined;
   const batchIsActive = orgCtx?.batch_is_active as boolean | undefined;
@@ -145,12 +148,28 @@ export function StudentDashboardPage() {
         title={`Welcome, ${data.student.full_name}`}
         description={`${ctx.registration_number} · ${ctx.batch_name} (${ctx.batch_code}) · ${ctx.department_name}, ${ctx.college_name}`}
         actions={
-          <Link to="/student/coding">
-            <Button variant="secondary" icon={<Code2 className="h-4 w-4" />}>
-              Today&apos;s 6 Coding Slots
-            </Button>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {!orgCtx?.student_reg_no_updated && (
+              <Button
+                variant="outline"
+                icon={<Pencil className="h-4 w-4" />}
+                onClick={() => setRegModalOpen(true)}
+              >
+                Edit Registration Number
+              </Button>
+            )}
+            <Link to="/student/coding">
+              <Button variant="secondary" icon={<Code2 className="h-4 w-4" />}>
+                Today&apos;s 6 Coding Slots
+              </Button>
+            </Link>
+          </div>
         }
+      />
+      <StudentRegNoEditModal
+        open={regModalOpen}
+        onClose={() => setRegModalOpen(false)}
+        currentRegNo={ctx.registration_number}
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

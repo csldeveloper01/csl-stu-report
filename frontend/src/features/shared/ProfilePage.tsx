@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useNavigate } from 'react-router-dom';
+import { Pencil } from 'lucide-react';
 import { api, extractApiError, setAccessToken } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -10,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../..
 import { Input } from '../../components/ui/Input';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/Badge';
+import { StudentRegNoEditModal } from '../../components/shared/StudentRegNoEditModal';
 import { getHomePathForRole } from '../auth/AuthPages';
 
 const changePwdSchema = z
@@ -95,6 +98,7 @@ export function ForceChangePasswordPage() {
 export function ProfilePage() {
   const { user, refreshUser } = useAuth();
   const { notify } = useToast();
+  const [regModalOpen, setRegModalOpen] = useState(false);
   const {
     register,
     handleSubmit,
@@ -137,10 +141,30 @@ export function ProfilePage() {
             </div>
             {ctx && 'registration_number' in ctx && (
               <>
-                <div className="flex items-center justify-between text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                   <span className="text-slate-500">Registration No.</span>
-                  <span className="font-mono font-semibold text-slate-900">{String(ctx.registration_number)}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-slate-900">{String(ctx.registration_number)}</span>
+                    {!ctx.student_reg_no_updated && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        icon={<Pencil className="h-3.5 w-3.5" />}
+                        onClick={() => setRegModalOpen(true)}
+                      >
+                        Edit Registration Number
+                      </Button>
+                    )}
+                  </div>
                 </div>
+                {Boolean(ctx.student_reg_no_updated) && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    Your one-time registration number update has been used and is now locked.
+                    {ctx.original_registration_number
+                      ? ` Original: ${String(ctx.original_registration_number)}.`
+                      : ''}
+                  </div>
+                )}
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-500">College</span>
                   <span className="font-medium text-slate-900">{String(ctx.college_name)}</span>
@@ -188,6 +212,13 @@ export function ProfilePage() {
           </CardContent>
         </Card>
       </div>
+      {ctx && 'registration_number' in ctx && (
+        <StudentRegNoEditModal
+          open={regModalOpen}
+          onClose={() => setRegModalOpen(false)}
+          currentRegNo={String(ctx.registration_number)}
+        />
+      )}
     </div>
   );
 }

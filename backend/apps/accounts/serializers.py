@@ -57,6 +57,11 @@ class UserContextSerializer(serializers.ModelSerializer):
                 "batch_lifecycle_status": sp.batch.lifecycle_status,
                 "batch_is_active": sp.batch.is_active,
                 "batch_planned_start_date": sp.batch.planned_start_date.isoformat() if sp.batch.planned_start_date else None,
+                "student_reg_no_updated": sp.student_reg_no_updated,
+                "original_registration_number": sp.original_registration_number,
+                "registration_number_changed_at": (
+                    sp.registration_number_changed_at.isoformat() if sp.registration_number_changed_at else None
+                ),
                 "department_id": str(sp.department_id),
                 "department_name": sp.department.name,
                 "college_id": str(sp.batch.college_id),

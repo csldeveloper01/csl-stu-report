@@ -270,13 +270,13 @@ class BugfixesAndFeaturesTests(BasePlatformTestMixin, APITestCase):
         self.assertEqual(ok_res.data["original_registration_number"], "ALPHA26001")
         self.assertTrue(ok_res.data["registration_number_updated"])
 
-        # Second attempt is rejected with 409 Conflict
+        # Admin override succeeds for subsequent correction
         second_res = self.super_client.post(
             f"/api/admin/students/{self.student1.id}/update-registration-number/",
-            {"registration_number": "ALPHA26777"},
+            {"registration_number": "ALPHA26777", "reason": "Admin correction"},
             format="json",
         )
-        self.assertEqual(second_res.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(second_res.status_code, status.HTTP_200_OK)
 
     def test_timeline_based_and_manual_closing_batch_modes(self):
         # 1. Timeline-Based batch calculates end_date = start + duration - 1 and stays INACTIVE
