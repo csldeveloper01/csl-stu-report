@@ -111,12 +111,30 @@ export function StudentDashboardPage() {
             Your batch is upcoming. You will be able to access your learning dashboard once the batch is activated.
           </p>
           <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-left text-xs text-slate-600 space-y-1">
+            <div><span className="font-medium text-slate-800">Registration No:</span> <span className="font-mono">{String(orgCtx?.registration_number || '')}</span></div>
             <div><span className="font-medium text-slate-800">Batch:</span> {orgCtx?.batch_name} ({orgCtx?.batch_code})</div>
             {orgCtx?.batch_planned_start_date && (
               <div><span className="font-medium text-slate-800">Planned Start Date:</span> {orgCtx.batch_planned_start_date}</div>
             )}
             <div><span className="font-medium text-slate-800">Status:</span> {batchStatus}</div>
           </div>
+          {orgCtx?.registration_number && !orgCtx?.student_reg_no_updated ? (
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<Pencil className="h-3.5 w-3.5" />}
+              onClick={() => setRegModalOpen(true)}
+            >
+              Edit Registration Number
+            </Button>
+          ) : orgCtx?.student_reg_no_updated ? (
+            <p className="text-xs text-slate-500">One-time registration number update has been used.</p>
+          ) : null}
+          <StudentRegNoEditModal
+            open={regModalOpen}
+            onClose={() => setRegModalOpen(false)}
+            currentRegNo={String(orgCtx?.registration_number || '')}
+          />
         </CardContent>
       </Card>
     );

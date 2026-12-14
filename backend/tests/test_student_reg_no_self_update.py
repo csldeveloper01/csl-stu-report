@@ -139,3 +139,66 @@ class StudentOneTimeRegNoUpdateTests(TestCase):
             format="json",
         )
         self.assertEqual(after_admin.status_code, 409)
+
+    def test_inactive_batch_student_and_admin_can_update_registration_number(self):
+        inactive_batch = Batch.objects.create(
+            college=self.college,
+            name="Prep Batch",
+            code="PREP99",
+            lifecycle_status=Batch.LifecycleStatus.INACTIVE,
+            is_active=False,
+        )
+        inactive_batch.departments.add(self.dept)
+        inact_user = User.objects.create_user(
+            email="inact_reg@csl.test",
+            password="StrongPassword123!",
+            full_name="Inactive Batch Student",
+            role=User.Role.STUDENT,
+            onboarding_status=User.OnboardingStatus.ACTIVE,
+            is_active=True,
+        )
+        inact_profile = StudentProfile.objects.create(
+            user=inact_user,
+            batch=inactive_batch,
+            department=self.dept,
+            registration_number="26PREP01",
+        )
+
+        # Student in INACTIVE batch can use their one-time update
+        self.client.force_authenticate(user=inact_user)
+        res = self.client.post(
+            "/api/student/update-registration-number/",
+            {"registration_number": "26PREP02"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["registration_number"], "26PREP02")
+        self.assertTrue(res.data["student_reg_no_updated"])
+
+        # Batch assignment and inactive lifecycle status remain unchanged
+        inact_profile.refresh_from_db()
+        inactive_batch.refresh_from_db()
+        self.assertEqual(inact_profile.batch_id, inactive_batch.id)
+        self.assertEqual(inactive_batch.lifecycle_status, Batch.LifecycleStatus.INACTIVE)
+        self.assertFalse(inactive_batch.is_active)
+
+        # Second student update in INACTIVE batch is rejected
+        dup_attempt = self.client.post(
+            "/api/student/update-registration-number/",
+            {"registration_number": "26PREP03"},
+            format="json",
+        )
+        self.assertEqual(dup_attempt.status_code, 409)
+
+        # Admin override also works for INACTIVE batch without activating batch or restoring student flag
+        self.client.force_authenticate(user=self.superuser)
+        admin_res = self.client.post(
+            f"/api/admin/students/{inact_profile.id}/update-registration-number/",
+            {"registration_number": "26PREP99", "reason": "Prep correction"},
+            format="json",
+        )
+        self.assertEqual(admin_res.status_code, 200, admin_res.data)
+        self.assertEqual(admin_res.data["registration_number"], "26PREP99")
+        self.assertTrue(admin_res.data["student_reg_no_updated"])
+        inactive_batch.refresh_from_db()
+        self.assertFalse(inactive_batch.is_active)

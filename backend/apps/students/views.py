@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.models import InvitationOutbox, User
-from apps.accounts.permissions import IsStudentRole, IsSuperuserRole
+from apps.accounts.permissions import IsActiveAndPasswordReady, IsStudentRole, IsSuperuserRole
 from apps.accounts.serializers import AdminSetPasswordSerializer, UserContextSerializer
 from apps.accounts.utils import (
     admin_set_user_password,
@@ -417,19 +417,31 @@ class StudentDashboardView(APIView):
 
 
 class StudentRegistrationNumberUpdateView(APIView):
-    """Allow an active student to update their registration number strictly once."""
+    """Allow an authenticated student (regardless of batch activation status) to update their registration number strictly once."""
 
-    permission_classes = [IsStudentRole]
+    permission_classes = [IsActiveAndPasswordReady]
 
     @transaction.atomic
     def post(self, request):
         from apps.students.credentials import normalize_registration_number
 
+        if request.user.role != User.Role.STUDENT:
+            return Response(
+                {"error": {"code": "forbidden", "message": "Only students can access this endpoint.", "details": None}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         student = (
             StudentProfile.objects.select_for_update()
             .select_related("user", "batch__college", "department")
-            .get(user=request.user)
+            .filter(user=request.user)
+            .first()
         )
+        if student is None:
+            return Response(
+                {"error": {"code": "not_found", "message": "Student profile not found.", "details": None}},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         if student.student_reg_no_updated:
             return Response(
                 {
