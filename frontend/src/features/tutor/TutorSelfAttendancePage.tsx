@@ -74,7 +74,7 @@ export function TutorSelfAttendancePage() {
 
   // Daily activity planning state
   const [selectedCourseId, setSelectedCourseId] = useState('');
-  const [selectedSubtopicIds, setSelectedSubtopicIds] = useState<string[]>([]);
+  const [selectedTopicIds, setSelectedTopicIds] = useState<string[]>([]);
   const [assessmentWork, setAssessmentWork] = useState('');
   const [projectWork, setProjectWork] = useState('');
   const [activityNotes, setActivityNotes] = useState('');
@@ -170,7 +170,7 @@ export function TutorSelfAttendancePage() {
           batch_id: isNoBatch ? null : selectedBatchId,
           date: selectedDate,
           course_id: isNoBatch ? null : selectedCourseId || null,
-          subtopic_ids: isNoBatch ? [] : selectedSubtopicIds,
+          topic_ids: isNoBatch ? [] : selectedTopicIds,
           assessment_work: assessmentWork.trim(),
           project_work: projectWork.trim(),
           activity_description: activityNotes.trim(),
@@ -183,7 +183,7 @@ export function TutorSelfAttendancePage() {
       setUploadedPhoto(null);
       setUploadProgress(null);
       setSelectedCourseId('');
-      setSelectedSubtopicIds([]);
+      setSelectedTopicIds([]);
       setAssessmentWork('');
       setProjectWork('');
       setActivityNotes('');
@@ -226,7 +226,7 @@ export function TutorSelfAttendancePage() {
       selectedBatchId &&
       uploadedPhoto &&
       (selectedCourseId ||
-        selectedSubtopicIds.length > 0 ||
+        selectedTopicIds.length > 0 ||
         assessmentWork.trim().length >= 3 ||
         projectWork.trim().length >= 3 ||
         activityNotes.trim().length >= 3)
@@ -274,7 +274,7 @@ export function TutorSelfAttendancePage() {
                     setSelectedBatchId(nextBatchId);
                     if (nextBatchId === '__NO_BATCH__') {
                       setSelectedCourseId('');
-                      setSelectedSubtopicIds([]);
+                      setSelectedTopicIds([]);
                     }
                   }}
                   options={[
@@ -343,7 +343,7 @@ export function TutorSelfAttendancePage() {
                         disabled={isModuleLocked}
                         onChange={(e) => {
                           setSelectedCourseId(e.target.value);
-                          setSelectedSubtopicIds([]);
+                          setSelectedTopicIds([]);
                         }}
                         options={courses.map((c) => ({ value: c.id, label: c.title }))}
                       />
@@ -356,52 +356,41 @@ export function TutorSelfAttendancePage() {
                     {curriculumTopics.length > 0 && (
                       <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 max-h-56 overflow-y-auto">
                         <p className="text-xs font-medium text-slate-700">
-                          Select Subtopics ({selectedSubtopicIds.length} selected)
+                          Select Topics ({selectedTopicIds.length} selected)
                         </p>
-                        {curriculumTopics.map((topic) => (
-                          <div key={topic.id} className="space-y-1">
-                            <p className="text-[11px] font-semibold text-slate-800">{topic.title}</p>
-                            <div className="flex flex-col gap-1.5 pl-3">
-                              {(topic.subtopics || []).length === 0 ? (
-                                <p className="text-[11px] italic text-slate-400">
-                                  No subtopics added under this topic.
-                                </p>
-                              ) : (
-                                (topic.subtopics || []).map((st) => {
-                                  const checked = selectedSubtopicIds.includes(st.id);
-                                  return (
-                                    <label
-                                      key={st.id}
-                                      className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition ${
-                                        isModuleLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-                                      } ${
-                                        checked
-                                          ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-medium'
-                                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                                      }`}
-                                    >
-                                      <input
-                                        type="checkbox"
-                                        className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                                        checked={checked}
-                                        disabled={isModuleLocked}
-                                        onChange={() => {
-                                          if (isModuleLocked) return;
-                                          setSelectedSubtopicIds((prev) =>
-                                            prev.includes(st.id)
-                                              ? prev.filter((id) => id !== st.id)
-                                              : [...prev, st.id]
-                                          );
-                                        }}
-                                      />
-                                      <span>{st.title}</span>
-                                    </label>
-                                  );
-                                })
-                              )}
-                            </div>
-                          </div>
-                        ))}
+                        <div className="flex flex-col gap-1.5">
+                          {curriculumTopics.map((topic) => {
+                            const checked = selectedTopicIds.includes(topic.id);
+                            return (
+                              <label
+                                key={topic.id}
+                                className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                                  isModuleLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                                } ${
+                                  checked
+                                    ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-medium'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                                  checked={checked}
+                                  disabled={isModuleLocked}
+                                  onChange={() => {
+                                    if (isModuleLocked) return;
+                                    setSelectedTopicIds((prev) =>
+                                      prev.includes(topic.id)
+                                        ? prev.filter((id) => id !== topic.id)
+                                        : [...prev, topic.id]
+                                    );
+                                  }}
+                                />
+                                <span>{topic.title}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </>

@@ -495,7 +495,7 @@ class TutorAttendanceSubmissionView(APIView):
 
     @transaction.atomic
     def post(self, request):
-        from apps.courses.models import BatchCourseAssignment, Course, CourseSubtopic
+        from apps.courses.models import BatchCourseAssignment, Course, CourseSubtopic, CourseTopic
         from apps.organisations.lifecycle import get_batch_today
 
         batch_id = request.data.get("batch_id") or None
@@ -543,6 +543,13 @@ class TutorAttendanceSubmissionView(APIView):
             )
 
         course_id = request.data.get("course_id") or None
+        raw_topic_ids = request.data.get("topic_ids") or []
+        if not isinstance(raw_topic_ids, list):
+            return Response(
+                {"error": {"code": "invalid_topics", "message": "topic_ids must be a list.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         raw_subtopic_ids = request.data.get("subtopic_ids") or []
         if not isinstance(raw_subtopic_ids, list):
             return Response(
@@ -550,9 +557,9 @@ class TutorAttendanceSubmissionView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if raw_subtopic_ids and not course_id:
+        if (raw_topic_ids or raw_subtopic_ids) and not course_id:
             return Response(
-                {"error": {"code": "course_required", "message": "A course must be selected when subtopics are provided.", "details": None}},
+                {"error": {"code": "course_required", "message": "A course must be selected when topics are provided.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -562,7 +569,7 @@ class TutorAttendanceSubmissionView(APIView):
         if course_id:
             if batch is None:
                 return Response(
-                    {"error": {"code": "batch_required_for_course", "message": "Course and subtopic selection require a batch.", "details": None}},
+                    {"error": {"code": "batch_required_for_course", "message": "Course and topic selection require a batch.", "details": None}},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             if not BatchCourseAssignment.objects.filter(batch=batch, course_id=course_id, is_active=True).exists():
@@ -571,6 +578,20 @@ class TutorAttendanceSubmissionView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             course_obj = get_object_or_404(Course, id=course_id)
+            unique_topic_ids = list(dict.fromkeys(str(tid) for tid in raw_topic_ids if tid))
+            if unique_topic_ids:
+                topic_objs = list(
+                    CourseTopic.objects.filter(id__in=unique_topic_ids, course=course_obj).order_by("order_index")
+                )
+                if len(topic_objs) != len(unique_topic_ids):
+                    return Response(
+                        {"error": {"code": "invalid_topics", "message": "One or more selected topics do not belong to the selected course.", "details": None}},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                subtopic_snapshots.extend(
+                    {"id": str(t.id), "title": t.title, "topic_title": t.title}
+                    for t in topic_objs
+                )
             unique_sub_ids = list(dict.fromkeys(str(sid) for sid in raw_subtopic_ids if sid))
             if unique_sub_ids:
                 subtopic_objs = list(
@@ -583,10 +604,10 @@ class TutorAttendanceSubmissionView(APIView):
                         {"error": {"code": "invalid_subtopics", "message": "One or more selected subtopics do not belong to the selected course.", "details": None}},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
-                subtopic_snapshots = [
+                subtopic_snapshots.extend(
                     {"id": str(st.id), "title": st.title, "topic_title": st.topic.title}
                     for st in subtopic_objs
-                ]
+                )
 
         assessment_work = str(request.data.get("assessment_work") or "").strip()[:255]
         project_work = str(request.data.get("project_work") or "").strip()[:255]

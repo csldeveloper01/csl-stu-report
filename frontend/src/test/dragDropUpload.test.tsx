@@ -146,21 +146,21 @@ describe('DragDropFileUpload Component', () => {
     const courseSelect = await screen.findByLabelText(/assigned course/i);
     fireEvent.change(courseSelect, { target: { value: 'c1' } });
 
-    const st1 = (await screen.findByLabelText('Two Pointers')) as HTMLInputElement;
-    const st2 = (await screen.findByLabelText('BFS')) as HTMLInputElement;
-    expect(st1.checked).toBe(false);
-    expect(st2.checked).toBe(false);
+    const t1 = (await screen.findByLabelText('Arrays')) as HTMLInputElement;
+    const t2 = (await screen.findByLabelText('Trees')) as HTMLInputElement;
+    expect(t1.checked).toBe(false);
+    expect(t2.checked).toBe(false);
 
-    fireEvent.click(st1);
-    fireEvent.click(st2);
-    expect(st1.checked).toBe(true);
-    expect(st2.checked).toBe(true);
-    expect(screen.getByText(/Select Subtopics \(2 selected\)/i)).toBeInTheDocument();
+    fireEvent.click(t1);
+    fireEvent.click(t2);
+    expect(t1.checked).toBe(true);
+    expect(t2.checked).toBe(true);
+    expect(screen.getByText(/Select Topics \(2 selected\)/i)).toBeInTheDocument();
 
-    fireEvent.click(st1);
-    expect(st1.checked).toBe(false);
-    expect(st2.checked).toBe(true);
-    expect(screen.getByText(/Select Subtopics \(1 selected\)/i)).toBeInTheDocument();
+    fireEvent.click(t1);
+    expect(t1.checked).toBe(false);
+    expect(t2.checked).toBe(true);
+    expect(screen.getByText(/Select Topics \(1 selected\)/i)).toBeInTheDocument();
 
     const batchSelect = screen.getByLabelText(/assigned batch/i);
     fireEvent.change(batchSelect, { target: { value: '__NO_BATCH__' } });
