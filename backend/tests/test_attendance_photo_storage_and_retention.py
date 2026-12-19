@@ -116,12 +116,15 @@ class AttendancePhotoStorageAndRetentionTests(TestCase):
         self.assertNotIn("..", ev.object_key)
         self.assertEqual(ev.expires_at - ev.uploaded_at, timedelta(hours=36))
 
-        # Submit tutor attendance
+        # Submit tutor attendance for today
+        from apps.organisations.lifecycle import get_batch_today
+
+        today_str = get_batch_today(self.batch).isoformat()
         sub_res = self.client.post(
             "/api/tutor/attendance/submissions/",
             {
                 "batch_id": str(self.batch.id),
-                "date": "2026-12-18",
+                "date": today_str,
                 "session_type": "MORNING",
                 "activity_plan": "Conducted dynamic programming lab",
                 "photo_evidence_id": str(ev.id),
@@ -234,3 +237,117 @@ class AttendancePhotoStorageAndRetentionTests(TestCase):
         s3.delete_object.reset_mock()
         call_command("cleanup_expired_attendance_photos")
         s3.delete_object.assert_not_called()
+
+    @patch("apps.attendance.storage.boto3.client")
+    def test_date_lock_and_curriculum_daily_plan_to_student_dashboard(self, mock_boto_client):
+        from apps.courses.models import BatchCourseAssignment, Course, CourseSubtopic, CourseTopic, StudentTopicProgress
+        from apps.organisations.lifecycle import get_batch_today
+        from apps.students.models import StudentProfile
+
+        s3 = MagicMock()
+        mock_boto_client.return_value = s3
+
+        course = Course.objects.create(title="Full Stack", created_by=self.tutor)
+        t1 = CourseTopic.objects.create(course=course, title="Backend", order_index=1)
+        t2 = CourseTopic.objects.create(course=course, title="Frontend", order_index=2)
+        st1 = CourseSubtopic.objects.create(topic=t1, title="Django Views", order_index=1)
+        st2 = CourseSubtopic.objects.create(topic=t2, title="React Hooks", order_index=1)
+        BatchCourseAssignment.objects.create(course=course, batch=self.batch, assigned_by=self.tutor, is_active=True)
+
+        other_course = Course.objects.create(title="Unassigned Course", created_by=self.tutor)
+        other_topic = CourseTopic.objects.create(course=other_course, title="Other", order_index=1)
+        other_st = CourseSubtopic.objects.create(topic=other_topic, title="Other Sub", order_index=1)
+
+        stu_user = User.objects.create_user(
+            email="stu_plan@csl.test",
+            password="StrongPassword123!",
+            full_name="Plan Student",
+            role=User.Role.STUDENT,
+            onboarding_status=User.OnboardingStatus.ACTIVE,
+            is_active=True,
+        )
+        StudentProfile.objects.create(
+            user=stu_user,
+            batch=self.batch,
+            department=self.dept,
+            registration_number="PLAN001",
+        )
+
+        self.client.force_authenticate(user=self.tutor)
+        up = self.client.post(
+            "/api/tutor/attendance/photo-upload/",
+            {"batch_id": str(self.batch.id), "photo": SimpleUploadedFile("p.jpg", VALID_JPEG_BYTES, content_type="image/jpeg")},
+            format="multipart",
+        )
+        ev_id = up.data["id"]
+        today = get_batch_today(self.batch)
+
+        # Backdated & future dates rejected
+        for bad_date in (today - timedelta(days=1), today + timedelta(days=1)):
+            bad_res = self.client.post(
+                "/api/tutor/attendance/submissions/",
+                {
+                    "batch_id": str(self.batch.id),
+                    "date": bad_date.isoformat(),
+                    "session_type": "MORNING",
+                    "activity_description": "Test",
+                    "photo_evidence_id": ev_id,
+                },
+                format="json",
+            )
+            self.assertEqual(bad_res.status_code, 400)
+
+        # Invalid subtopic from another course rejected
+        bad_sub = self.client.post(
+            "/api/tutor/attendance/submissions/",
+            {
+                "batch_id": str(self.batch.id),
+                "date": today.isoformat(),
+                "session_type": "MORNING",
+                "course_id": str(course.id),
+                "subtopic_ids": [str(other_st.id)],
+                "photo_evidence_id": ev_id,
+            },
+            format="json",
+        )
+        self.assertEqual(bad_sub.status_code, 400)
+
+        # Valid submission with subtopics from different parent topics
+        ok = self.client.post(
+            "/api/tutor/attendance/submissions/",
+            {
+                "batch_id": str(self.batch.id),
+                "date": today.isoformat(),
+                "session_type": "MORNING",
+                "course_id": str(course.id),
+                "subtopic_ids": [str(st1.id), str(st2.id), str(st1.id)],
+                "assessment_work": "Quiz 1",
+                "photo_evidence_id": ev_id,
+            },
+            format="json",
+        )
+        self.assertEqual(ok.status_code, 201, ok.data)
+        self.assertEqual(len(ok.data["subtopics"]), 2)
+
+        # Duplicate submission rejected (409)
+        dup = self.client.post(
+            "/api/tutor/attendance/submissions/",
+            {
+                "batch_id": str(self.batch.id),
+                "date": today.isoformat(),
+                "session_type": "MORNING",
+                "activity_description": "Dup",
+                "photo_evidence_id": ev_id,
+            },
+            format="json",
+        )
+        self.assertEqual(dup.status_code, 409)
+
+        # Student dashboard shows todays_topics without auto-completing any topic
+        self.assertEqual(StudentTopicProgress.objects.count(), 0)
+        self.client.force_authenticate(user=stu_user)
+        dash = self.client.get("/api/student/dashboard/")
+        self.assertEqual(dash.status_code, 200)
+        self.assertIsNotNone(dash.data["todays_topics"])
+        self.assertEqual(dash.data["todays_topics"]["course_name"], "Full Stack")
+        self.assertEqual(len(dash.data["todays_topics"]["subtopics"]), 2)

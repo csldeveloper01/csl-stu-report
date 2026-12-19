@@ -366,10 +366,18 @@ class StudentDashboardView(APIView):
         )
 
         from apps.assessments.models import AssessmentResult
+        from apps.attendance.models import TutorAttendanceSubmission
         from apps.attendance.services import get_student_attendance_summary
-        from apps.organisations.lifecycle import ensure_batch_current_lifecycle
+        from apps.organisations.lifecycle import ensure_batch_current_lifecycle, get_batch_today
 
         batch = ensure_batch_current_lifecycle(student.batch, now_utc=now_utc)
+        batch_today = get_batch_today(batch, now_utc=now_utc)
+        today_plan = (
+            TutorAttendanceSubmission.objects.filter(batch=batch, date=batch_today)
+            .select_related("course", "tutor")
+            .order_by("-submitted_at")
+            .first()
+        )
         attendance_summary = get_student_attendance_summary(student, now_utc=now_utc)
         assessment_results = [
             {
@@ -412,6 +420,22 @@ class StudentDashboardView(APIView):
                 },
                 "project_summary": project_summary,
                 "recent_coding_submissions": recent_coding,
+                "todays_topics": (
+                    {
+                        "date": today_plan.date.isoformat(),
+                        "batch_name": batch.name,
+                        "batch_code": batch.code,
+                        "tutor_name": today_plan.tutor.full_name,
+                        "course_id": str(today_plan.course_id) if today_plan.course_id else None,
+                        "course_name": today_plan.course_title_snapshot or (today_plan.course.title if today_plan.course else None),
+                        "subtopics": today_plan.subtopic_snapshots or [],
+                        "assessment_work": today_plan.assessment_work,
+                        "project_work": today_plan.project_work,
+                        "activity_description": today_plan.activity_description,
+                    }
+                    if today_plan
+                    else None
+                ),
             }
         )
 

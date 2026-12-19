@@ -72,6 +72,18 @@ interface StudentDashboardResponse {
     tutor_feedback: string;
     submitted_at: string;
   }>;
+  todays_topics?: {
+    date: string;
+    batch_name: string;
+    batch_code: string;
+    tutor_name: string;
+    course_id: string | null;
+    course_name: string | null;
+    subtopics: Array<{ id: string; title: string; topic_title: string }>;
+    assessment_work?: string;
+    project_work?: string;
+    activity_description?: string;
+  } | null;
 }
 
 export function StudentDashboardPage() {
@@ -189,6 +201,56 @@ export function StudentDashboardPage() {
         onClose={() => setRegModalOpen(false)}
         currentRegNo={ctx.registration_number}
       />
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <BookOpen className="h-4 w-4 text-indigo-600" />
+            Today&apos;s Topics
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {data.todays_topics ? (
+            <div className="space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                <span>
+                  <strong className="text-slate-900">{data.todays_topics.course_name || 'Daily Session Plan'}</strong>
+                  {' · '}
+                  {data.todays_topics.batch_name} ({data.todays_topics.batch_code})
+                </span>
+                <span>{data.todays_topics.date}</span>
+              </div>
+              {data.todays_topics.subtopics.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {data.todays_topics.subtopics.map((st) => (
+                    <span
+                      key={st.id}
+                      className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-900"
+                    >
+                      {st.topic_title}: {st.title}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {(data.todays_topics.assessment_work || data.todays_topics.project_work) && (
+                <div className="flex flex-wrap gap-3 text-slate-600 pt-1">
+                  {data.todays_topics.assessment_work && (
+                    <span><strong>Assessment:</strong> {data.todays_topics.assessment_work}</span>
+                  )}
+                  {data.todays_topics.project_work && (
+                    <span><strong>Project:</strong> {data.todays_topics.project_work}</span>
+                  )}
+                </div>
+              )}
+              {data.todays_topics.activity_description && (
+                <p className="text-slate-600">{data.todays_topics.activity_description}</p>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">No teaching plan has been published for today yet.</p>
+          )}
+        </CardContent>
+      </Card>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard

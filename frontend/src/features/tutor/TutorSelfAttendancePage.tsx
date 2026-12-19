@@ -58,7 +58,7 @@ export function TutorSelfAttendancePage() {
   const todayIso = new Date().toLocaleDateString('en-CA');
 
   const [selectedBatchId, setSelectedBatchId] = useState('');
-  const [selectedDate, setSelectedDate] = useState(todayIso);
+  const selectedDate = todayIso;
   const [sessionType, setSessionType] = useState<'MORNING' | 'AFTERNOON'>('MORNING');
 
   // Photo upload state
@@ -67,8 +67,8 @@ export function TutorSelfAttendancePage() {
   const [uploadedPhoto, setUploadedPhoto] = useState<UploadedPhotoResponse | null>(null);
 
   // Daily activity planning state
-  const [selectedCourseIds, setSelectedCourseIds] = useState<string[]>([]);
-  const [selectedTopicTitles, setSelectedTopicTitles] = useState<string[]>([]);
+  const [selectedCourseId, setSelectedCourseId] = useState('');
+  const [selectedSubtopicIds, setSelectedSubtopicIds] = useState<string[]>([]);
   const [assessmentWork, setAssessmentWork] = useState('');
   const [projectWork, setProjectWork] = useState('');
   const [activityNotes, setActivityNotes] = useState('');
@@ -140,18 +140,22 @@ export function TutorSelfAttendancePage() {
     },
   });
 
-  const buildActivityPlan = () => {
-    const parts: string[] = [];
-    const courseNames = courses
-      .filter((c) => selectedCourseIds.includes(c.id))
-      .map((c) => c.title);
-    if (courseNames.length > 0) parts.push(`Courses: ${courseNames.join(', ')}`);
-    if (selectedTopicTitles.length > 0) parts.push(`Topics: ${selectedTopicTitles.join(', ')}`);
-    if (assessmentWork.trim()) parts.push(`Assessment: ${assessmentWork.trim()}`);
-    if (projectWork.trim()) parts.push(`Project: ${projectWork.trim()}`);
-    if (activityNotes.trim()) parts.push(`Notes: ${activityNotes.trim()}`);
-    return parts.join(' | ');
-  };
+  const courseDetailQuery = useQuery({
+    queryKey: ['tutor-course-detail', selectedCourseId],
+    enabled: Boolean(selectedCourseId),
+    queryFn: async () =>
+      (
+        await api.get<{
+          id: string;
+          title: string;
+          topics?: Array<{
+            id: string;
+            title: string;
+            subtopics?: Array<{ id: string; title: string }>;
+          }>;
+        }>(`/tutor/courses/${selectedCourseId}/`)
+      ).data,
+  });
 
   const submitMutation = useMutation({
     mutationFn: async () =>
@@ -160,7 +164,11 @@ export function TutorSelfAttendancePage() {
           batch_id: selectedBatchId,
           date: selectedDate,
           session_type: sessionType,
-          activity_plan: buildActivityPlan(),
+          course_id: selectedCourseId || null,
+          subtopic_ids: selectedSubtopicIds,
+          assessment_work: assessmentWork.trim(),
+          project_work: projectWork.trim(),
+          activity_description: activityNotes.trim(),
           photo_evidence_id: uploadedPhoto!.id,
         })
       ).data,
@@ -169,25 +177,18 @@ export function TutorSelfAttendancePage() {
       setPhotoFiles([]);
       setUploadedPhoto(null);
       setUploadProgress(null);
-      setSelectedCourseIds([]);
-      setSelectedTopicTitles([]);
+      setSelectedCourseId('');
+      setSelectedSubtopicIds([]);
       setAssessmentWork('');
       setProjectWork('');
       setActivityNotes('');
       qc.invalidateQueries({ queryKey: ['tutor-attendance-submissions'] });
+      qc.invalidateQueries({ queryKey: ['student-dashboard'] });
     },
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
-  const availableTopics = useMemo(() => {
-    const list: Array<{ id: string; title: string }> = [];
-    for (const c of courses) {
-      if (selectedCourseIds.includes(c.id) && Array.isArray(c.topics)) {
-        for (const t of c.topics) list.push(t);
-      }
-    }
-    return list;
-  }, [courses, selectedCourseIds]);
+  const curriculumTopics = Array.isArray(courseDetailQuery.data?.topics) ? courseDetailQuery.data.topics : [];
 
   const submissions = Array.isArray(submissionsQuery.data) ? submissionsQuery.data : [];
   const monthPrefix = `${calYear}-${String(calMonth).padStart(2, '0')}`;
@@ -204,7 +205,15 @@ export function TutorSelfAttendancePage() {
   const daysInMonth = new Date(calYear, calMonth, 0).getDate();
   const firstWeekday = new Date(calYear, calMonth - 1, 1).getDay();
   const inspectedRecords = submissions.filter((s) => s.date === inspectedDate);
-  const canSubmit = Boolean(selectedBatchId && uploadedPhoto && buildActivityPlan().trim().length >= 3);
+  const canSubmit = Boolean(
+    selectedBatchId &&
+      uploadedPhoto &&
+      (selectedCourseId ||
+        selectedSubtopicIds.length > 0 ||
+        assessmentWork.trim().length >= 3 ||
+        projectWork.trim().length >= 3 ||
+        activityNotes.trim().length >= 3)
+  );
 
   return (
     <div className="space-y-6">
@@ -239,10 +248,11 @@ export function TutorSelfAttendancePage() {
                   }))}
                 />
                 <Input
-                  label="Date"
+                  label="Date (Locked to Today)"
                   type="date"
                   value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
+                  disabled
+                  readOnly
                 />
                 <Select
                   label="Session"
@@ -292,62 +302,57 @@ export function TutorSelfAttendancePage() {
               />
 
               <div className="space-y-3 border-t border-slate-100 pt-3">
-                <p className="text-xs font-semibold text-slate-800">Daily Activity Planning</p>
+                <p className="text-xs font-semibold text-slate-800">Daily Activity Planning (Curriculum-Based)</p>
                 {courses.length > 0 && (
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-slate-700">Assigned Courses</label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {courses.map((c) => {
-                        const checked = selectedCourseIds.includes(c.id);
-                        return (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() =>
-                              setSelectedCourseIds((prev) =>
-                                checked ? prev.filter((id) => id !== c.id) : [...prev, c.id]
-                              )
-                            }
-                            className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                              checked
-                                ? 'border-slate-900 bg-slate-900 text-white'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            {c.title}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  <Select
+                    label="Assigned Course (Optional)"
+                    placeholder="Select a course to pick subtopics..."
+                    value={selectedCourseId}
+                    onChange={(e) => {
+                      setSelectedCourseId(e.target.value);
+                      setSelectedSubtopicIds([]);
+                    }}
+                    options={courses.map((c) => ({ value: c.id, label: c.title }))}
+                  />
                 )}
 
-                {availableTopics.length > 0 && (
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-slate-700">Topics</label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {availableTopics.map((t) => {
-                        const checked = selectedTopicTitles.includes(t.title);
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() =>
-                              setSelectedTopicTitles((prev) =>
-                                checked ? prev.filter((x) => x !== t.title) : [...prev, t.title]
-                              )
-                            }
-                            className={`rounded-lg border px-2.5 py-1 text-xs transition cursor-pointer ${
-                              checked
-                                ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-medium'
-                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                            }`}
-                          >
-                            {t.title}
-                          </button>
-                        );
-                      })}
-                    </div>
+                {selectedCourseId && courseDetailQuery.isLoading && (
+                  <p className="text-xs text-slate-500">Loading course curriculum...</p>
+                )}
+
+                {curriculumTopics.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 max-h-56 overflow-y-auto">
+                    <p className="text-xs font-medium text-slate-700">
+                      Select Subtopics ({selectedSubtopicIds.length} selected)
+                    </p>
+                    {curriculumTopics.map((topic) => (
+                      <div key={topic.id} className="space-y-1">
+                        <p className="text-[11px] font-semibold text-slate-800">{topic.title}</p>
+                        <div className="flex flex-wrap gap-1.5 pl-2">
+                          {(topic.subtopics || []).map((st) => {
+                            const checked = selectedSubtopicIds.includes(st.id);
+                            return (
+                              <button
+                                key={st.id}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedSubtopicIds((prev) =>
+                                    checked ? prev.filter((id) => id !== st.id) : [...prev, st.id]
+                                  )
+                                }
+                                className={`rounded-lg border px-2.5 py-1 text-xs transition cursor-pointer ${
+                                  checked
+                                    ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-medium'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                }`}
+                              >
+                                {st.title}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
 

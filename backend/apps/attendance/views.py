@@ -364,6 +364,12 @@ def _serialize_tutor_submission(sub: TutorAttendanceSubmission) -> dict:
         "batch_code": sub.batch.code,
         "date": sub.date.isoformat(),
         "session_type": sub.session_type,
+        "course_id": str(sub.course_id) if sub.course_id else None,
+        "course_name": sub.course_title_snapshot or (sub.course.title if sub.course else None),
+        "subtopics": sub.subtopic_snapshots or [],
+        "assessment_work": sub.assessment_work,
+        "project_work": sub.project_work,
+        "activity_description": sub.activity_description,
         "activity_plan": sub.activity_plan,
         "status": (
             TutorAttendanceSubmission.Status.EXPIRED_EVIDENCE
@@ -489,6 +495,9 @@ class TutorAttendanceSubmissionView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        from apps.courses.models import BatchCourseAssignment, Course, CourseSubtopic
+        from apps.organisations.lifecycle import get_batch_today
+
         batch_id = request.data.get("batch_id")
         if not batch_id or str(batch_id) not in {str(b) for b in get_tutor_active_batch_ids(request.user)}:
             return Response(
@@ -496,13 +505,29 @@ class TutorAttendanceSubmissionView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id)
+        batch_today = get_batch_today(batch)
 
         raw_date = request.data.get("date")
-        try:
-            target_date = date.fromisoformat(str(raw_date))
-        except (TypeError, ValueError):
+        if raw_date:
+            try:
+                target_date = date.fromisoformat(str(raw_date))
+            except (TypeError, ValueError):
+                return Response(
+                    {"error": {"code": "invalid_date", "message": "Valid date (YYYY-MM-DD) is required.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            target_date = batch_today
+
+        if target_date != batch_today:
             return Response(
-                {"error": {"code": "invalid_date", "message": "Valid date (YYYY-MM-DD) is required.", "details": None}},
+                {
+                    "error": {
+                        "code": "invalid_attendance_date",
+                        "message": f"Tutor attendance can only be submitted for the current date ({batch_today.isoformat()}) in the batch timezone.",
+                        "details": {"batch_today": batch_today.isoformat(), "submitted_date": target_date.isoformat()},
+                    }
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -513,10 +538,69 @@ class TutorAttendanceSubmissionView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        course_id = request.data.get("course_id") or None
+        raw_subtopic_ids = request.data.get("subtopic_ids") or []
+        if not isinstance(raw_subtopic_ids, list):
+            return Response(
+                {"error": {"code": "invalid_subtopics", "message": "subtopic_ids must be a list.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if raw_subtopic_ids and not course_id:
+            return Response(
+                {"error": {"code": "course_required", "message": "A course must be selected when subtopics are provided.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        course_obj = None
+        subtopic_objs = []
+        subtopic_snapshots = []
+        if course_id:
+            if not BatchCourseAssignment.objects.filter(batch=batch, course_id=course_id, is_active=True).exists():
+                return Response(
+                    {"error": {"code": "invalid_course", "message": "Selected course is not assigned to this batch.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            course_obj = get_object_or_404(Course, id=course_id)
+            unique_sub_ids = list(dict.fromkeys(str(sid) for sid in raw_subtopic_ids if sid))
+            if unique_sub_ids:
+                subtopic_objs = list(
+                    CourseSubtopic.objects.filter(id__in=unique_sub_ids, topic__course=course_obj)
+                    .select_related("topic")
+                    .order_by("topic__order_index", "order_index")
+                )
+                if len(subtopic_objs) != len(unique_sub_ids):
+                    return Response(
+                        {"error": {"code": "invalid_subtopics", "message": "One or more selected subtopics do not belong to the selected course.", "details": None}},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                subtopic_snapshots = [
+                    {"id": str(st.id), "title": st.title, "topic_title": st.topic.title}
+                    for st in subtopic_objs
+                ]
+
+        assessment_work = str(request.data.get("assessment_work") or "").strip()[:255]
+        project_work = str(request.data.get("project_work") or "").strip()[:255]
+        activity_description = str(request.data.get("activity_description") or "").strip()[:2000]
         activity_plan = str(request.data.get("activity_plan") or "").strip()
+
+        if not activity_plan:
+            parts = []
+            if course_obj:
+                parts.append(f"Course: {course_obj.title}")
+            if subtopic_snapshots:
+                parts.append(f"Subtopics: {', '.join(s['title'] for s in subtopic_snapshots)}")
+            if assessment_work:
+                parts.append(f"Assessment: {assessment_work}")
+            if project_work:
+                parts.append(f"Project: {project_work}")
+            if activity_description:
+                parts.append(f"Notes: {activity_description}")
+            activity_plan = " | ".join(parts)
+
         if len(activity_plan) < 3:
             return Response(
-                {"error": {"code": "activity_required", "message": "Daily activity selection/description is required.", "details": None}},
+                {"error": {"code": "activity_required", "message": "Select a course/subtopic, assessment, project, or enter an activity description.", "details": None}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -548,10 +632,18 @@ class TutorAttendanceSubmissionView(APIView):
                 batch=batch,
                 date=target_date,
                 session_type=session_type,
+                course=course_obj,
+                course_title_snapshot=course_obj.title if course_obj else "",
+                subtopic_snapshots=subtopic_snapshots,
+                assessment_work=assessment_work,
+                project_work=project_work,
+                activity_description=activity_description,
                 activity_plan=activity_plan[:2000],
                 photo_evidence=evidence,
                 status=TutorAttendanceSubmission.Status.PENDING_VERIFICATION,
             )
+            if subtopic_objs:
+                sub.subtopics.set(subtopic_objs)
         except IntegrityError:
             return Response(
                 {

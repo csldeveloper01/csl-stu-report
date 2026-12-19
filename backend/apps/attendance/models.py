@@ -175,7 +175,24 @@ class TutorAttendanceSubmission(models.Model):
     )
     date = models.DateField(db_index=True)
     session_type = models.CharField(max_length=16, choices=AttendanceSession.SessionType.choices)
-    activity_plan = models.TextField()
+    course = models.ForeignKey(
+        "courses.Course",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="tutor_attendance_plans",
+    )
+    course_title_snapshot = models.CharField(max_length=255, blank=True, default="")
+    subtopics = models.ManyToManyField(
+        "courses.CourseSubtopic",
+        blank=True,
+        related_name="tutor_attendance_plans",
+    )
+    subtopic_snapshots = models.JSONField(default=list, blank=True)
+    assessment_work = models.CharField(max_length=255, blank=True, default="")
+    project_work = models.CharField(max_length=255, blank=True, default="")
+    activity_description = models.TextField(blank=True, default="")
+    activity_plan = models.TextField(blank=True, default="")
     photo_evidence = models.OneToOneField(
         AttendancePhotoEvidence,
         null=True,
