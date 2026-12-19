@@ -361,37 +361,44 @@ export function TutorSelfAttendancePage() {
                         {curriculumTopics.map((topic) => (
                           <div key={topic.id} className="space-y-1">
                             <p className="text-[11px] font-semibold text-slate-800">{topic.title}</p>
-                            <div className="flex flex-wrap gap-2 pl-2">
-                              {(topic.subtopics || []).map((st) => {
-                                const checked = selectedSubtopicIds.includes(st.id);
-                                return (
-                                  <label
-                                    key={st.id}
-                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
-                                      isModuleLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-                                    } ${
-                                      checked
-                                        ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-medium'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                    }`}
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      disabled={isModuleLocked}
-                                      onChange={() => {
-                                        if (isModuleLocked) return;
-                                        setSelectedSubtopicIds((prev) =>
-                                          prev.includes(st.id)
-                                            ? prev.filter((id) => id !== st.id)
-                                            : [...prev, st.id]
-                                        );
-                                      }}
-                                    />
-                                    <span>{st.title}</span>
-                                  </label>
-                                );
-                              })}
+                            <div className="flex flex-col gap-1.5 pl-3">
+                              {(topic.subtopics || []).length === 0 ? (
+                                <p className="text-[11px] italic text-slate-400">
+                                  No subtopics added under this topic.
+                                </p>
+                              ) : (
+                                (topic.subtopics || []).map((st) => {
+                                  const checked = selectedSubtopicIds.includes(st.id);
+                                  return (
+                                    <label
+                                      key={st.id}
+                                      className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                                        isModuleLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                                      } ${
+                                        checked
+                                          ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-medium'
+                                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                                        checked={checked}
+                                        disabled={isModuleLocked}
+                                        onChange={() => {
+                                          if (isModuleLocked) return;
+                                          setSelectedSubtopicIds((prev) =>
+                                            prev.includes(st.id)
+                                              ? prev.filter((id) => id !== st.id)
+                                              : [...prev, st.id]
+                                          );
+                                        }}
+                                      />
+                                      <span>{st.title}</span>
+                                    </label>
+                                  );
+                                })
+                              )}
                             </div>
                           </div>
                         ))}
