@@ -787,7 +787,9 @@ class SuperuserTutorAttendanceReviewView(APIView):
     @transaction.atomic
     def post(self, request, pk):
         sub = get_object_or_404(
-            TutorAttendanceSubmission.objects.select_for_update().select_related("tutor", "batch", "photo_evidence"),
+            TutorAttendanceSubmission.objects.select_for_update(of=("self",)).select_related(
+                "tutor", "batch", "photo_evidence"
+            ),
             id=pk,
         )
         if sub.tutor_id == request.user.id:
@@ -811,6 +813,16 @@ class SuperuserTutorAttendanceReviewView(APIView):
             )
 
         old_status = sub.status
+        if old_status == TutorAttendanceSubmission.Status.APPROVED:
+            return Response(
+                {"error": {"code": "already_approved", "message": "Attendance submission is already approved.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if old_status == TutorAttendanceSubmission.Status.REJECTED and decision == TutorAttendanceSubmission.Status.APPROVED:
+            return Response(
+                {"error": {"code": "already_rejected", "message": "Rejected attendance cannot be approved directly.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
+            )
         sub.status = decision
         sub.reviewed_by = request.user
         sub.reviewed_at = timezone.now()

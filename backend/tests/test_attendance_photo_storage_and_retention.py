@@ -410,3 +410,21 @@ class AttendancePhotoStorageAndRetentionTests(TestCase):
             format="json",
         )
         self.assertEqual(dup.status_code, 409)
+
+        # Super Admin can approve No Batch submission; repeated approval returns 409
+        self.client.force_authenticate(user=self.superuser)
+        sub_id = ok.data["id"]
+        app1 = self.client.post(
+            f"/api/admin/attendance/tutor-submissions/{sub_id}/review/",
+            {"decision": "APPROVED"},
+            format="json",
+        )
+        self.assertEqual(app1.status_code, 200, app1.data)
+        self.assertEqual(app1.data["status"], "APPROVED")
+
+        app2 = self.client.post(
+            f"/api/admin/attendance/tutor-submissions/{sub_id}/review/",
+            {"decision": "APPROVED"},
+            format="json",
+        )
+        self.assertEqual(app2.status_code, 409)
