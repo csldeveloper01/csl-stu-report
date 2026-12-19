@@ -52,13 +52,20 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
+function getBatchTodayIso(tz?: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'Asia/Kolkata' }).format(new Date());
+  } catch {
+    return new Date().toLocaleDateString('en-CA');
+  }
+}
+
 export function TutorSelfAttendancePage() {
   const { notify } = useToast();
   const qc = useQueryClient();
-  const todayIso = new Date().toLocaleDateString('en-CA');
+  const todayIso = getBatchTodayIso();
 
   const [selectedBatchId, setSelectedBatchId] = useState('');
-  const selectedDate = todayIso;
   const [sessionType, setSessionType] = useState<'MORNING' | 'AFTERNOON'>('MORNING');
 
   // Photo upload state
@@ -205,8 +212,19 @@ export function TutorSelfAttendancePage() {
   const daysInMonth = new Date(calYear, calMonth, 0).getDate();
   const firstWeekday = new Date(calYear, calMonth - 1, 1).getDay();
   const inspectedRecords = submissions.filter((s) => s.date === inspectedDate);
+  const selectedBatch = batches.find((b) => b.id === selectedBatchId);
+  const batchToday = getBatchTodayIso(selectedBatch?.timezone);
+  const selectedDate = inspectedDate;
+  const isToday = selectedDate === batchToday;
+  const isFuture = selectedDate > batchToday;
+  const alreadySubmitted = inspectedRecords.some(
+    (r) => r.batch_id === selectedBatchId && r.session_type === sessionType
+  );
+  const isModuleLocked = !isToday || alreadySubmitted;
+
   const canSubmit = Boolean(
-    selectedBatchId &&
+    !isModuleLocked &&
+      selectedBatchId &&
       uploadedPhoto &&
       (selectedCourseId ||
         selectedSubtopicIds.length > 0 ||
@@ -237,10 +255,21 @@ export function TutorSelfAttendancePage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              {isModuleLocked && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  {alreadySubmitted
+                    ? `Attendance for ${selectedDate} (${sessionType}) has already been submitted and is locked.`
+                    : isFuture
+                      ? `Attendance can only be submitted for today (${batchToday}). Future dates are locked.`
+                      : `Attendance for past date ${selectedDate} is locked. View historical records in the calendar panel.`}
+                </div>
+              )}
+
               <div className="grid gap-3 sm:grid-cols-3">
                 <Select
                   label="Assigned Batch"
                   value={selectedBatchId}
+                  disabled={isModuleLocked}
                   onChange={(e) => setSelectedBatchId(e.target.value)}
                   options={batches.map((b) => ({
                     value: b.id,
@@ -248,7 +277,7 @@ export function TutorSelfAttendancePage() {
                   }))}
                 />
                 <Input
-                  label="Date (Locked to Today)"
+                  label="Selected Date"
                   type="date"
                   value={selectedDate}
                   disabled
@@ -257,6 +286,7 @@ export function TutorSelfAttendancePage() {
                 <Select
                   label="Session"
                   value={sessionType}
+                  disabled={isModuleLocked}
                   onChange={(e) => setSessionType(e.target.value as 'MORNING' | 'AFTERNOON')}
                   options={[
                     { value: 'MORNING', label: 'Morning' },
@@ -272,6 +302,7 @@ export function TutorSelfAttendancePage() {
                 allowedExtensions={['jpg', 'jpeg', 'png', 'webp']}
                 maxSizeMb={5}
                 capture="environment"
+                disabled={isModuleLocked}
                 files={photoFiles}
                 onFilesChange={(next) => {
                   setPhotoFiles(next);
@@ -308,6 +339,7 @@ export function TutorSelfAttendancePage() {
                     label="Assigned Course (Optional)"
                     placeholder="Select a course to pick subtopics..."
                     value={selectedCourseId}
+                    disabled={isModuleLocked}
                     onChange={(e) => {
                       setSelectedCourseId(e.target.value);
                       setSelectedSubtopicIds([]);
@@ -328,26 +360,33 @@ export function TutorSelfAttendancePage() {
                     {curriculumTopics.map((topic) => (
                       <div key={topic.id} className="space-y-1">
                         <p className="text-[11px] font-semibold text-slate-800">{topic.title}</p>
-                        <div className="flex flex-wrap gap-1.5 pl-2">
+                        <div className="flex flex-wrap gap-2 pl-2">
                           {(topic.subtopics || []).map((st) => {
                             const checked = selectedSubtopicIds.includes(st.id);
                             return (
-                              <button
+                              <label
                                 key={st.id}
-                                type="button"
-                                onClick={() =>
-                                  setSelectedSubtopicIds((prev) =>
-                                    checked ? prev.filter((id) => id !== st.id) : [...prev, st.id]
-                                  )
-                                }
-                                className={`rounded-lg border px-2.5 py-1 text-xs transition cursor-pointer ${
+                                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                                  isModuleLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                                } ${
                                   checked
                                     ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-medium'
                                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                                 }`}
                               >
-                                {st.title}
-                              </button>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={isModuleLocked}
+                                  onChange={() => {
+                                    if (isModuleLocked) return;
+                                    setSelectedSubtopicIds((prev) =>
+                                      checked ? prev.filter((id) => id !== st.id) : [...prev, st.id]
+                                    );
+                                  }}
+                                />
+                                <span>{st.title}</span>
+                              </label>
                             );
                           })}
                         </div>
@@ -361,12 +400,14 @@ export function TutorSelfAttendancePage() {
                     label="Assessment Work (Optional)"
                     placeholder="e.g. Weekly Coding Quiz 2"
                     value={assessmentWork}
+                    disabled={isModuleLocked}
                     onChange={(e) => setAssessmentWork(e.target.value)}
                   />
                   <Input
                     label="Project Work (Optional)"
                     placeholder="e.g. API Integration Review"
                     value={projectWork}
+                    disabled={isModuleLocked}
                     onChange={(e) => setProjectWork(e.target.value)}
                   />
                 </div>
@@ -376,6 +417,7 @@ export function TutorSelfAttendancePage() {
                   rows={2}
                   placeholder="Describe today's teaching plan or session notes..."
                   value={activityNotes}
+                  disabled={isModuleLocked}
                   onChange={(e) => setActivityNotes(e.target.value)}
                 />
               </div>
@@ -388,7 +430,9 @@ export function TutorSelfAttendancePage() {
                 <Button
                   disabled={!canSubmit}
                   loading={submitMutation.isPending}
-                  onClick={() => submitMutation.mutate()}
+                  onClick={() => {
+                    if (!isModuleLocked) submitMutation.mutate();
+                  }}
                   icon={<CheckCircle2 className="h-4 w-4" />}
                 >
                   Submit Tutor Attendance
