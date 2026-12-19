@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
   BookOpen,
@@ -7,6 +7,7 @@ import {
   CalendarCheck,
   CalendarDays,
   CheckSquare,
+  ChevronDown,
   ClipboardList,
   Code2,
   FileSpreadsheet,
@@ -31,6 +32,7 @@ interface NavItem {
   to: string;
   label: string;
   icon: React.ReactNode;
+  children?: Array<{ to: string; label: string }>;
 }
 
 const ROLE_NAV: Record<UserRole, NavItem[]> = {
@@ -50,7 +52,15 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
     { to: '/tutor/projects', label: 'Projects', icon: <FolderGit2 className="h-4 w-4" /> },
     { to: '/tutor/coding', label: 'Daily Coding', icon: <Code2 className="h-4 w-4" /> },
     { to: '/tutor/problems', label: 'Problem Pool', icon: <FileSpreadsheet className="h-4 w-4" /> },
-    { to: '/tutor/attendance', label: 'Attendance', icon: <CalendarCheck className="h-4 w-4" /> },
+    {
+      to: '/tutor/attendance',
+      label: 'Attendance',
+      icon: <CalendarCheck className="h-4 w-4" />,
+      children: [
+        { to: '/tutor/attendance', label: 'Student Attendance' },
+        { to: '/tutor/tutor-attendance', label: 'Tutor Attendance' },
+      ],
+    },
     { to: '/tutor/assessments', label: 'Assessments', icon: <ClipboardList className="h-4 w-4" /> },
     { to: '/tutor/reviews', label: 'Reviews', icon: <CheckSquare className="h-4 w-4" /> },
     { to: '/tutor/profile', label: 'Profile', icon: <UserCircle2 className="h-4 w-4" /> },
@@ -74,6 +84,7 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
     { to: '/admin/batches', label: 'Batches', icon: <BookOpen className="h-4 w-4" /> },
     { to: '/admin/students', label: 'Students', icon: <GraduationCap className="h-4 w-4" /> },
     { to: '/admin/tutors', label: 'Tutors', icon: <Users className="h-4 w-4" /> },
+    { to: '/admin/tutor-attendance', label: 'Tutor Attendance', icon: <CalendarCheck className="h-4 w-4" /> },
     { to: '/admin/college-admins', label: 'College Admins', icon: <UserCheck className="h-4 w-4" /> },
     { to: '/admin/super-admins', label: 'Super Admins', icon: <Shield className="h-4 w-4" /> },
     { to: '/admin/imports', label: 'Import History', icon: <FileSpreadsheet className="h-4 w-4" /> },
@@ -85,7 +96,9 @@ const ROLE_NAV: Record<UserRole, NavItem[]> = {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [openMenus, setOpenMenus] = useState<Record<string, boolean>>({});
 
   if (!user) return null;
 
@@ -125,23 +138,69 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <nav className="flex-1 px-3 py-2 space-y-1 overflow-y-auto">
-        {navItems.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            onClick={() => setMobileOpen(false)}
-            className={({ isActive }) =>
-              `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                isActive
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`
-            }
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </NavLink>
-        ))}
+        {navItems.map((item) => {
+          if (item.children && item.children.length > 0) {
+            const hasActiveChild = item.children.some((c) => location.pathname === c.to);
+            const isOpen = openMenus[item.label] ?? hasActiveChild;
+            return (
+              <div key={item.label} className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => setOpenMenus((prev) => ({ ...prev, [item.label]: !isOpen }))}
+                  className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                    hasActiveChild
+                      ? 'bg-slate-100 text-slate-900'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </span>
+                  <ChevronDown className={`h-4 w-4 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {isOpen && (
+                  <div className="pl-7 space-y-1">
+                    {item.children.map((sub) => (
+                      <NavLink
+                        key={sub.to}
+                        to={sub.to}
+                        end
+                        onClick={() => setMobileOpen(false)}
+                        className={({ isActive }) =>
+                          `block px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                            isActive
+                              ? 'bg-slate-900 text-white shadow-xs'
+                              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                          }`
+                        }
+                      >
+                        {sub.label}
+                      </NavLink>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          }
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              onClick={() => setMobileOpen(false)}
+              className={({ isActive }) =>
+                `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                  isActive
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`
+              }
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </NavLink>
+          );
+        })}
       </nav>
 
       <div className="p-3 border-t border-slate-100 bg-slate-50/70">

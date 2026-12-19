@@ -21,6 +21,7 @@ const DepartmentsPage = lazy(() => import('./features/superuser/DepartmentsPage'
 const BatchesPage = lazy(() => import('./features/superuser/BatchesPage').then((m) => ({ default: m.BatchesPage })));
 const StudentsPage = lazy(() => import('./features/superuser/StudentsPage').then((m) => ({ default: m.StudentsPage })));
 const TutorsPage = lazy(() => import('./features/superuser/TutorsPage').then((m) => ({ default: m.TutorsPage })));
+const SuperuserTutorAttendancePage = lazy(() => import('./features/superuser/SuperuserTutorAttendancePage').then((m) => ({ default: m.SuperuserTutorAttendancePage })));
 const CollegeAdminsPage = lazy(() => import('./features/superuser/CollegeAdminsPage').then((m) => ({ default: m.CollegeAdminsPage })));
 const SuperAdminsPage = lazy(() => import('./features/superuser/SuperAdminsPage').then((m) => ({ default: m.SuperAdminsPage })));
 const StudentImportPage = lazy(() => import('./features/superuser/StudentImportPage').then((m) => ({ default: m.StudentImportPage })));
@@ -43,6 +44,7 @@ const TutorProjectsPage = lazy(() => import('./features/tutor/TutorProjectsPage'
 const TutorDailyCodingPage = lazy(() => import('./features/tutor/TutorDailyCodingPage').then((m) => ({ default: m.TutorDailyCodingPage })));
 const TutorProblemPoolPage = lazy(() => import('./features/tutor/TutorProblemPoolPage').then((m) => ({ default: m.TutorProblemPoolPage })));
 const TutorAttendancePage = lazy(() => import('./features/tutor/TutorAttendancePage').then((m) => ({ default: m.TutorAttendancePage })));
+const TutorSelfAttendancePage = lazy(() => import('./features/tutor/TutorSelfAttendancePage').then((m) => ({ default: m.TutorSelfAttendancePage })));
 const TutorAssessmentsPage = lazy(() => import('./features/tutor/TutorAssessmentsPage').then((m) => ({ default: m.TutorAssessmentsPage })));
 const TutorReviewsPage = lazy(() => import('./features/tutor/TutorReviewsPage').then((m) => ({ default: m.TutorReviewsPage })));
 
@@ -122,6 +124,7 @@ export function AppRoutes() {
       <Route path="/admin/batches" element={<ProtectedRoleRoute role="SUPERUSER"><BatchesPage /></ProtectedRoleRoute>} />
       <Route path="/admin/students" element={<ProtectedRoleRoute role="SUPERUSER"><StudentsPage /></ProtectedRoleRoute>} />
       <Route path="/admin/tutors" element={<ProtectedRoleRoute role="SUPERUSER"><TutorsPage /></ProtectedRoleRoute>} />
+      <Route path="/admin/tutor-attendance" element={<ProtectedRoleRoute role="SUPERUSER"><SuperuserTutorAttendancePage /></ProtectedRoleRoute>} />
       <Route path="/admin/college-admins" element={<ProtectedRoleRoute role="SUPERUSER"><CollegeAdminsPage /></ProtectedRoleRoute>} />
       <Route path="/admin/super-admins" element={<ProtectedRoleRoute role="SUPERUSER"><SuperAdminsPage /></ProtectedRoleRoute>} />
       <Route path="/admin/imports" element={<ProtectedRoleRoute role="SUPERUSER"><StudentImportPage /></ProtectedRoleRoute>} />
@@ -139,6 +142,7 @@ export function AppRoutes() {
       <Route path="/tutor/coding" element={<ProtectedRoleRoute role="TUTOR"><TutorDailyCodingPage /></ProtectedRoleRoute>} />
       <Route path="/tutor/problems" element={<ProtectedRoleRoute role="TUTOR"><TutorProblemPoolPage /></ProtectedRoleRoute>} />
       <Route path="/tutor/attendance" element={<ProtectedRoleRoute role="TUTOR"><TutorAttendancePage /></ProtectedRoleRoute>} />
+      <Route path="/tutor/tutor-attendance" element={<ProtectedRoleRoute role="TUTOR"><TutorSelfAttendancePage /></ProtectedRoleRoute>} />
       <Route path="/tutor/assessments" element={<ProtectedRoleRoute role="TUTOR"><TutorAssessmentsPage /></ProtectedRoleRoute>} />
       <Route path="/tutor/reviews" element={<ProtectedRoleRoute role="TUTOR"><TutorReviewsPage /></ProtectedRoleRoute>} />
       <Route path="/tutor/profile" element={<ProtectedRoleRoute role="TUTOR"><ProfilePage /></ProtectedRoleRoute>} />
