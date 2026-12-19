@@ -15,6 +15,7 @@ import { useToast } from '../../context/ToastContext';
 import type { Batch, BatchProblemRequirements } from '../../types';
 import { Button } from '../ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/Card';
+import { DragDropFileUpload } from '../ui/DragDropFileUpload';
 import { StatusBadge } from '../ui/Badge';
 import { ErrorState, LoadingState } from '../ui/States';
 
@@ -269,16 +270,22 @@ export function BatchProblemPoolSection({
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center gap-3">
-                <input
-                  type="file"
+              <div className="space-y-3">
+                <DragDropFileUpload
+                  label="Problem Pool File (CSV / XLSX)"
+                  hint="Accepted: .csv, .xlsx, .xlsm (max 10 MB)"
                   accept=".csv,.xlsx,.xlsm"
-                  onChange={(e) => {
-                    setFile(e.target.files?.[0] || null);
+                  allowedExtensions={['csv', 'xlsx', 'xlsm']}
+                  maxSizeMb={10}
+                  files={file ? [file] : []}
+                  onFilesChange={(next) => {
+                    setFile(next[0] || null);
                     setPreview(null);
                     setMissingCols(null);
                   }}
-                  className="text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-slate-800 hover:file:bg-slate-200"
+                  status={parseMutation.isPending ? 'uploading' : parseMutation.isError ? 'error' : 'idle'}
+                  statusMessage={parseMutation.isError ? extractApiError(parseMutation.error) : undefined}
+                  onRetry={() => parseMutation.mutate()}
                 />
                 <Button
                   size="sm"

@@ -20,6 +20,7 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/Badge';
 import { ErrorState, LoadingState } from '../../components/ui/States';
 import { BatchTimelineBar } from '../../components/shared/BatchLifecycleBadge';
+import { TutorAttendancePhotoSection } from '../../components/shared/TutorAttendancePhotoSection';
 
 interface StudentTileRow {
   student_id: string;
@@ -554,6 +555,10 @@ export function TutorAttendancePage() {
           </div>
         </div>
       </Modal>
+
+      {selectedBatchId && (
+        <TutorAttendancePhotoSection batchId={selectedBatchId} date={selectedDate} sessionType={sessionType} />
+      )}
 
       {/* Export Excel Modal */}
       <Modal

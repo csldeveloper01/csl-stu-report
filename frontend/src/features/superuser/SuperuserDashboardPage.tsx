@@ -11,6 +11,7 @@ import { StatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
+import { TutorAttendanceReviewSection } from '../../components/shared/TutorAttendanceReviewSection';
 
 interface OverviewResponse {
   metrics: {
@@ -241,6 +242,18 @@ export function SuperuserDashboardPage() {
         </CardHeader>
         <CardContent>
           <AttendanceScheduleSettingsCard />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Users className="h-5 w-5 text-indigo-600" />
+            Tutor Attendance Verification
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <TutorAttendanceReviewSection />
         </CardContent>
       </Card>
 

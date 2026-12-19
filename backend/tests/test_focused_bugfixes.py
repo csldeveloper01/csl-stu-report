@@ -323,7 +323,7 @@ class FocusedBugfixesTests(TestCase):
         )
 
         # Eligible Monday opening date -> 1 working day, 3 LC, 3 HR required
-        open_date = "2026-12-14"
+        open_date = "2026-12-21"
         prep_res = self.client.get(
             f"/api/organisations/batches/{batch.id}/preparation/",
             {"start_date": open_date},
@@ -379,8 +379,8 @@ class FocusedBugfixesTests(TestCase):
         batch.refresh_from_db()
         self.assertEqual(batch.lifecycle_status, Batch.LifecycleStatus.ACTIVE)
         self.assertTrue(batch.is_active)
-        self.assertEqual(batch.actual_start_date, date(2026, 12, 14))
-        self.assertEqual(batch.end_date, date(2026, 12, 14))
+        self.assertEqual(batch.actual_start_date, date(2026, 12, 21))
+        self.assertEqual(batch.end_date, date(2026, 12, 21))
         self.assertEqual(StudentProblemAssignment.objects.filter(batch=batch).count(), 6)
 
     def test_attendance_schedule_boundaries_and_enforcement(self):

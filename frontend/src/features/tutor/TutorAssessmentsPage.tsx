@@ -18,6 +18,7 @@ import type {
 } from '../../types';
 import { Button } from '../../components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/Card';
+import { DragDropFileUpload } from '../../components/ui/DragDropFileUpload';
 import { Input, Select } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -317,15 +318,21 @@ export function TutorAssessmentsPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <input
-                      type="file"
+                  <div className="space-y-3">
+                    <DragDropFileUpload
+                      label="Marks File (CSV / XLSX)"
+                      hint="Accepted: .csv, .xlsx, .xlsm (max 10 MB)"
                       accept=".csv,.xlsx,.xlsm"
-                      onChange={(e) => {
-                        setFile(e.target.files?.[0] || null);
+                      allowedExtensions={['csv', 'xlsx', 'xlsm']}
+                      maxSizeMb={10}
+                      files={file ? [file] : []}
+                      onFilesChange={(next) => {
+                        setFile(next[0] || null);
                         setImportPreview(null);
                       }}
-                      className="text-sm text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-slate-800 hover:file:bg-slate-200"
+                      status={parseMarksMutation.isPending ? 'uploading' : parseMarksMutation.isError ? 'error' : 'idle'}
+                      statusMessage={parseMarksMutation.isError ? extractApiError(parseMarksMutation.error) : undefined}
+                      onRetry={() => parseMarksMutation.mutate()}
                     />
                     <Button
                       size="sm"

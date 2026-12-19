@@ -6,6 +6,7 @@ import { useToast } from '../../context/ToastContext';
 import type { PaginatedResponse } from '../../types';
 import { Button } from '../../components/ui/Button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/Card';
+import { DragDropFileUpload } from '../../components/ui/DragDropFileUpload';
 import { Input, Textarea } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -204,10 +205,16 @@ export function StudentProjectsPage() {
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
-          <div className="space-y-1">
-            <label className="block text-xs font-medium text-slate-700">Attachment (optional: PDF, ZIP, PNG, JPG, MD, TXT, max 10MB)</label>
-            <input type="file" onChange={(e) => setFile(e.target.files?.[0] || null)} className="text-xs text-slate-600" />
-          </div>
+          <DragDropFileUpload
+            label="Attachment (optional)"
+            hint="PDF, ZIP, PNG, JPG, MD, TXT · max 10 MB"
+            accept=".pdf,.zip,.png,.jpg,.jpeg,.md,.txt"
+            allowedExtensions={['pdf', 'zip', 'png', 'jpg', 'jpeg', 'md', 'txt']}
+            maxSizeMb={10}
+            files={file ? [file] : []}
+            onFilesChange={(next) => setFile(next[0] || null)}
+            status={submitMutation.isPending ? 'uploading' : 'idle'}
+          />
           <div className="flex justify-end gap-2">
             <Button variant="outline" type="button" onClick={() => setActiveAssignment(null)}>Cancel</Button>
             <Button type="submit" loading={submitMutation.isPending}>Submit Project</Button>

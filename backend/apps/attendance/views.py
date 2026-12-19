@@ -1,5 +1,7 @@
 from datetime import date, time, timedelta
 
+from django.conf import settings
+from django.db import IntegrityError, transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -9,7 +11,22 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsCollegeAdminRole, IsStudentRole, IsSuperuserRole, IsTutorRole
-from apps.attendance.models import AttendanceScheduleConfig, AttendanceSession, StudentAttendance
+from apps.attendance.models import (
+    AttendancePhotoEvidence,
+    AttendanceScheduleConfig,
+    AttendanceSession,
+    StudentAttendance,
+    TutorAttendanceSubmission,
+)
+from apps.attendance.storage import (
+    StorageConfigurationError,
+    StorageOperationError,
+    build_attendance_object_key,
+    generate_presigned_view_url,
+    upload_private_object,
+    validate_and_inspect_image,
+)
+from apps.audit.services import log_audit
 from apps.attendance.services import (
     build_attendance_export_workbook,
     get_session_availability,
@@ -331,3 +348,348 @@ class AttendanceScheduleConfigView(APIView):
         cfg.updated_by = request.user
         cfg.save()
         return Response(self._serialize(cfg))
+
+
+def _serialize_tutor_submission(sub: TutorAttendanceSubmission) -> dict:
+    ev = sub.photo_evidence
+    photo_expired = bool(ev.is_expired) if ev else True
+    photo_available = bool(ev and not ev.is_expired)
+    return {
+        "id": str(sub.id),
+        "tutor_id": str(sub.tutor_id),
+        "tutor_name": sub.tutor.full_name,
+        "tutor_email": sub.tutor.email,
+        "batch_id": str(sub.batch_id),
+        "batch_name": sub.batch.name,
+        "batch_code": sub.batch.code,
+        "date": sub.date.isoformat(),
+        "session_type": sub.session_type,
+        "activity_plan": sub.activity_plan,
+        "status": (
+            TutorAttendanceSubmission.Status.EXPIRED_EVIDENCE
+            if sub.status == TutorAttendanceSubmission.Status.PENDING_VERIFICATION and photo_expired
+            else sub.status
+        ),
+        "submitted_at": sub.submitted_at,
+        "reviewed_by_name": sub.reviewed_by.full_name if sub.reviewed_by else None,
+        "reviewed_at": sub.reviewed_at,
+        "review_reason": sub.review_reason,
+        "photo_evidence": (
+            {
+                "id": str(ev.id),
+                "original_filename": ev.original_filename,
+                "content_type": ev.content_type,
+                "file_size": ev.file_size,
+                "uploaded_at": ev.uploaded_at,
+                "expires_at": ev.expires_at,
+                "deletion_status": ev.deletion_status,
+                "photo_available": photo_available,
+                "photo_expired": photo_expired,
+            }
+            if ev
+            else None
+        ),
+    }
+
+
+class TutorAttendancePhotoUploadView(APIView):
+    """Upload a private tutor attendance photograph to Neon Object Storage with 36h retention."""
+
+    permission_classes = [IsTutorRole]
+
+    def post(self, request):
+        from apps.organisations.lifecycle import get_batch_today
+
+        batch_id = request.data.get("batch_id")
+        if batch_id:
+            if str(batch_id) not in {str(b) for b in get_tutor_active_batch_ids(request.user)}:
+                return Response(
+                    {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            batch = get_object_or_404(Batch, id=batch_id)
+            default_date = get_batch_today(batch)
+        else:
+            default_date = timezone.now().date()
+
+        raw_date = request.data.get("date")
+        if raw_date:
+            try:
+                target_date = date.fromisoformat(str(raw_date))
+            except ValueError:
+                return Response(
+                    {"error": {"code": "invalid_date", "message": "Valid date (YYYY-MM-DD) is required.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            target_date = default_date
+
+        data, content_type, ext, safe_name = validate_and_inspect_image(request.FILES.get("photo"))
+        object_key = build_attendance_object_key(request.user.id, target_date, ext)
+
+        try:
+            bucket = upload_private_object(key=object_key, data=data, content_type=content_type)
+        except (StorageConfigurationError, StorageOperationError) as exc:
+            return Response(
+                {"error": {"code": "storage_unavailable", "message": str(exc), "details": None}},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        now = timezone.now()
+        retention_hours = getattr(settings, "ATTENDANCE_PHOTO_RETENTION_HOURS", 36)
+        evidence = AttendancePhotoEvidence.objects.create(
+            object_key=object_key,
+            bucket_name=bucket,
+            original_filename=safe_name,
+            content_type=content_type,
+            file_size=len(data),
+            uploaded_by=request.user,
+            uploaded_at=now,
+            expires_at=now + timedelta(hours=retention_hours),
+        )
+        log_audit(
+            actor=request.user,
+            action="TUTOR_ATTENDANCE_PHOTO_UPLOADED",
+            target_type="AttendancePhotoEvidence",
+            target_id=evidence.id,
+            batch_id=batch_id if batch_id else None,
+            after_data={
+                "original_filename": safe_name,
+                "content_type": content_type,
+                "file_size": len(data),
+                "expires_at": evidence.expires_at.isoformat(),
+            },
+            request=request,
+        )
+        return Response(
+            {
+                "id": str(evidence.id),
+                "original_filename": evidence.original_filename,
+                "content_type": evidence.content_type,
+                "file_size": evidence.file_size,
+                "uploaded_at": evidence.uploaded_at,
+                "expires_at": evidence.expires_at,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class TutorAttendanceSubmissionView(APIView):
+    """List or submit daily tutor attendance + photo evidence + activity plan."""
+
+    permission_classes = [IsTutorRole]
+
+    def get(self, request):
+        qs = (
+            TutorAttendanceSubmission.objects.filter(tutor=request.user)
+            .select_related("tutor", "batch", "reviewed_by", "photo_evidence")
+            .order_by("-date", "-submitted_at")[:50]
+        )
+        return Response([_serialize_tutor_submission(s) for s in qs])
+
+    @transaction.atomic
+    def post(self, request):
+        batch_id = request.data.get("batch_id")
+        if not batch_id or str(batch_id) not in {str(b) for b in get_tutor_active_batch_ids(request.user)}:
+            return Response(
+                {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id)
+
+        raw_date = request.data.get("date")
+        try:
+            target_date = date.fromisoformat(str(raw_date))
+        except (TypeError, ValueError):
+            return Response(
+                {"error": {"code": "invalid_date", "message": "Valid date (YYYY-MM-DD) is required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        session_type = str(request.data.get("session_type") or "").upper()
+        if session_type not in (AttendanceSession.SessionType.MORNING, AttendanceSession.SessionType.AFTERNOON):
+            return Response(
+                {"error": {"code": "invalid_session", "message": "session_type must be MORNING or AFTERNOON.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        activity_plan = str(request.data.get("activity_plan") or "").strip()
+        if len(activity_plan) < 3:
+            return Response(
+                {"error": {"code": "activity_required", "message": "Daily activity selection/description is required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        photo_id = request.data.get("photo_evidence_id")
+        if not photo_id:
+            return Response(
+                {"error": {"code": "photo_required", "message": "Attendance photograph upload is required.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        evidence = get_object_or_404(
+            AttendancePhotoEvidence.objects.select_for_update(),
+            id=photo_id,
+            uploaded_by=request.user,
+        )
+        if evidence.is_expired:
+            return Response(
+                {"error": {"code": "evidence_expired", "message": "Uploaded photograph has expired. Please upload a new photo.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if hasattr(evidence, "attendance_submission") and evidence.attendance_submission is not None:
+            return Response(
+                {"error": {"code": "photo_already_used", "message": "This photograph is already linked to an attendance submission.", "details": None}},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        try:
+            sub = TutorAttendanceSubmission.objects.create(
+                tutor=request.user,
+                batch=batch,
+                date=target_date,
+                session_type=session_type,
+                activity_plan=activity_plan[:2000],
+                photo_evidence=evidence,
+                status=TutorAttendanceSubmission.Status.PENDING_VERIFICATION,
+            )
+        except IntegrityError:
+            return Response(
+                {
+                    "error": {
+                        "code": "duplicate_submission",
+                        "message": "Tutor attendance for this batch, date, and session has already been submitted.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        log_audit(
+            actor=request.user,
+            action="TUTOR_ATTENDANCE_SUBMITTED",
+            target_type="TutorAttendanceSubmission",
+            target_id=sub.id,
+            college_id=batch.college_id,
+            batch_id=batch.id,
+            after_data={
+                "date": target_date.isoformat(),
+                "session_type": session_type,
+                "photo_evidence_id": str(evidence.id),
+            },
+            request=request,
+        )
+        return Response(_serialize_tutor_submission(sub), status=status.HTTP_201_CREATED)
+
+
+class SuperuserTutorAttendanceListView(APIView):
+    """Super Admin list of tutor attendance submissions awaiting or past manual verification."""
+
+    permission_classes = [IsSuperuserRole]
+
+    def get(self, request):
+        qs = TutorAttendanceSubmission.objects.select_related(
+            "tutor", "batch", "reviewed_by", "photo_evidence"
+        ).order_by("-date", "-submitted_at")
+        status_param = request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        batch_param = request.query_params.get("batch")
+        if batch_param:
+            qs = qs.filter(batch_id=batch_param)
+        return Response([_serialize_tutor_submission(s) for s in qs[:100]])
+
+
+class SuperuserTutorAttendancePhotoUrlView(APIView):
+    """Generate a short-lived presigned URL for an authorized Super Admin if evidence has not expired."""
+
+    permission_classes = [IsSuperuserRole]
+
+    def get(self, request, pk):
+        sub = get_object_or_404(
+            TutorAttendanceSubmission.objects.select_related("photo_evidence", "batch"),
+            id=pk,
+        )
+        ev = sub.photo_evidence
+        if ev is None or ev.is_expired:
+            return Response(
+                {
+                    "error": {
+                        "code": "evidence_expired",
+                        "message": "Attendance photograph has expired after 36 hours and is no longer available.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_410_GONE,
+            )
+
+        ttl = getattr(settings, "ATTENDANCE_PHOTO_PRESIGNED_TTL_SECONDS", 300)
+        try:
+            signed_url = generate_presigned_view_url(bucket=ev.bucket_name, key=ev.object_key, expires_in=ttl)
+        except (StorageConfigurationError, StorageOperationError) as exc:
+            return Response(
+                {"error": {"code": "storage_unavailable", "message": str(exc), "details": None}},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        log_audit(
+            actor=request.user,
+            action="TUTOR_ATTENDANCE_PHOTO_VIEWED",
+            target_type="AttendancePhotoEvidence",
+            target_id=ev.id,
+            college_id=sub.batch.college_id,
+            batch_id=sub.batch_id,
+            request=request,
+        )
+        return Response({"url": signed_url, "expires_in_seconds": ttl})
+
+
+class SuperuserTutorAttendanceReviewView(APIView):
+    """Manual Super Admin approval or rejection of tutor attendance."""
+
+    permission_classes = [IsSuperuserRole]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        sub = get_object_or_404(
+            TutorAttendanceSubmission.objects.select_for_update().select_related("tutor", "batch", "photo_evidence"),
+            id=pk,
+        )
+        if sub.tutor_id == request.user.id:
+            return Response(
+                {"error": {"code": "self_approval_forbidden", "message": "A tutor cannot approve their own attendance.", "details": None}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        decision = str(request.data.get("decision") or "").upper()
+        if decision not in (TutorAttendanceSubmission.Status.APPROVED, TutorAttendanceSubmission.Status.REJECTED):
+            return Response(
+                {"error": {"code": "invalid_decision", "message": "Decision must be APPROVED or REJECTED.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reason = str(request.data.get("reason") or "").strip()[:1000]
+        if decision == TutorAttendanceSubmission.Status.REJECTED and not reason:
+            return Response(
+                {"error": {"code": "reason_required", "message": "A reason is required when rejecting attendance.", "details": None}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        old_status = sub.status
+        sub.status = decision
+        sub.reviewed_by = request.user
+        sub.reviewed_at = timezone.now()
+        sub.review_reason = reason
+        sub.save(update_fields=["status", "reviewed_by", "reviewed_at", "review_reason"])
+
+        log_audit(
+            actor=request.user,
+            action="TUTOR_ATTENDANCE_REVIEWED",
+            target_type="TutorAttendanceSubmission",
+            target_id=sub.id,
+            college_id=sub.batch.college_id,
+            batch_id=sub.batch_id,
+            before_data={"status": old_status},
+            after_data={"status": decision, "reason": reason},
+            request=request,
+        )
+        return Response(_serialize_tutor_submission(sub))

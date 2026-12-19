@@ -124,6 +124,9 @@ describe('Critical Batch Preparation, Activation & Attendance Schedule Workflows
           },
         } as never;
       }
+      if (url === '/admin/attendance/tutor-submissions/') {
+        return { data: [] } as never;
+      }
       return { data: {} } as never;
     });
 
@@ -193,6 +196,9 @@ describe('Critical Batch Preparation, Activation & Attendance Schedule Workflows
             afternoon_close_time: '18:00',
           },
         } as never;
+      }
+      if (url === '/admin/attendance/tutor-submissions/') {
+        return { data: [] } as never;
       }
       return { data: {} } as never;
     });
