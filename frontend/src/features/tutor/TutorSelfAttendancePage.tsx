@@ -66,7 +66,6 @@ export function TutorSelfAttendancePage() {
   const todayIso = getBatchTodayIso();
 
   const [selectedBatchId, setSelectedBatchId] = useState('');
-  const [sessionType, setSessionType] = useState<'MORNING' | 'AFTERNOON'>('MORNING');
 
   // Photo upload state
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
@@ -168,11 +167,10 @@ export function TutorSelfAttendancePage() {
     mutationFn: async () =>
       (
         await api.post('/tutor/attendance/submissions/', {
-          batch_id: selectedBatchId,
+          batch_id: isNoBatch ? null : selectedBatchId,
           date: selectedDate,
-          session_type: sessionType,
-          course_id: selectedCourseId || null,
-          subtopic_ids: selectedSubtopicIds,
+          course_id: isNoBatch ? null : selectedCourseId || null,
+          subtopic_ids: isNoBatch ? [] : selectedSubtopicIds,
           assessment_work: assessmentWork.trim(),
           project_work: projectWork.trim(),
           activity_description: activityNotes.trim(),
@@ -212,13 +210,14 @@ export function TutorSelfAttendancePage() {
   const daysInMonth = new Date(calYear, calMonth, 0).getDate();
   const firstWeekday = new Date(calYear, calMonth - 1, 1).getDay();
   const inspectedRecords = submissions.filter((s) => s.date === inspectedDate);
-  const selectedBatch = batches.find((b) => b.id === selectedBatchId);
+  const isNoBatch = selectedBatchId === '__NO_BATCH__';
+  const selectedBatch = isNoBatch ? undefined : batches.find((b) => b.id === selectedBatchId);
   const batchToday = getBatchTodayIso(selectedBatch?.timezone);
   const selectedDate = inspectedDate;
   const isToday = selectedDate === batchToday;
   const isFuture = selectedDate > batchToday;
   const alreadySubmitted = inspectedRecords.some(
-    (r) => r.batch_id === selectedBatchId && r.session_type === sessionType
+    (r) => (r.batch_id || '__NO_BATCH__') === selectedBatchId
   );
   const isModuleLocked = !isToday || alreadySubmitted;
 
@@ -258,23 +257,33 @@ export function TutorSelfAttendancePage() {
               {isModuleLocked && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                   {alreadySubmitted
-                    ? `Attendance for ${selectedDate} (${sessionType}) has already been submitted and is locked.`
+                    ? `Attendance for ${selectedDate} has already been submitted and is locked.`
                     : isFuture
                       ? `Attendance can only be submitted for today (${batchToday}). Future dates are locked.`
                       : `Attendance for past date ${selectedDate} is locked. View historical records in the calendar panel.`}
                 </div>
               )}
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <Select
                   label="Assigned Batch"
                   value={selectedBatchId}
                   disabled={isModuleLocked}
-                  onChange={(e) => setSelectedBatchId(e.target.value)}
-                  options={batches.map((b) => ({
-                    value: b.id,
-                    label: `${b.name} (${b.code})`,
-                  }))}
+                  onChange={(e) => {
+                    const nextBatchId = e.target.value;
+                    setSelectedBatchId(nextBatchId);
+                    if (nextBatchId === '__NO_BATCH__') {
+                      setSelectedCourseId('');
+                      setSelectedSubtopicIds([]);
+                    }
+                  }}
+                  options={[
+                    ...batches.map((b) => ({
+                      value: b.id,
+                      label: `${b.name} (${b.code})`,
+                    })),
+                    { value: '__NO_BATCH__', label: 'No Batch' },
+                  ]}
                 />
                 <Input
                   label="Selected Date"
@@ -282,16 +291,6 @@ export function TutorSelfAttendancePage() {
                   value={selectedDate}
                   disabled
                   readOnly
-                />
-                <Select
-                  label="Session"
-                  value={sessionType}
-                  disabled={isModuleLocked}
-                  onChange={(e) => setSessionType(e.target.value as 'MORNING' | 'AFTERNOON')}
-                  options={[
-                    { value: 'MORNING', label: 'Morning' },
-                    { value: 'AFTERNOON', label: 'Afternoon' },
-                  ]}
                 />
               </div>
 
@@ -334,65 +333,71 @@ export function TutorSelfAttendancePage() {
 
               <div className="space-y-3 border-t border-slate-100 pt-3">
                 <p className="text-xs font-semibold text-slate-800">Daily Activity Planning (Curriculum-Based)</p>
-                {courses.length > 0 && (
-                  <Select
-                    label="Assigned Course (Optional)"
-                    placeholder="Select a course to pick subtopics..."
-                    value={selectedCourseId}
-                    disabled={isModuleLocked}
-                    onChange={(e) => {
-                      setSelectedCourseId(e.target.value);
-                      setSelectedSubtopicIds([]);
-                    }}
-                    options={courses.map((c) => ({ value: c.id, label: c.title }))}
-                  />
-                )}
+                {!isNoBatch && (
+                  <>
+                    {courses.length > 0 && (
+                      <Select
+                        label="Assigned Course (Optional)"
+                        placeholder="Select a course to pick subtopics..."
+                        value={selectedCourseId}
+                        disabled={isModuleLocked}
+                        onChange={(e) => {
+                          setSelectedCourseId(e.target.value);
+                          setSelectedSubtopicIds([]);
+                        }}
+                        options={courses.map((c) => ({ value: c.id, label: c.title }))}
+                      />
+                    )}
 
-                {selectedCourseId && courseDetailQuery.isLoading && (
-                  <p className="text-xs text-slate-500">Loading course curriculum...</p>
-                )}
+                    {selectedCourseId && courseDetailQuery.isLoading && (
+                      <p className="text-xs text-slate-500">Loading course curriculum...</p>
+                    )}
 
-                {curriculumTopics.length > 0 && (
-                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 max-h-56 overflow-y-auto">
-                    <p className="text-xs font-medium text-slate-700">
-                      Select Subtopics ({selectedSubtopicIds.length} selected)
-                    </p>
-                    {curriculumTopics.map((topic) => (
-                      <div key={topic.id} className="space-y-1">
-                        <p className="text-[11px] font-semibold text-slate-800">{topic.title}</p>
-                        <div className="flex flex-wrap gap-2 pl-2">
-                          {(topic.subtopics || []).map((st) => {
-                            const checked = selectedSubtopicIds.includes(st.id);
-                            return (
-                              <label
-                                key={st.id}
-                                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
-                                  isModuleLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-                                } ${
-                                  checked
-                                    ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-medium'
-                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={isModuleLocked}
-                                  onChange={() => {
-                                    if (isModuleLocked) return;
-                                    setSelectedSubtopicIds((prev) =>
-                                      checked ? prev.filter((id) => id !== st.id) : [...prev, st.id]
-                                    );
-                                  }}
-                                />
-                                <span>{st.title}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
+                    {curriculumTopics.length > 0 && (
+                      <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 max-h-56 overflow-y-auto">
+                        <p className="text-xs font-medium text-slate-700">
+                          Select Subtopics ({selectedSubtopicIds.length} selected)
+                        </p>
+                        {curriculumTopics.map((topic) => (
+                          <div key={topic.id} className="space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-800">{topic.title}</p>
+                            <div className="flex flex-wrap gap-2 pl-2">
+                              {(topic.subtopics || []).map((st) => {
+                                const checked = selectedSubtopicIds.includes(st.id);
+                                return (
+                                  <label
+                                    key={st.id}
+                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                                      isModuleLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                                    } ${
+                                      checked
+                                        ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-medium'
+                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      disabled={isModuleLocked}
+                                      onChange={() => {
+                                        if (isModuleLocked) return;
+                                        setSelectedSubtopicIds((prev) =>
+                                          prev.includes(st.id)
+                                            ? prev.filter((id) => id !== st.id)
+                                            : [...prev, st.id]
+                                        );
+                                      }}
+                                    />
+                                    <span>{st.title}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  </>
                 )}
 
                 <div className="grid gap-3 sm:grid-cols-2">

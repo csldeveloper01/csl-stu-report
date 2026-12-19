@@ -95,4 +95,68 @@ describe('DragDropFileUpload Component', () => {
     expect(await screen.findByText('DSA Course')).toBeInTheDocument();
     expect(screen.getByText(/daily attendance & activity plan/i)).toBeInTheDocument();
   });
+
+  it('allows selecting multiple subtopics across parent topics, deselecting, and selecting No Batch', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/tutor/batches/') {
+        return {
+          data: {
+            count: 1,
+            results: [{ id: 'b1', name: 'Batch A', code: 'BA-1', timezone: 'Asia/Kolkata' }],
+          },
+        } as never;
+      }
+      if (url === '/tutor/courses/') {
+        return {
+          data: {
+            count: 1,
+            results: [{ id: 'c1', title: 'DSA Course' }],
+          },
+        } as never;
+      }
+      if (url === '/tutor/courses/c1/') {
+        return {
+          data: {
+            id: 'c1',
+            title: 'DSA Course',
+            topics: [
+              { id: 't1', title: 'Arrays', subtopics: [{ id: 'st1', title: 'Two Pointers' }] },
+              { id: 't2', title: 'Trees', subtopics: [{ id: 'st2', title: 'BFS' }] },
+            ],
+          },
+        } as never;
+      }
+      if (url === '/tutor/attendance/submissions/') {
+        return { data: [] } as never;
+      }
+      return { data: {} } as never;
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ToastProvider>
+          <MemoryRouter>
+            <TutorSelfAttendancePage />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>
+    );
+
+    const courseSelect = await screen.findByLabelText(/assigned course/i);
+    fireEvent.change(courseSelect, { target: { value: 'c1' } });
+
+    const st1 = await screen.findByLabelText('Two Pointers');
+    const st2 = await screen.findByLabelText('BFS');
+    fireEvent.click(st1);
+    fireEvent.click(st2);
+    expect(screen.getByText(/Select Subtopics \(2 selected\)/i)).toBeInTheDocument();
+
+    fireEvent.click(st1);
+    expect(screen.getByText(/Select Subtopics \(1 selected\)/i)).toBeInTheDocument();
+
+    const batchSelect = screen.getByLabelText(/assigned batch/i);
+    fireEvent.change(batchSelect, { target: { value: '__NO_BATCH__' } });
+    expect(screen.queryByLabelText(/assigned course/i)).not.toBeInTheDocument();
+  });
 });

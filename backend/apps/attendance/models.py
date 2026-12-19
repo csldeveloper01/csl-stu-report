@@ -170,11 +170,18 @@ class TutorAttendanceSubmission(models.Model):
     )
     batch = models.ForeignKey(
         Batch,
+        null=True,
+        blank=True,
         on_delete=models.PROTECT,
         related_name="tutor_attendance_submissions",
     )
     date = models.DateField(db_index=True)
-    session_type = models.CharField(max_length=16, choices=AttendanceSession.SessionType.choices)
+    session_type = models.CharField(
+        max_length=16,
+        choices=AttendanceSession.SessionType.choices,
+        default=AttendanceSession.SessionType.MORNING,
+        blank=True,
+    )
     course = models.ForeignKey(
         "courses.Course",
         null=True,

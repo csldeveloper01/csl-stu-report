@@ -359,9 +359,9 @@ def _serialize_tutor_submission(sub: TutorAttendanceSubmission) -> dict:
         "tutor_id": str(sub.tutor_id),
         "tutor_name": sub.tutor.full_name,
         "tutor_email": sub.tutor.email,
-        "batch_id": str(sub.batch_id),
-        "batch_name": sub.batch.name,
-        "batch_code": sub.batch.code,
+        "batch_id": str(sub.batch_id) if sub.batch_id else None,
+        "batch_name": sub.batch.name if sub.batch else "No Batch",
+        "batch_code": sub.batch.code if sub.batch else "",
         "date": sub.date.isoformat(),
         "session_type": sub.session_type,
         "course_id": str(sub.course_id) if sub.course_id else None,
@@ -498,14 +498,18 @@ class TutorAttendanceSubmissionView(APIView):
         from apps.courses.models import BatchCourseAssignment, Course, CourseSubtopic
         from apps.organisations.lifecycle import get_batch_today
 
-        batch_id = request.data.get("batch_id")
-        if not batch_id or str(batch_id) not in {str(b) for b in get_tutor_active_batch_ids(request.user)}:
-            return Response(
-                {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id)
-        batch_today = get_batch_today(batch)
+        batch_id = request.data.get("batch_id") or None
+        batch = None
+        if batch_id is not None:
+            if str(batch_id) not in {str(b) for b in get_tutor_active_batch_ids(request.user)}:
+                return Response(
+                    {"error": {"code": "forbidden_batch", "message": "You are not assigned to this batch.", "details": None}},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            batch = get_object_or_404(Batch.objects.select_related("college"), id=batch_id)
+            batch_today = get_batch_today(batch)
+        else:
+            batch_today = timezone.localdate()
 
         raw_date = request.data.get("date")
         if raw_date:
@@ -531,7 +535,7 @@ class TutorAttendanceSubmissionView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        session_type = str(request.data.get("session_type") or "").upper()
+        session_type = str(request.data.get("session_type") or AttendanceSession.SessionType.MORNING).upper()
         if session_type not in (AttendanceSession.SessionType.MORNING, AttendanceSession.SessionType.AFTERNOON):
             return Response(
                 {"error": {"code": "invalid_session", "message": "session_type must be MORNING or AFTERNOON.", "details": None}},
@@ -556,6 +560,11 @@ class TutorAttendanceSubmissionView(APIView):
         subtopic_objs = []
         subtopic_snapshots = []
         if course_id:
+            if batch is None:
+                return Response(
+                    {"error": {"code": "batch_required_for_course", "message": "Course and subtopic selection require a batch.", "details": None}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             if not BatchCourseAssignment.objects.filter(batch=batch, course_id=course_id, is_active=True).exists():
                 return Response(
                     {"error": {"code": "invalid_course", "message": "Selected course is not assigned to this batch.", "details": None}},
@@ -626,6 +635,20 @@ class TutorAttendanceSubmissionView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        if batch is None and TutorAttendanceSubmission.objects.filter(
+            tutor=request.user, batch__isnull=True, date=target_date
+        ).exists():
+            return Response(
+                {
+                    "error": {
+                        "code": "duplicate_submission",
+                        "message": "Tutor attendance for this date has already been submitted.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
         try:
             sub = TutorAttendanceSubmission.objects.create(
                 tutor=request.user,
@@ -661,8 +684,8 @@ class TutorAttendanceSubmissionView(APIView):
             action="TUTOR_ATTENDANCE_SUBMITTED",
             target_type="TutorAttendanceSubmission",
             target_id=sub.id,
-            college_id=batch.college_id,
-            batch_id=batch.id,
+            college_id=batch.college_id if batch else None,
+            batch_id=batch.id if batch else None,
             after_data={
                 "date": target_date.isoformat(),
                 "session_type": session_type,
@@ -728,7 +751,7 @@ class SuperuserTutorAttendancePhotoUrlView(APIView):
             action="TUTOR_ATTENDANCE_PHOTO_VIEWED",
             target_type="AttendancePhotoEvidence",
             target_id=ev.id,
-            college_id=sub.batch.college_id,
+            college_id=sub.batch.college_id if sub.batch else None,
             batch_id=sub.batch_id,
             request=request,
         )
@@ -778,7 +801,7 @@ class SuperuserTutorAttendanceReviewView(APIView):
             action="TUTOR_ATTENDANCE_REVIEWED",
             target_type="TutorAttendanceSubmission",
             target_id=sub.id,
-            college_id=sub.batch.college_id,
+            college_id=sub.batch.college_id if sub.batch else None,
             batch_id=sub.batch_id,
             before_data={"status": old_status},
             after_data={"status": decision, "reason": reason},

@@ -351,3 +351,62 @@ class AttendancePhotoStorageAndRetentionTests(TestCase):
         self.assertIsNotNone(dash.data["todays_topics"])
         self.assertEqual(dash.data["todays_topics"]["course_name"], "Full Stack")
         self.assertEqual(len(dash.data["todays_topics"]["subtopics"]), 2)
+
+    @patch("apps.attendance.storage.boto3.client")
+    def test_no_batch_and_sessionless_submission(self, mock_boto_client):
+        mock_boto_client.return_value = MagicMock()
+        from apps.attendance.services import get_batch_today
+        from apps.courses.models import Course
+
+        course = Course.objects.create(title="No Batch Course", created_by=self.tutor)
+        self.client.force_authenticate(user=self.tutor)
+        up = self.client.post(
+            "/api/tutor/attendance/photo-upload/",
+            {"photo": SimpleUploadedFile("nb.jpg", VALID_JPEG_BYTES, content_type="image/jpeg")},
+            format="multipart",
+        )
+        self.assertEqual(up.status_code, 201, up.data)
+        ev_id = up.data["id"]
+        today = get_batch_today(None)
+
+        # Reject course_id when batch_id is null
+        bad = self.client.post(
+            "/api/tutor/attendance/submissions/",
+            {
+                "batch_id": None,
+                "date": today.isoformat(),
+                "course_id": str(course.id),
+                "photo_evidence_id": ev_id,
+            },
+            format="json",
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # Valid No Batch + sessionless submission
+        ok = self.client.post(
+            "/api/tutor/attendance/submissions/",
+            {
+                "batch_id": None,
+                "date": today.isoformat(),
+                "assessment_work": "General Review",
+                "activity_description": "No batch day",
+                "photo_evidence_id": ev_id,
+            },
+            format="json",
+        )
+        self.assertEqual(ok.status_code, 201, ok.data)
+        self.assertIsNone(ok.data["batch_id"])
+        self.assertEqual(ok.data["batch_name"], "No Batch")
+
+        # Duplicate No Batch submission on same date is rejected (409)
+        dup = self.client.post(
+            "/api/tutor/attendance/submissions/",
+            {
+                "batch_id": None,
+                "date": today.isoformat(),
+                "activity_description": "Dup no batch",
+                "photo_evidence_id": ev_id,
+            },
+            format="json",
+        )
+        self.assertEqual(dup.status_code, 409)
