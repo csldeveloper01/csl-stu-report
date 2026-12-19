@@ -80,23 +80,36 @@ export function TutorSelfAttendancePage() {
 
   const batchesQuery = useQuery({
     queryKey: ['tutor-batches'],
-    queryFn: async () => (await api.get<Batch[]>('/tutor/batches/')).data,
+    queryFn: async () => {
+      const res = (await api.get<Batch[] | { results?: Batch[] }>('/tutor/batches/')).data;
+      return Array.isArray(res) ? res : Array.isArray(res?.results) ? res.results : [];
+    },
   });
 
+  const batches = Array.isArray(batchesQuery.data) ? batchesQuery.data : [];
+
   useEffect(() => {
-    if (!selectedBatchId && batchesQuery.data && batchesQuery.data.length > 0) {
-      setSelectedBatchId(batchesQuery.data[0].id);
+    if (!selectedBatchId && batches.length > 0) {
+      setSelectedBatchId(batches[0].id);
     }
-  }, [batchesQuery.data, selectedBatchId]);
+  }, [batches, selectedBatchId]);
 
   const coursesQuery = useQuery({
     queryKey: ['tutor-courses'],
-    queryFn: async () => (await api.get<CourseItem[]>('/tutor/courses/')).data,
+    queryFn: async () => {
+      const res = (await api.get<CourseItem[] | { results?: CourseItem[] }>('/tutor/courses/')).data;
+      return Array.isArray(res) ? res : Array.isArray(res?.results) ? res.results : [];
+    },
   });
+
+  const courses = Array.isArray(coursesQuery.data) ? coursesQuery.data : [];
 
   const submissionsQuery = useQuery({
     queryKey: ['tutor-attendance-submissions'],
-    queryFn: async () => (await api.get<TutorSubmissionItem[]>('/tutor/attendance/submissions/')).data,
+    queryFn: async () => {
+      const res = (await api.get<TutorSubmissionItem[] | { results?: TutorSubmissionItem[] }>('/tutor/attendance/submissions/')).data;
+      return Array.isArray(res) ? res : Array.isArray(res?.results) ? res.results : [];
+    },
   });
 
   const uploadMutation = useMutation({
@@ -129,7 +142,7 @@ export function TutorSelfAttendancePage() {
 
   const buildActivityPlan = () => {
     const parts: string[] = [];
-    const courseNames = (coursesQuery.data || [])
+    const courseNames = courses
       .filter((c) => selectedCourseIds.includes(c.id))
       .map((c) => c.title);
     if (courseNames.length > 0) parts.push(`Courses: ${courseNames.join(', ')}`);
@@ -168,13 +181,13 @@ export function TutorSelfAttendancePage() {
 
   const availableTopics = useMemo(() => {
     const list: Array<{ id: string; title: string }> = [];
-    for (const c of coursesQuery.data || []) {
+    for (const c of courses) {
       if (selectedCourseIds.includes(c.id) && Array.isArray(c.topics)) {
         for (const t of c.topics) list.push(t);
       }
     }
     return list;
-  }, [coursesQuery.data, selectedCourseIds]);
+  }, [courses, selectedCourseIds]);
 
   const submissions = Array.isArray(submissionsQuery.data) ? submissionsQuery.data : [];
   const monthPrefix = `${calYear}-${String(calMonth).padStart(2, '0')}`;
@@ -220,7 +233,7 @@ export function TutorSelfAttendancePage() {
                   label="Assigned Batch"
                   value={selectedBatchId}
                   onChange={(e) => setSelectedBatchId(e.target.value)}
-                  options={(batchesQuery.data || []).map((b) => ({
+                  options={batches.map((b) => ({
                     value: b.id,
                     label: `${b.name} (${b.code})`,
                   }))}
@@ -280,11 +293,11 @@ export function TutorSelfAttendancePage() {
 
               <div className="space-y-3 border-t border-slate-100 pt-3">
                 <p className="text-xs font-semibold text-slate-800">Daily Activity Planning</p>
-                {(coursesQuery.data || []).length > 0 && (
+                {courses.length > 0 && (
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium text-slate-700">Assigned Courses</label>
                     <div className="flex flex-wrap gap-1.5">
-                      {(coursesQuery.data || []).map((c) => {
+                      {courses.map((c) => {
                         const checked = selectedCourseIds.includes(c.id);
                         return (
                           <button
