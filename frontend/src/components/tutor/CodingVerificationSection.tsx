@@ -78,6 +78,7 @@ export function CodingVerificationSection({
   const [feedback, setFeedback] = useState('');
   const [confirmDecision, setConfirmDecision] = useState<'VERIFIED' | 'CHANGES_REQUESTED' | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectAllMatching, setSelectAllMatching] = useState(false);
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [bulkResult, setBulkResult] = useState<{
     approved_count: number;
@@ -234,7 +235,7 @@ export function CodingVerificationSection({
   };
 
   const bulkApproveMutation = useMutation({
-    mutationFn: async (ids: string[]) =>
+    mutationFn: async (payload: { ids?: string[]; allMatching?: boolean }) =>
       (
         await api.post<{
           approved_count: number;
@@ -243,10 +244,24 @@ export function CodingVerificationSection({
           approved_ids: string[];
           skipped: Array<{ id: string; reason: string }>;
           failed: Array<{ id: string; reason: string }>;
-        }>('/tutor/coding/submissions/bulk-approve/', { submission_ids: ids })
+        }>(
+          '/tutor/coding/submissions/bulk-approve/',
+          payload.allMatching
+            ? {
+                select_all_matching: true,
+                filters: {
+                  batch: batchFilter || undefined,
+                  student: studentFilter || undefined,
+                  platform: platformFilter || undefined,
+                  search: search || undefined,
+                },
+              }
+            : { submission_ids: payload.ids || [] }
+        )
       ).data,
     onSuccess: (res) => {
       setBulkConfirmOpen(false);
+      setSelectAllMatching(false);
       setBulkResult(res);
       const parts = [`Approved ${res.approved_count}`];
       if (res.skipped_count > 0) parts.push(`${res.skipped_count} skipped`);
@@ -270,18 +285,26 @@ export function CodingVerificationSection({
     r.status === 'PENDING_REVIEW' && !(r.locked_by && r.locked_by !== user?.id);
   const eligibleRows = rows.filter(isRowEligible);
   const allEligibleSelected =
-    eligibleRows.length > 0 && eligibleRows.every((r) => selectedIds.includes(r.id));
+    selectAllMatching || (eligibleRows.length > 0 && eligibleRows.every((r) => selectedIds.includes(r.id)));
 
   const toggleRow = (id: string) => {
+    setSelectAllMatching(false);
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const toggleSelectAll = () => {
     if (allEligibleSelected) {
-      setSelectedIds([]);
+      setSelectAllMatching(false);
+      setSelectedIds((prev) => prev.filter((id) => !eligibleRows.some((r) => r.id === id)));
     } else {
-      setSelectedIds(eligibleRows.map((r) => r.id));
+      setSelectAllMatching(false);
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...eligibleRows.map((r) => r.id)])));
     }
+  };
+
+  const clearSelection = () => {
+    setSelectAllMatching(false);
+    setSelectedIds([]);
   };
 
   const selectedLockedByOther = Boolean(selected?.locked_by && selected.locked_by !== user?.id);
@@ -365,17 +388,30 @@ export function CodingVerificationSection({
           />
         </SearchFilterBar>
 
-        {selectedIds.length > 0 && (
+        {(selectedIds.length > 0 || selectAllMatching) && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm">
-            <span className="font-medium text-indigo-900">
-              {selectedIds.length} submission{selectedIds.length === 1 ? '' : 's'} selected (current page)
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-indigo-900">
+                {selectAllMatching
+                  ? `All matching pending submissions selected across all pages (${data?.count ?? 0})`
+                  : `${selectedIds.length} submission${selectedIds.length === 1 ? '' : 's'} selected`}
+              </span>
+              {!selectAllMatching && data && data.count > selectedIds.length && statusFilter === 'PENDING_REVIEW' && (
+                <button
+                  type="button"
+                  className="text-xs font-semibold text-indigo-700 underline hover:text-indigo-900"
+                  onClick={() => setSelectAllMatching(true)}
+                >
+                  Select all {data.count} matching submissions across all pages
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
                 variant="outline"
                 disabled={bulkApproveMutation.isPending}
-                onClick={() => setSelectedIds([])}
+                onClick={clearSelection}
               >
                 Clear Selection
               </Button>
@@ -480,7 +516,7 @@ export function CodingVerificationSection({
                           type="checkbox"
                           aria-label={`Select submission ${r.problem_title} by ${r.student_name}`}
                           className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                          checked={selectedIds.includes(r.id)}
+                          checked={selectAllMatching || selectedIds.includes(r.id)}
                           disabled={!canVerify || bulkApproveMutation.isPending}
                           onChange={() => toggleRow(r.id)}
                         />
@@ -572,10 +608,7 @@ export function CodingVerificationSection({
             page={page}
             totalCount={data.count}
             pageSize={25}
-            onPageChange={(nextPage) => {
-              setSelectedIds([]);
-              setPage(nextPage);
-            }}
+            onPageChange={setPage}
           />
         )}
       </CardContent>
@@ -714,12 +747,18 @@ export function CodingVerificationSection({
           if (!bulkApproveMutation.isPending) setBulkConfirmOpen(false);
         }}
         onConfirm={() => {
-          if (selectedIds.length > 0 && !bulkApproveMutation.isPending) {
-            bulkApproveMutation.mutate(selectedIds);
+          if (!bulkApproveMutation.isPending && (selectAllMatching || selectedIds.length > 0)) {
+            bulkApproveMutation.mutate(
+              selectAllMatching ? { allMatching: true } : { ids: selectedIds }
+            );
           }
         }}
         title="Approve Selected Submissions"
-        message={`Are you sure you want to approve ${selectedIds.length} coding submission${selectedIds.length === 1 ? '' : 's'}?`}
+        message={
+          selectAllMatching
+            ? `Are you sure you want to approve all ${data?.count ?? 0} matching pending coding submissions across all pages?`
+            : `Are you sure you want to approve ${selectedIds.length} coding submission${selectedIds.length === 1 ? '' : 's'}?`
+        }
         confirmLabel="Approve Selected"
         variant="primary"
         loading={bulkApproveMutation.isPending}

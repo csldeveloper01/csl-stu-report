@@ -407,3 +407,77 @@ class CodingTrackerTests(BasePlatformTestMixin, APITestCase):
                 target_id=str(pending1.id),
             ).exists()
         )
+
+    def test_bulk_approve_select_all_matching_cross_batch_and_filters(self):
+        from apps.organisations.models import Batch
+
+        t1_client = self.auth_client("tutor1@csl.local")
+        batch2 = Batch.objects.create(
+            college=self.college1,
+            name="Batch Two",
+            code="CSL-B2",
+            is_active=True,
+            lifecycle_status=Batch.LifecycleStatus.ACTIVE,
+        )
+        TutorBatchAssignment.objects.create(tutor=self.tutor1, batch=batch2, assigned_by=self.superuser, is_active=True)
+
+        # Batch1 LC pending, Batch2 HR pending
+        s1 = CodingSubmission.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            date=date(2026, 12, 2),
+            platform="LEETCODE",
+            slot_number=1,
+            submission_url="https://leetcode.com/problems/two-sum/",
+            submitted_at=self.fixed_now,
+            status=CodingSubmission.Status.PENDING_REVIEW,
+        )
+        s2 = CodingSubmission.objects.create(
+            student=self.student1,
+            batch=batch2,
+            date=date(2026, 12, 2),
+            platform="HACKERRANK",
+            slot_number=1,
+            submission_url="https://www.hackerrank.com/challenges/solve-me-first/problem",
+            submitted_at=self.fixed_now,
+            status=CodingSubmission.Status.PENDING_REVIEW,
+        )
+
+        # Unassigned batch filter returns 403
+        unauth_batch = Batch.objects.create(
+            college=self.college1,
+            name="Other Batch",
+            code="CSL-OTHER",
+            is_active=True,
+            lifecycle_status=Batch.LifecycleStatus.ACTIVE,
+        )
+        bad = t1_client.post(
+            "/api/tutor/coding/submissions/bulk-approve/",
+            {"select_all_matching": True, "filters": {"batch": str(unauth_batch.id)}},
+            format="json",
+        )
+        self.assertEqual(bad.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Platform filter approves only matching LC submission across batches
+        res_lc = t1_client.post(
+            "/api/tutor/coding/submissions/bulk-approve/",
+            {"select_all_matching": True, "filters": {"platform": "LEETCODE"}},
+            format="json",
+        )
+        self.assertEqual(res_lc.status_code, status.HTTP_200_OK, res_lc.data)
+        self.assertEqual(res_lc.data["approved_count"], 1)
+        s1.refresh_from_db()
+        s2.refresh_from_db()
+        self.assertEqual(s1.status, CodingSubmission.Status.VERIFIED)
+        self.assertEqual(s2.status, CodingSubmission.Status.PENDING_REVIEW)
+
+        # Empty filters approves remaining pending submission in Batch 2
+        res_all = t1_client.post(
+            "/api/tutor/coding/submissions/bulk-approve/",
+            {"select_all_matching": True, "filters": {}},
+            format="json",
+        )
+        self.assertEqual(res_all.status_code, status.HTTP_200_OK, res_all.data)
+        self.assertEqual(res_all.data["approved_count"], 1)
+        s2.refresh_from_db()
+        self.assertEqual(s2.status, CodingSubmission.Status.VERIFIED)

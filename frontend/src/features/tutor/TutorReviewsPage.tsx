@@ -8,7 +8,7 @@ import { CourseCompletionRequestsSection } from '../../components/tutor/CourseCo
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Textarea } from '../../components/ui/Input';
-import { Modal } from '../../components/ui/Modal';
+import { ConfirmDialog, Modal } from '../../components/ui/Modal';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/Badge';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
@@ -74,6 +74,16 @@ export function TutorReviewsPage() {
   const [lockingId, setLockingId] = useState<string | null>(null);
   const [decisionTarget, setDecisionTarget] = useState<{ target: ReviewTarget; decision: string } | null>(null);
   const [feedback, setFeedback] = useState('');
+  const [selectedCodingIds, setSelectedCodingIds] = useState<string[]>([]);
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkResult, setBulkResult] = useState<{
+    approved_count: number;
+    skipped_count: number;
+    failed_count: number;
+    approved_ids: string[];
+    skipped: Array<{ id: string; reason: string }>;
+    failed: Array<{ id: string; reason: string }>;
+  } | null>(null);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['tutor-reviews-hub'],
@@ -143,9 +153,44 @@ export function TutorReviewsPage() {
     onError: (err) => notify(extractApiError(err), 'error'),
   });
 
+  const bulkApproveCodingMutation = useMutation({
+    mutationFn: async (ids: string[]) =>
+      (
+        await api.post<{
+          approved_count: number;
+          skipped_count: number;
+          failed_count: number;
+          approved_ids: string[];
+          skipped: Array<{ id: string; reason: string }>;
+          failed: Array<{ id: string; reason: string }>;
+        }>('/tutor/coding/submissions/bulk-approve/', { submission_ids: ids })
+      ).data,
+    onSuccess: (res) => {
+      setBulkConfirmOpen(false);
+      setBulkResult(res);
+      const parts = [`Approved ${res.approved_count}`];
+      if (res.skipped_count > 0) parts.push(`${res.skipped_count} skipped`);
+      if (res.failed_count > 0) parts.push(`${res.failed_count} failed`);
+      notify(parts.join(', ') + '.', res.failed_count > 0 ? 'error' : 'success');
+      const approvedSet = new Set(res.approved_ids);
+      setSelectedCodingIds((prev) => prev.filter((id) => !approvedSet.has(id) && res.failed.some((f) => f.id === id)));
+      qc.invalidateQueries({ queryKey: ['tutor-reviews-hub'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-coding-submissions'] });
+    },
+    onError: (err) => {
+      setBulkConfirmOpen(false);
+      notify(extractApiError(err), 'error');
+    },
+  });
+
   if (isLoading) return <LoadingState message="Loading pending reviews..." />;
   if (isError) return <ErrorState message={extractApiError(error)} onRetry={refetch} />;
   if (!data) return null;
+
+  const eligibleCoding = data.coding.filter((c) => !(c.locked_by && c.locked_by !== user?.id));
+  const allCodingSelected =
+    eligibleCoding.length > 0 && eligibleCoding.every((c) => selectedCodingIds.includes(c.id));
 
   return (
     <div className="space-y-6">
@@ -174,12 +219,113 @@ export function TutorReviewsPage() {
           <EmptyState title="No pending coding reviews" description="All submitted coding links in your batches have been reviewed." />
         ) : (
           <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm">
+              <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                  checked={allCodingSelected}
+                  disabled={eligibleCoding.length === 0 || bulkApproveCodingMutation.isPending}
+                  onChange={() => {
+                    if (allCodingSelected) {
+                      setSelectedCodingIds([]);
+                    } else {
+                      setSelectedCodingIds(eligibleCoding.map((c) => c.id));
+                    }
+                  }}
+                />
+                <span>
+                  {selectedCodingIds.length > 0
+                    ? `${selectedCodingIds.length} submission${selectedCodingIds.length === 1 ? '' : 's'} selected`
+                    : `Select all eligible (${eligibleCoding.length})`}
+                </span>
+              </label>
+              {selectedCodingIds.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={bulkApproveCodingMutation.isPending}
+                    onClick={() => setSelectedCodingIds([])}
+                  >
+                    Clear Selection
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={bulkApproveCodingMutation.isPending}
+                    loading={bulkApproveCodingMutation.isPending}
+                    onClick={() => setBulkConfirmOpen(true)}
+                    icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+                  >
+                    Approve Selected
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {bulkResult && (
+              <div
+                className={`rounded-xl border px-4 py-3 text-xs space-y-1.5 ${
+                  bulkResult.failed_count > 0
+                    ? 'border-amber-200 bg-amber-50 text-amber-950'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold">
+                    Bulk approval complete: {bulkResult.approved_count} approved
+                    {bulkResult.skipped_count > 0 ? `, ${bulkResult.skipped_count} skipped` : ''}
+                    {bulkResult.failed_count > 0 ? `, ${bulkResult.failed_count} failed` : ''}
+                  </p>
+                  <button
+                    type="button"
+                    className="text-[11px] underline opacity-80 hover:opacity-100"
+                    onClick={() => setBulkResult(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                {bulkResult.skipped.length > 0 && (
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {bulkResult.skipped.map((item) => (
+                      <li key={`skip-${item.id}`}>
+                        Skipped <span className="font-mono">{item.id.slice(0, 8)}</span>: {item.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {bulkResult.failed.length > 0 && (
+                  <ul className="list-disc pl-4 space-y-0.5 text-red-800">
+                    {bulkResult.failed.map((item) => (
+                      <li key={`fail-${item.id}`}>
+                        Failed <span className="font-mono">{item.id.slice(0, 8)}</span>: {item.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             {data.coding.map((c) => {
               const lockedByOther = Boolean(c.locked_by && c.locked_by !== user?.id);
               const busyRow = lockingId === c.id;
+              const isChecked = selectedCodingIds.includes(c.id);
               return (
                 <Card key={c.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1">
+                  <div className="flex items-start gap-3">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select submission ${c.student_name} ${c.platform} #${c.slot_number}`}
+                      className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                      checked={isChecked}
+                      disabled={lockedByOther || bulkApproveCodingMutation.isPending}
+                      onChange={() =>
+                        setSelectedCodingIds((prev) =>
+                          prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                        )
+                      }
+                    />
+                    <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-sm text-slate-900">{c.student_name}</span>
                       <span className="text-xs font-mono text-slate-500">({c.registration_number})</span>
@@ -196,6 +342,7 @@ export function TutorReviewsPage() {
                     <a href={c.submission_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-[#114b9a] hover:underline break-all">
                       {c.submission_url} <ExternalLink className="h-3 w-3" />
                     </a>
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
@@ -370,6 +517,23 @@ export function TutorReviewsPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={bulkConfirmOpen}
+        onClose={() => {
+          if (!bulkApproveCodingMutation.isPending) setBulkConfirmOpen(false);
+        }}
+        onConfirm={() => {
+          if (selectedCodingIds.length > 0 && !bulkApproveCodingMutation.isPending) {
+            bulkApproveCodingMutation.mutate(selectedCodingIds);
+          }
+        }}
+        title="Approve Selected Submissions"
+        message={`Are you sure you want to approve ${selectedCodingIds.length} coding submission${selectedCodingIds.length === 1 ? '' : 's'}?`}
+        confirmLabel="Approve Selected"
+        variant="primary"
+        loading={bulkApproveCodingMutation.isPending}
+      />
     </div>
   );
 }

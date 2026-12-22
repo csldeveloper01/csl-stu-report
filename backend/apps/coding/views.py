@@ -491,57 +491,125 @@ class TutorCodingReviewView(APIView):
 
 
 class TutorCodingBulkApproveView(APIView):
-    """Bulk-approve multiple pending coding submissions within the tutor's assigned batches."""
+    """Bulk-approve multiple pending coding submissions within the tutor's assigned batches.
+
+    Supports either explicit ``submission_ids`` or ``select_all_matching=True`` with
+    optional ``filters`` (batch, student, platform, search) strictly scoped to the
+    authenticated tutor's active batches.
+    """
 
     permission_classes = [IsTutorRole]
-    MAX_BATCH_SIZE = 200
+    MAX_BATCH_SIZE = 500
 
     def post(self, request):
         import uuid as uuid_lib
-
-        raw_ids = request.data.get("submission_ids")
-        if not isinstance(raw_ids, list) or len(raw_ids) == 0:
-            return Response(
-                {
-                    "error": {
-                        "code": "invalid_submission_ids",
-                        "message": "submission_ids must be a non-empty list of submission IDs.",
-                        "details": None,
-                    }
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        unique_ids = list(dict.fromkeys(str(sid).strip() for sid in raw_ids if str(sid).strip()))
-        if not unique_ids:
-            return Response(
-                {
-                    "error": {
-                        "code": "invalid_submission_ids",
-                        "message": "submission_ids must contain at least one valid ID.",
-                        "details": None,
-                    }
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if len(unique_ids) > self.MAX_BATCH_SIZE:
-            return Response(
-                {
-                    "error": {
-                        "code": "batch_too_large",
-                        "message": f"You can approve at most {self.MAX_BATCH_SIZE} submissions at once.",
-                        "details": None,
-                    }
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        from django.db.models import Q
 
         batch_ids = set(get_tutor_active_batch_ids(request.user))
         now_utc = timezone.now()
+        select_all_matching = bool(request.data.get("select_all_matching"))
 
         approved_ids: list[str] = []
         skipped: list[dict[str, str]] = []
         failed: list[dict[str, str]] = []
+
+        if select_all_matching:
+            raw_filters = request.data.get("filters") or {}
+            if not isinstance(raw_filters, dict):
+                return Response(
+                    {
+                        "error": {
+                            "code": "invalid_filters",
+                            "message": "filters must be an object.",
+                            "details": None,
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            qs = CodingSubmission.objects.filter(
+                batch_id__in=batch_ids,
+                status=CodingSubmission.Status.PENDING_REVIEW,
+            )
+
+            batch_filter = str(raw_filters.get("batch") or "").strip()
+            if batch_filter:
+                try:
+                    b_uuid = uuid_lib.UUID(batch_filter)
+                except (ValueError, TypeError):
+                    return Response(
+                        {"error": {"code": "invalid_batch", "message": "Invalid batch ID.", "details": None}},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if b_uuid not in batch_ids:
+                    return Response(
+                        {"error": {"code": "forbidden_batch", "message": "You are not authorized to review submissions for this batch.", "details": None}},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                qs = qs.filter(batch_id=b_uuid)
+
+            student_filter = str(raw_filters.get("student") or "").strip()
+            if student_filter:
+                try:
+                    s_uuid = uuid_lib.UUID(student_filter)
+                except (ValueError, TypeError):
+                    return Response(
+                        {"error": {"code": "invalid_student", "message": "Invalid student ID.", "details": None}},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                qs = qs.filter(student_id=s_uuid)
+
+            platform_filter = str(raw_filters.get("platform") or "").strip().upper()
+            if platform_filter:
+                qs = qs.filter(platform=platform_filter)
+
+            search = str(raw_filters.get("search") or "").strip()
+            if search:
+                qs = qs.filter(
+                    Q(student__user__full_name__icontains=search)
+                    | Q(student__registration_number__icontains=search)
+                    | Q(problem_title__icontains=search)
+                    | Q(submission_url__icontains=search)
+                )
+
+            unique_ids = [str(pk) for pk in qs.values_list("id", flat=True)]
+        else:
+            raw_ids = request.data.get("submission_ids")
+            if not isinstance(raw_ids, list) or len(raw_ids) == 0:
+                return Response(
+                    {
+                        "error": {
+                            "code": "invalid_submission_ids",
+                            "message": "Provide a non-empty submission_ids list or set select_all_matching=true.",
+                            "details": None,
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            unique_ids = list(dict.fromkeys(str(sid).strip() for sid in raw_ids if str(sid).strip()))
+            if not unique_ids:
+                return Response(
+                    {
+                        "error": {
+                            "code": "invalid_submission_ids",
+                            "message": "submission_ids must contain at least one valid ID.",
+                            "details": None,
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if len(unique_ids) > self.MAX_BATCH_SIZE:
+                return Response(
+                    {
+                        "error": {
+                            "code": "batch_too_large",
+                            "message": f"You can approve at most {self.MAX_BATCH_SIZE} submissions at once by explicit ID list. Use select_all_matching=true for larger sets.",
+                            "details": None,
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         for sid in unique_ids:
             try:
@@ -613,7 +681,12 @@ class TutorCodingBulkApproveView(APIView):
                     college_id=submission.batch.college_id,
                     batch_id=submission.batch_id,
                     before_data={"status": CodingSubmission.Status.PENDING_REVIEW},
-                    after_data={"status": CodingSubmission.Status.VERIFIED, "feedback": "", "bulk": True},
+                    after_data={
+                        "status": CodingSubmission.Status.VERIFIED,
+                        "feedback": "",
+                        "bulk": True,
+                        "select_all_matching": select_all_matching,
+                    },
                     request=request,
                 )
                 approved_ids.append(sid)
