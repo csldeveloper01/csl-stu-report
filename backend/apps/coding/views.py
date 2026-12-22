@@ -207,9 +207,16 @@ class StudentCodingSubmitView(APIView):
                     {"error": {"code": "non_working_day", "message": "Non-working days do not accept new coding obligations.", "details": None}},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if target_date < today_local:
+            assigned_prob = StudentProblemAssignment.objects.filter(
+                student=student,
+                batch=batch,
+                scheduled_date=target_date,
+                platform=platform,
+                slot_number=slot_number,
+            ).first()
+            if target_date < today_local and assigned_prob is None:
                 return Response(
-                    {"error": {"code": "deadline_passed", "message": "The 11:59 PM deadline for this working day has passed.", "details": None}},
+                    {"error": {"code": "deadline_passed", "message": "The 11:59 PM deadline for this working day has passed and no problem was assigned for this slot.", "details": None}},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
@@ -222,13 +229,6 @@ class StudentCodingSubmitView(APIView):
                     "required_hackerrank": req_hr,
                 },
             )
-            assigned_prob = StudentProblemAssignment.objects.filter(
-                student=student,
-                batch=batch,
-                scheduled_date=target_date,
-                platform=platform,
-                slot_number=slot_number,
-            ).first()
             submission = CodingSubmission.objects.create(
                 student=student,
                 batch=batch,

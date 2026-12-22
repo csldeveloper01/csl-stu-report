@@ -180,12 +180,47 @@ export function CodingVerificationSection({
     },
   });
 
+  const handleDirectApprove = async (row: TutorCodingSubmissionRow) => {
+    if (busyId === row.id) return;
+    setBusyId(row.id);
+    let acquired = false;
+    try {
+      const lockedByOther = Boolean(row.locked_by && row.locked_by !== user?.id);
+      if (row.status === 'PENDING_REVIEW' && !lockedByOther) {
+        await api.post(`/tutor/coding/submissions/${row.id}/acquire-lock/`);
+        acquired = true;
+      }
+      await api.post(`/tutor/coding/submissions/${row.id}/review/`, {
+        decision: 'VERIFIED',
+        feedback: '',
+      });
+      notify('Coding problem submission verified.', 'success');
+      qc.invalidateQueries({ queryKey: ['tutor-coding-submissions'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-reviews-hub'] });
+      qc.invalidateQueries({ queryKey: ['tutor-students'] });
+    } catch (err) {
+      if (acquired) {
+        await api.post(`/tutor/coding/submissions/${row.id}/release-lock/`).catch(() => {});
+      }
+      notify(extractApiError(err), 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleRequestDecision = (decision: 'VERIFIED' | 'CHANGES_REQUESTED') => {
-    if (decision === 'CHANGES_REQUESTED' && !feedback.trim()) {
+    if (decision === 'VERIFIED') {
+      if (!verifyMutation.isPending) {
+        verifyMutation.mutate('VERIFIED');
+      }
+      return;
+    }
+    if (!feedback.trim()) {
       notify('A rejection reason is required when rejecting a coding submission.', 'error');
       return;
     }
-    setConfirmDecision(decision);
+    setConfirmDecision('CHANGES_REQUESTED');
   };
 
   const rows = data?.results || [];
@@ -347,9 +382,9 @@ export function CodingVerificationSection({
                             <>
                               <Button
                                 size="sm"
-                                disabled={!canVerify}
+                                disabled={!canVerify || busyId === r.id}
                                 loading={busyId === r.id}
-                                onClick={() => openInspectionModal(r, 'VERIFIED')}
+                                onClick={() => handleDirectApprove(r)}
                                 icon={<CheckCircle2 className="h-3.5 w-3.5" />}
                               >
                                 Accept

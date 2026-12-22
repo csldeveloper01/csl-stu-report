@@ -185,7 +185,9 @@ export function StudentDailyCodingPage() {
                   {dayData.is_working_day
                     ? dayData.is_future
                       ? 'Future working day — submissions open on that date.'
-                      : 'Working day — submit independent LeetCode & HackerRank links.'
+                      : dayData.date < dayData.today_local
+                        ? 'Past working day — assigned unfinished problems remain open for late submission.'
+                        : 'Working day — submit independent LeetCode & HackerRank links.'
                     : 'Configured non-working day — no coding obligation generated.'}
                 </CardDescription>
               </div>
@@ -195,7 +197,8 @@ export function StudentDailyCodingPage() {
               {dayData.slots.map((slot) => {
                 const canInteract =
                   slot.effective_status === 'CHANGES_REQUESTED' ||
-                  (slot.effective_status === 'NOT_SUBMITTED' && dayData.can_submit && dayData.date === dayData.today_local);
+                  (slot.effective_status === 'NOT_SUBMITTED' && dayData.can_submit && dayData.date <= dayData.today_local) ||
+                  (slot.effective_status === 'MISSED' && dayData.can_submit);
                 return (
                   <div
                     key={`${slot.platform}-${slot.slot_number}`}
@@ -235,7 +238,10 @@ export function StudentDailyCodingPage() {
                           <p className="text-xs text-slate-500 mt-1">No link submitted yet</p>
                         )}
                       </div>
-                      <StatusBadge status={slot.effective_status} />
+                      <StatusBadge
+                        status={slot.effective_status}
+                        label={slot.effective_status === 'MISSED' ? 'Overdue / Incomplete' : undefined}
+                      />
                     </div>
 
                     {slot.tutor_feedback && (
@@ -250,11 +256,17 @@ export function StudentDailyCodingPage() {
                           ? `Verified ${new Date(slot.verified_at).toLocaleDateString()}${slot.is_decayed ? ' (Decayed after 45d)' : ''}`
                           : slot.submitted_at
                             ? `Submitted ${new Date(slot.submitted_at).toLocaleTimeString()}`
-                            : 'Awaiting submission'}
+                            : slot.effective_status === 'MISSED'
+                              ? 'Overdue — still open to submit'
+                              : 'Awaiting submission'}
                       </span>
                       {canInteract && (
                         <Button size="sm" onClick={() => openSlotSubmit(slot)} icon={<Send className="h-3.5 w-3.5" />}>
-                          {slot.effective_status === 'CHANGES_REQUESTED' ? 'Resubmit' : 'Submit Link'}
+                          {slot.effective_status === 'CHANGES_REQUESTED'
+                            ? 'Resubmit'
+                            : slot.effective_status === 'MISSED'
+                              ? 'Submit Solution'
+                              : 'Submit Link'}
                         </Button>
                       )}
                     </div>

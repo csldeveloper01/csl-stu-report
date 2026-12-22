@@ -382,12 +382,13 @@ describe('Student Details, Course Completion Approval, and Coding Verification U
       })
     );
 
-    // 2. Inspect Coding Submission and Verify
+    // 2. Inspect Coding Submission and Verify directly (no secondary confirmation modal)
     await user.click(screen.getByRole('button', { name: /inspect/i }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('https://leetcode.com/problems/two-sum/')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: /accept \/ verify/i }));
-    await user.click(await screen.findByRole('button', { name: /confirm verification/i }));
+
+    expect(screen.queryByRole('button', { name: /confirm verification/i })).not.toBeInTheDocument();
 
     await waitFor(() =>
       expect(postSpy).toHaveBeenCalledWith('/tutor/coding/submissions/sub-1/review/', {

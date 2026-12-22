@@ -245,3 +245,57 @@ class CodingTrackerTests(BasePlatformTestMixin, APITestCase):
         TutorBatchAssignment.objects.filter(tutor=self.tutor2, batch=self.batch1).update(is_active=False)
         t2_client = self.auth_client("tutor2@csl.local")
         self.assertEqual(t2_client.get(f"/api/tutor/students/{self.student1.id}/").status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_late_submission_for_past_assigned_problem(self):
+        from apps.coding.models import BatchProblem, StudentProblemAssignment
+
+        stu_client = self.auth_client("student1@csl.local")
+        past_date = date(2026, 12, 1)  # Tuesday (earlier than fixed_now Dec 2)
+        bp = BatchProblem.objects.create(
+            batch=self.batch1,
+            platform=CodingSubmission.Platform.LEETCODE,
+            problem_url="https://leetcode.com/problems/two-sum/",
+            imported_by=self.tutor1,
+        )
+        assign = StudentProblemAssignment.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            batch_problem=bp,
+            platform=CodingSubmission.Platform.LEETCODE,
+            scheduled_date=past_date,
+            slot_number=1,
+        )
+
+        with patch("django.utils.timezone.now", return_value=self.fixed_now):
+            # Unassigned past slot is still rejected
+            unassigned_res = stu_client.post(
+                "/api/student/coding/submit/",
+                {
+                    "date": past_date.isoformat(),
+                    "platform": "HACKERRANK",
+                    "slot_number": 1,
+                    "submission_url": "https://www.hackerrank.com/challenges/solve-me-first/problem",
+                },
+                format="json",
+            )
+            self.assertEqual(unassigned_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Assigned past problem can be completed late
+            late_res = stu_client.post(
+                "/api/student/coding/submit/",
+                {
+                    "date": past_date.isoformat(),
+                    "platform": "LEETCODE",
+                    "slot_number": 1,
+                    "submission_url": "https://leetcode.com/problems/two-sum/submissions/1/",
+                },
+                format="json",
+            )
+            self.assertEqual(late_res.status_code, status.HTTP_201_CREATED, late_res.data)
+            self.assertEqual(late_res.data["date"], past_date.isoformat())
+            self.assertEqual(late_res.data["status"], CodingSubmission.Status.PENDING_REVIEW)
+
+            sub = CodingSubmission.objects.get(id=late_res.data["id"])
+            self.assertEqual(sub.student_assignment_id, assign.id)
+            self.assertEqual(sub.date, past_date)
+            self.assertEqual(sub.submitted_at, self.fixed_now)
