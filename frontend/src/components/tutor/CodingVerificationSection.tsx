@@ -77,6 +77,16 @@ export function CodingVerificationSection({
   const [lockedByMe, setLockedByMe] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [confirmDecision, setConfirmDecision] = useState<'VERIFIED' | 'CHANGES_REQUESTED' | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkResult, setBulkResult] = useState<{
+    approved_count: number;
+    skipped_count: number;
+    failed_count: number;
+    approved_ids: string[];
+    skipped: Array<{ id: string; reason: string }>;
+    failed: Array<{ id: string; reason: string }>;
+  } | null>(null);
 
   const batchesQuery = useQuery({
     queryKey: ['tutor-batches'],
@@ -223,7 +233,57 @@ export function CodingVerificationSection({
     setConfirmDecision('CHANGES_REQUESTED');
   };
 
+  const bulkApproveMutation = useMutation({
+    mutationFn: async (ids: string[]) =>
+      (
+        await api.post<{
+          approved_count: number;
+          skipped_count: number;
+          failed_count: number;
+          approved_ids: string[];
+          skipped: Array<{ id: string; reason: string }>;
+          failed: Array<{ id: string; reason: string }>;
+        }>('/tutor/coding/submissions/bulk-approve/', { submission_ids: ids })
+      ).data,
+    onSuccess: (res) => {
+      setBulkConfirmOpen(false);
+      setBulkResult(res);
+      const parts = [`Approved ${res.approved_count}`];
+      if (res.skipped_count > 0) parts.push(`${res.skipped_count} skipped`);
+      if (res.failed_count > 0) parts.push(`${res.failed_count} failed`);
+      notify(parts.join(', ') + '.', res.failed_count > 0 ? 'error' : 'success');
+      const approvedSet = new Set(res.approved_ids);
+      setSelectedIds((prev) => prev.filter((id) => !approvedSet.has(id) && res.failed.some((f) => f.id === id)));
+      qc.invalidateQueries({ queryKey: ['tutor-coding-submissions'] });
+      qc.invalidateQueries({ queryKey: ['tutor-dashboard'] });
+      qc.invalidateQueries({ queryKey: ['tutor-reviews-hub'] });
+      qc.invalidateQueries({ queryKey: ['tutor-students'] });
+    },
+    onError: (err) => {
+      setBulkConfirmOpen(false);
+      notify(extractApiError(err), 'error');
+    },
+  });
+
   const rows = data?.results || [];
+  const isRowEligible = (r: TutorCodingSubmissionRow) =>
+    r.status === 'PENDING_REVIEW' && !(r.locked_by && r.locked_by !== user?.id);
+  const eligibleRows = rows.filter(isRowEligible);
+  const allEligibleSelected =
+    eligibleRows.length > 0 && eligibleRows.every((r) => selectedIds.includes(r.id));
+
+  const toggleRow = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (allEligibleSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(eligibleRows.map((r) => r.id));
+    }
+  };
+
   const selectedLockedByOther = Boolean(selected?.locked_by && selected.locked_by !== user?.id);
 
   return (
@@ -243,6 +303,7 @@ export function CodingVerificationSection({
           search={search}
           onSearchChange={(v) => {
             setSearch(v);
+            setSelectedIds([]);
             setPage(1);
           }}
           placeholder="Search student, reg no, problem title, or URL..."
@@ -252,6 +313,7 @@ export function CodingVerificationSection({
             onChange={(e) => {
               setBatchFilter(e.target.value);
               setStudentFilter('');
+              setSelectedIds([]);
               setPage(1);
             }}
             options={[
@@ -263,6 +325,7 @@ export function CodingVerificationSection({
             value={studentFilter}
             onChange={(e) => {
               setStudentFilter(e.target.value);
+              setSelectedIds([]);
               setPage(1);
             }}
             options={[
@@ -277,6 +340,7 @@ export function CodingVerificationSection({
             value={platformFilter}
             onChange={(e) => {
               setPlatformFilter(e.target.value);
+              setSelectedIds([]);
               setPage(1);
             }}
             options={[
@@ -289,6 +353,7 @@ export function CodingVerificationSection({
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);
+              setSelectedIds([]);
               setPage(1);
             }}
             options={[
@@ -299,6 +364,76 @@ export function CodingVerificationSection({
             ]}
           />
         </SearchFilterBar>
+
+        {selectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm">
+            <span className="font-medium text-indigo-900">
+              {selectedIds.length} submission{selectedIds.length === 1 ? '' : 's'} selected (current page)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={bulkApproveMutation.isPending}
+                onClick={() => setSelectedIds([])}
+              >
+                Clear Selection
+              </Button>
+              <Button
+                size="sm"
+                disabled={bulkApproveMutation.isPending}
+                loading={bulkApproveMutation.isPending}
+                onClick={() => setBulkConfirmOpen(true)}
+                icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+              >
+                Approve Selected
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {bulkResult && (
+          <div
+            className={`rounded-xl border px-4 py-3 text-xs space-y-1.5 ${
+              bulkResult.failed_count > 0
+                ? 'border-amber-200 bg-amber-50 text-amber-950'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold">
+                Bulk approval complete: {bulkResult.approved_count} approved
+                {bulkResult.skipped_count > 0 ? `, ${bulkResult.skipped_count} skipped` : ''}
+                {bulkResult.failed_count > 0 ? `, ${bulkResult.failed_count} failed` : ''}
+              </p>
+              <button
+                type="button"
+                className="text-[11px] underline opacity-80 hover:opacity-100"
+                onClick={() => setBulkResult(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+            {bulkResult.skipped.length > 0 && (
+              <ul className="list-disc pl-4 space-y-0.5">
+                {bulkResult.skipped.map((item) => (
+                  <li key={`skip-${item.id}`}>
+                    Skipped <span className="font-mono">{item.id.slice(0, 8)}</span>: {item.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {bulkResult.failed.length > 0 && (
+              <ul className="list-disc pl-4 space-y-0.5 text-red-800">
+                {bulkResult.failed.map((item) => (
+                  <li key={`fail-${item.id}`}>
+                    Failed <span className="font-mono">{item.id.slice(0, 8)}</span>: {item.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         {isLoading ? (
           <LoadingState message="Loading coding submissions..." />
@@ -314,6 +449,17 @@ export function CodingVerificationSection({
             <table className="min-w-full divide-y divide-slate-200 text-sm">
               <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-600">
                 <tr>
+                  <th className="w-10 px-4 py-3">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all eligible submissions on this page"
+                      title="Select all eligible pending submissions on this page"
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:cursor-not-allowed"
+                      checked={allEligibleSelected}
+                      disabled={eligibleRows.length === 0 || bulkApproveMutation.isPending}
+                      onChange={toggleSelectAll}
+                    />
+                  </th>
                   <th className="px-4 py-3">Student</th>
                   <th className="px-4 py-3">Batch</th>
                   <th className="px-4 py-3">Platform</th>
@@ -329,6 +475,16 @@ export function CodingVerificationSection({
                   const canVerify = r.status === 'PENDING_REVIEW' && !lockedByOther;
                   return (
                     <tr key={r.id} className="hover:bg-slate-50/80">
+                      <td className="px-4 py-3">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select submission ${r.problem_title} by ${r.student_name}`}
+                          className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                          checked={selectedIds.includes(r.id)}
+                          disabled={!canVerify || bulkApproveMutation.isPending}
+                          onChange={() => toggleRow(r.id)}
+                        />
+                      </td>
                       <td className="px-4 py-3">
                         <p className="font-semibold text-slate-900">{r.student_name}</p>
                         <p className="text-xs font-mono text-slate-500">{r.registration_number}</p>
@@ -412,7 +568,15 @@ export function CodingVerificationSection({
         )}
 
         {data && (
-          <Pagination page={page} totalCount={data.count} pageSize={25} onPageChange={setPage} />
+          <Pagination
+            page={page}
+            totalCount={data.count}
+            pageSize={25}
+            onPageChange={(nextPage) => {
+              setSelectedIds([]);
+              setPage(nextPage);
+            }}
+          />
         )}
       </CardContent>
 
@@ -543,6 +707,22 @@ export function CodingVerificationSection({
         confirmLabel={confirmDecision === 'VERIFIED' ? 'Confirm Verification' : 'Confirm Rejection'}
         variant={confirmDecision === 'VERIFIED' ? 'primary' : 'danger'}
         loading={verifyMutation.isPending}
+      />
+      <ConfirmDialog
+        open={bulkConfirmOpen}
+        onClose={() => {
+          if (!bulkApproveMutation.isPending) setBulkConfirmOpen(false);
+        }}
+        onConfirm={() => {
+          if (selectedIds.length > 0 && !bulkApproveMutation.isPending) {
+            bulkApproveMutation.mutate(selectedIds);
+          }
+        }}
+        title="Approve Selected Submissions"
+        message={`Are you sure you want to approve ${selectedIds.length} coding submission${selectedIds.length === 1 ? '' : 's'}?`}
+        confirmLabel="Approve Selected"
+        variant="primary"
+        loading={bulkApproveMutation.isPending}
       />
     </Card>
   );

@@ -490,6 +490,146 @@ class TutorCodingReviewView(APIView):
         return Response(CodingSubmissionSerializer(submission, context={"now_utc": now_utc}).data)
 
 
+class TutorCodingBulkApproveView(APIView):
+    """Bulk-approve multiple pending coding submissions within the tutor's assigned batches."""
+
+    permission_classes = [IsTutorRole]
+    MAX_BATCH_SIZE = 200
+
+    def post(self, request):
+        import uuid as uuid_lib
+
+        raw_ids = request.data.get("submission_ids")
+        if not isinstance(raw_ids, list) or len(raw_ids) == 0:
+            return Response(
+                {
+                    "error": {
+                        "code": "invalid_submission_ids",
+                        "message": "submission_ids must be a non-empty list of submission IDs.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        unique_ids = list(dict.fromkeys(str(sid).strip() for sid in raw_ids if str(sid).strip()))
+        if not unique_ids:
+            return Response(
+                {
+                    "error": {
+                        "code": "invalid_submission_ids",
+                        "message": "submission_ids must contain at least one valid ID.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(unique_ids) > self.MAX_BATCH_SIZE:
+            return Response(
+                {
+                    "error": {
+                        "code": "batch_too_large",
+                        "message": f"You can approve at most {self.MAX_BATCH_SIZE} submissions at once.",
+                        "details": None,
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        batch_ids = set(get_tutor_active_batch_ids(request.user))
+        now_utc = timezone.now()
+
+        approved_ids: list[str] = []
+        skipped: list[dict[str, str]] = []
+        failed: list[dict[str, str]] = []
+
+        for sid in unique_ids:
+            try:
+                sub_uuid = uuid_lib.UUID(sid)
+            except (ValueError, TypeError):
+                failed.append({"id": sid, "reason": "Invalid submission ID format."})
+                continue
+
+            with transaction.atomic():
+                submission = (
+                    CodingSubmission.objects.select_for_update(of=("self",))
+                    .select_related("batch__college", "locked_by")
+                    .filter(id=sub_uuid)
+                    .first()
+                )
+                if submission is None:
+                    failed.append({"id": sid, "reason": "Submission not found."})
+                    continue
+
+                if submission.batch_id not in batch_ids:
+                    failed.append({"id": sid, "reason": "You are not authorized to review this submission."})
+                    continue
+
+                if submission.status == CodingSubmission.Status.VERIFIED:
+                    skipped.append({"id": sid, "reason": "Submission is already approved."})
+                    continue
+
+                if submission.status == CodingSubmission.Status.CHANGES_REQUESTED:
+                    failed.append({"id": sid, "reason": "Rejected submissions cannot be approved via bulk approval."})
+                    continue
+
+                if submission.status != CodingSubmission.Status.PENDING_REVIEW:
+                    failed.append({"id": sid, "reason": f"Submission is not eligible for approval (status: {submission.status})."})
+                    continue
+
+                if (
+                    submission.locked_by_id
+                    and submission.locked_by_id != request.user.id
+                    and submission.lock_expires_at
+                    and submission.lock_expires_at > now_utc
+                ):
+                    skipped.append({"id": sid, "reason": f"Currently locked for review by {submission.locked_by.full_name}."})
+                    continue
+
+                submission.status = CodingSubmission.Status.VERIFIED
+                submission.reviewed_by = request.user
+                submission.reviewed_at = now_utc
+                submission.verified_by = request.user
+                submission.verified_at = now_utc
+                submission.tutor_feedback = ""
+                submission.locked_by = None
+                submission.locked_at = None
+                submission.lock_expires_at = None
+                submission.version += 1
+                submission.save()
+
+                CodingReviewHistory.objects.create(
+                    submission=submission,
+                    event_type=CodingReviewHistory.EventType.VERIFIED,
+                    actor=request.user,
+                    submission_url=submission.submission_url,
+                    feedback="",
+                )
+
+                log_audit(
+                    action=f"CODING_SUBMISSION_{CodingSubmission.Status.VERIFIED}",
+                    target_type="CodingSubmission",
+                    target_id=submission.id,
+                    college_id=submission.batch.college_id,
+                    batch_id=submission.batch_id,
+                    before_data={"status": CodingSubmission.Status.PENDING_REVIEW},
+                    after_data={"status": CodingSubmission.Status.VERIFIED, "feedback": "", "bulk": True},
+                    request=request,
+                )
+                approved_ids.append(sid)
+
+        return Response(
+            {
+                "approved_count": len(approved_ids),
+                "skipped_count": len(skipped),
+                "failed_count": len(failed),
+                "approved_ids": approved_ids,
+                "skipped": skipped,
+                "failed": failed,
+            }
+        )
+
+
 class TutorBatchScheduleView(APIView):
     permission_classes = [IsTutorRole]
 

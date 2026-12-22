@@ -1,7 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import App from '../App';
+import { CodingVerificationSection } from '../components/tutor/CodingVerificationSection';
+import { ToastProvider } from '../context/ToastContext';
+import { AuthProvider } from '../context/AuthContext';
 import { api } from '../api/client';
 import * as apiClient from '../api/client';
 
@@ -396,5 +401,170 @@ describe('Student Details, Course Completion Approval, and Coding Verification U
         feedback: '',
       })
     );
+  });
+
+  it('supports selecting eligible coding submissions and bulk approving with confirmation', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(apiClient, 'refreshAccessToken').mockResolvedValue('mock-tutor-token');
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/auth/me/') {
+        return {
+          data: {
+            id: 'tut1',
+            email: 'tutor1@csl.local',
+            full_name: 'Tutor One',
+            role: 'TUTOR',
+            is_active: true,
+            must_change_password: false,
+            created_at: '2026-12-01T00:00:00Z',
+            organisational_context: { assigned_batches_count: 1, assigned_batches: [] },
+          },
+        };
+      }
+      if (url === '/tutor/dashboard/') {
+        return {
+          data: {
+            assigned_batches: [
+              { id: 'batch-1', name: 'Batch Alpha', code: 'BA-1', department_name: 'CSE', college_name: 'Alpha', students_count: 2 },
+            ],
+            metrics: {
+              assigned_batches_count: 1,
+              total_students: 2,
+              pending_coding_reviews: 2,
+              pending_project_reviews: 0,
+              pending_course_approvals: 0,
+              pending_course_completions: 0,
+              coding_verification_rate: 50,
+              project_approval_rate: 100,
+            },
+            recent_activity: [],
+            students_requiring_attention: [],
+          },
+        };
+      }
+      if (url === '/tutor/batches/') {
+        return { data: [{ id: 'batch-1', name: 'Batch Alpha', code: 'BA-1' }] };
+      }
+      if (url === '/tutor/students/') {
+        return { data: { count: 0, next: null, previous: null, results: [] } };
+      }
+      if (url === '/tutor/coding/submissions/') {
+        return {
+          data: {
+            count: 2,
+            next: null,
+            previous: null,
+            results: [
+              {
+                id: 'sub-1',
+                student_id: 'stu-1',
+                student_name: 'Student One',
+                student_email: null,
+                registration_number: 'REG-1',
+                batch: 'batch-1',
+                batch_name: 'Batch Alpha',
+                batch_code: 'BA-1',
+                date: '2026-12-22',
+                platform: 'LEETCODE',
+                slot_number: 1,
+                problem_title: 'Two Sum',
+                submission_url: 'https://leetcode.com/problems/two-sum/',
+                submitted_at: '2026-12-22T09:00:00Z',
+                status: 'PENDING_REVIEW',
+                effective_status: 'PENDING_REVIEW',
+                is_decayed: false,
+                expires_at: null,
+                verified_by_name: null,
+                verified_at: null,
+                reviewed_by_name: null,
+                reviewed_at: null,
+                tutor_feedback: '',
+                locked_by: null,
+                locked_by_name: null,
+                lock_expires_at: null,
+                review_history: [],
+              },
+              {
+                id: 'sub-2',
+                student_id: 'stu-2',
+                student_name: 'Student Two',
+                student_email: null,
+                registration_number: 'REG-2',
+                batch: 'batch-1',
+                batch_name: 'Batch Alpha',
+                batch_code: 'BA-1',
+                date: '2026-12-22',
+                platform: 'HACKERRANK',
+                slot_number: 1,
+                problem_title: 'Solve Me First',
+                submission_url: 'https://www.hackerrank.com/challenges/solve-me-first/problem',
+                submitted_at: '2026-12-22T09:05:00Z',
+                status: 'PENDING_REVIEW',
+                effective_status: 'PENDING_REVIEW',
+                is_decayed: false,
+                expires_at: null,
+                verified_by_name: null,
+                verified_at: null,
+                reviewed_by_name: null,
+                reviewed_at: null,
+                tutor_feedback: '',
+                locked_by: null,
+                locked_by_name: null,
+                lock_expires_at: null,
+                review_history: [],
+              },
+            ],
+          },
+        };
+      }
+      if (url === '/tutor/courses/completions/' || url === '/tutor/dashboard/') {
+        return { data: { count: 0, next: null, previous: null, results: [], assigned_batches: 1 } };
+      }
+      return { data: {} };
+    });
+
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        approved_count: 2,
+        skipped_count: 0,
+        failed_count: 0,
+        approved_ids: ['sub-1', 'sub-2'],
+        skipped: [],
+        failed: [],
+      },
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <ToastProvider>
+            <MemoryRouter>
+              <CodingVerificationSection />
+            </MemoryRouter>
+          </ToastProvider>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('Two Sum')).toBeInTheDocument();
+    expect(await screen.findByText('Solve Me First')).toBeInTheDocument();
+
+    const selectAll = screen.getByLabelText(/select all eligible submissions on this page/i) as HTMLInputElement;
+    await user.click(selectAll);
+    expect(selectAll.checked).toBe(true);
+    expect(await screen.findByText(/2 submissions selected/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /approve selected/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/are you sure you want to approve 2 coding submissions/i)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /approve selected/i }));
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenCalledWith('/tutor/coding/submissions/bulk-approve/', {
+        submission_ids: ['sub-1', 'sub-2'],
+      })
+    );
+    expect(await screen.findByText(/bulk approval complete: 2 approved/i)).toBeInTheDocument();
   });
 });

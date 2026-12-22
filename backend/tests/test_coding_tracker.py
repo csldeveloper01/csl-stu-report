@@ -299,3 +299,111 @@ class CodingTrackerTests(BasePlatformTestMixin, APITestCase):
             self.assertEqual(sub.student_assignment_id, assign.id)
             self.assertEqual(sub.date, past_date)
             self.assertEqual(sub.submitted_at, self.fixed_now)
+
+    def test_bulk_approve_coding_submissions_partial_failures_and_audit(self):
+        from apps.audit.models import AuditLog
+
+        t1_client = self.auth_client("tutor1@csl.local")
+        stu_client = self.auth_client("student1@csl.local")
+
+        # Create pending, already-verified, and rejected submissions
+        pending1 = CodingSubmission.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            date=date(2026, 12, 2),
+            platform="LEETCODE",
+            slot_number=1,
+            submission_url="https://leetcode.com/problems/two-sum/",
+            submitted_at=self.fixed_now,
+            status=CodingSubmission.Status.PENDING_REVIEW,
+        )
+        pending2 = CodingSubmission.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            date=date(2026, 12, 2),
+            platform="HACKERRANK",
+            slot_number=1,
+            submission_url="https://www.hackerrank.com/challenges/solve-me-first/problem",
+            submitted_at=self.fixed_now,
+            status=CodingSubmission.Status.PENDING_REVIEW,
+        )
+        already_verified = CodingSubmission.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            date=date(2026, 12, 2),
+            platform="LEETCODE",
+            slot_number=2,
+            submission_url="https://leetcode.com/problems/3sum/",
+            submitted_at=self.fixed_now,
+            status=CodingSubmission.Status.VERIFIED,
+            verified_by=self.tutor1,
+            verified_at=self.fixed_now,
+        )
+        rejected = CodingSubmission.objects.create(
+            student=self.student1,
+            batch=self.batch1,
+            date=date(2026, 12, 2),
+            platform="LEETCODE",
+            slot_number=3,
+            submission_url="https://leetcode.com/problems/4sum/",
+            submitted_at=self.fixed_now,
+            status=CodingSubmission.Status.CHANGES_REQUESTED,
+        )
+
+        # Student cannot invoke bulk approve
+        self.assertEqual(
+            stu_client.post(
+                "/api/tutor/coding/submissions/bulk-approve/",
+                {"submission_ids": [str(pending1.id)]},
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Unassigned tutor cannot approve batch1 submissions
+        TutorBatchAssignment.objects.filter(tutor=self.tutor2, batch=self.batch1).update(is_active=False)
+        t2_client = self.auth_client("tutor2@csl.local")
+        unauth_res = t2_client.post(
+            "/api/tutor/coding/submissions/bulk-approve/",
+            {"submission_ids": [str(pending1.id)]},
+            format="json",
+        )
+        self.assertEqual(unauth_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(unauth_res.data["approved_count"], 0)
+        self.assertEqual(unauth_res.data["failed_count"], 1)
+
+        # Partial failures: duplicates, already verified, rejected, invalid UUID, missing UUID
+        missing_uuid = "00000000-0000-0000-0000-000000000000"
+        res = t1_client.post(
+            "/api/tutor/coding/submissions/bulk-approve/",
+            {
+                "submission_ids": [
+                    str(pending1.id),
+                    str(pending1.id),  # duplicate
+                    str(pending2.id),
+                    str(already_verified.id),
+                    str(rejected.id),
+                    "not-a-uuid",
+                    missing_uuid,
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        self.assertEqual(res.data["approved_count"], 2)
+        self.assertEqual(res.data["skipped_count"], 1)
+        self.assertEqual(res.data["failed_count"], 3)
+
+        pending1.refresh_from_db()
+        pending2.refresh_from_db()
+        rejected.refresh_from_db()
+        self.assertEqual(pending1.status, CodingSubmission.Status.VERIFIED)
+        self.assertEqual(pending2.status, CodingSubmission.Status.VERIFIED)
+        self.assertEqual(rejected.status, CodingSubmission.Status.CHANGES_REQUESTED)
+        self.assertEqual(pending1.review_history.count(), 1)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action="CODING_SUBMISSION_VERIFIED",
+                target_id=str(pending1.id),
+            ).exists()
+        )

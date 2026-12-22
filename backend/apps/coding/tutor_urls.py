@@ -9,6 +9,7 @@ from apps.coding.views import (
     TutorBatchProblemSampleXlsxView,
     TutorBatchScheduleView,
     TutorCodingAcquireLockView,
+    TutorCodingBulkApproveView,
     TutorCodingReleaseLockView,
     TutorCodingReviewView,
     TutorCodingSubmissionDetailView,
@@ -17,6 +18,7 @@ from apps.coding.views import (
 
 urlpatterns = [
     path("submissions/", TutorCodingSubmissionListView.as_view(), name="tutor-coding-submissions"),
+    path("submissions/bulk-approve/", TutorCodingBulkApproveView.as_view(), name="tutor-coding-bulk-approve"),
     path("submissions/<uuid:pk>/", TutorCodingSubmissionDetailView.as_view(), name="tutor-coding-submission-detail"),
     path("submissions/<uuid:pk>/acquire-lock/", TutorCodingAcquireLockView.as_view(), name="tutor-coding-acquire-lock"),
     path("submissions/<uuid:pk>/release-lock/", TutorCodingReleaseLockView.as_view(), name="tutor-coding-release-lock"),
